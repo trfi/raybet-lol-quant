@@ -1,0 +1,80 @@
+"""Pydantic request schemas for FastAPI endpoints."""
+from __future__ import annotations
+
+from typing import Literal
+
+from pydantic import BaseModel, Field
+
+
+class PipelineRunRequest(BaseModel):
+    force_refresh_stats: bool = False
+    include_props: bool = True
+
+
+class ConfigPatchRequest(BaseModel):
+    proxy_url: str | None = None
+    proxy_enabled: bool | None = None
+    scan_interval_minutes: int | None = Field(default=None, ge=1, le=120)
+    scheduler_enabled: bool | None = None
+    bankroll_k: float | None = Field(default=None, gt=0)
+    kelly_fraction: float | None = Field(default=None, ge=0.05, le=1.0)
+    max_single_stake_k: float | None = Field(default=None, gt=0)
+    min_win_prob: float | None = Field(default=None, ge=0.0, le=0.95)
+    min_ev_pct: float | None = Field(default=None, ge=-50.0, le=100.0)
+    max_odds_drift_pct: float | None = Field(default=None, ge=0.0, le=50.0)
+    allow_live_execution: bool | None = None
+    llm_model: str | None = None
+    auto_bet_enabled: bool | None = None
+    auto_bet_mode: Literal["dry_run", "live"] | None = None
+    daily_max_stake_k: float | None = Field(default=None, ge=0.0)
+    daily_stop_loss_k: float | None = Field(default=None, ge=0.0)
+    auto_bet_allowed_tiers: list[Literal["S", "A", "B"]] | None = None
+    auto_bet_skip_low_reliability: bool | None = None
+    auto_bet_min_reliability: float | None = Field(default=None, ge=0.0, le=1.0)
+    auto_bet_min_win_prob: float | None = Field(default=None, ge=0.0, le=0.95)
+    auto_bet_min_ev_pct: float | None = Field(default=None, ge=-50.0, le=100.0)
+    telegram_enabled: bool | None = None
+    telegram_bot_token: str | None = None
+    telegram_chat_id: str | None = None
+    telegram_notify_on_bet: bool | None = None
+    telegram_notify_on_expiry: bool | None = None
+    telegram_notify_on_risk: bool | None = None
+
+
+class RaybetCredentialsUpdateRequest(BaseModel):
+    local_storage_json: str | None = None
+    user_token: str | None = None
+    jwt: str | None = None
+    device_id: str | None = None
+
+
+class BetPreviewRequest(BaseModel):
+    match_id: str
+    market_id: str
+    selection_id: str
+    expected_odds: float = Field(gt=1.0)
+    stake_k: float = Field(gt=0)
+    signal_id: str | None = None
+
+
+class BetPlaceRequest(BaseModel):
+    match_id: str
+    market_id: str
+    selection_id: str
+    signal_id: str | None = None
+    stake_k: float = Field(gt=0)
+    expected_odds: float = Field(gt=1.0)
+    max_odds_drift_pct: float = Field(default=3.0, ge=0.0, le=50.0)
+    mode: Literal["dry_run", "live"] = "dry_run"
+    dry_run: bool = True
+    confirm_live: bool = False
+
+
+class BetSettleRequest(BaseModel):
+    status: Literal["won", "lost", "void"]
+
+
+class BacktestRunRequest(BaseModel):
+    max_matches: int = Field(default=200, ge=10, le=2000)
+    min_win_prob: float | None = Field(default=None, ge=0.0, le=0.95)
+    min_ev_pct: float | None = None

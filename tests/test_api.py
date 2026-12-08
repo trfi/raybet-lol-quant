@@ -1,0 +1,618 @@
+"""API and safety unit tests for FastAPI backend, SQLite WAL DB, and Dry-Run enforcement."""
+from __future__ import annotations
+
+from datetime import datetime, timezone
+from pathlib import Path
+
+import pytest
+import pytest_asyncio
+from httpx import ASGITransport, AsyncClient
+
+from backend.app.main import create_app
+from backend.config import get_config_store
+from backend.db.engine import close_db, get_session, init_db
+from backend.db.repository import replace_match_predictions, upsert_match
+
+
+@pytest_asyncio.fixture
+async def api_client(tmp_path: Path):
+    db_file = tmp_path / "test_raybet.sqlite3"
+    store = get_config_store()
+    old_db = store.settings.db_path
+    old_sched = store.settings.scheduler_enabled
+    old_live = store.settings.allow_live_execution
+    store.settings.db_path = db_file
+    store.settings.scheduler_enabled = False
+    store.settings.allow_live_execution = False
+
+    await close_db()
+    await init_db(db_file)
+    app = create_app()
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://testserver") as client:
+        yield client
+
+    await close_db()
+    store.settings.db_path = old_db
+    store.settings.scheduler_enabled = old_sched
+    store.settings.allow_live_execution = old_live
+
+
+async def _seed_sample_match() -> None:
+    now = datetime.now(timezone.utc)
+    async with get_session() as session:
+        await upsert_match(
+            session,
+            {
+                "match_id": "m_test_1",
+                "tournament_name": "LCK Cup",
+                "bo_type": 3,
+                "status": "pre_match",
+                "start_time": now,
+                "team_home": "T1",
+                "team_away": "GEN",
+                "market_count": 2,
+                "data_reliability": 0.88,
+                "is_showmatch_or_thin": False,
+                "raw_markets": [
+                    {
+                        "market_id": "mkt_1",
+                        "market_type": "total_kills_ou",
+                        "market_category": "prop",
+                        "round_label": "R1",
+                        "market_name_vi": "Giết địch tổng số",
+                        "overround_pct": 6.1,
+                        "selections": [
+                            {"selection_id": "sel_u275", "name_vi": "<27.5", "line": 27.5, "decimal_odds": 1.72, "min_stake_k": 10.0, "max_stake_k": 500.0},
+                            {"selection_id": "sel_o275", "name_vi": ">27.5", "line": 27.5, "decimal_odds": 2.08, "min_stake_k": 10.0, "max_stake_k": 500.0},
+                        ],
+                    }
+                ],
+                "historical_context": {
+                    "data_reliability": 0.58,
+                    "sample_games_a": 30,
+                    "sample_games_b": 32,
+                    "team_a": {"canonical_name": "T1", "elo": 1680, "recent_win_rate": 0.7},
+                    "team_b": {"canonical_name": "Gen.G", "elo": 1710, "recent_win_rate": 0.75},
+                },
+            },
+        )
+        await replace_match_predictions(
+            session,
+            "m_test_1",
+            [
+                {
+                    "signal_id": "sig_m_test_1_sel_u275",
+                    "market_id": "mkt_1",
+                    "selection_id": "sel_u275",
+                    "tournament": "LCK Cup",
+                    "bo_format": "BO3",
+                    "team_a": "T1",
+                    "team_b": "GEN",
+                    "round_label": "R1",
+                    "market_name_vi": "Giết địch tổng số",
+                    "market_category": "prop",
+                    "market_type": "total_kills_ou",
+                    "selection_name_vi": "<27.5",
+                    "line": 27.5,
+                    "decimal_odds": 1.72,
+                    "implied_prob_raw": 0.5814,
+                    "implied_prob_devig": 0.547,
+                    "overround_pct": 6.1,
+                    "stat_prob": 0.67,
+                    "jev_prob": 0.69,
+                    "llm_prob": 0.68,
+                    "win_prob": 0.682,
+                    "edge_pct": 13.5,
+                    "ev_pct": 17.3,
+                    "data_reliability": 0.88,
+                    "kelly_stake_k": 34.0,
+                    "min_stake_k": 10.0,
+                    "max_stake_k": 500.0,
+                    "tier": "S",
+                    "reasoning_vi": "Hai đội đánh kiểm soát mục tiêu tốt, ít giao tranh sớm.",
+                    "warnings": [],
+                    "start_time": now,
+                },
+                {
+                    "signal_id": "sig_m_test_1_sel_o275",
+                    "market_id": "mkt_1",
+                    "selection_id": "sel_o275",
+                    "tournament": "LCK Cup",
+                    "bo_format": "BO3",
+                    "team_a": "T1",
+                    "team_b": "GEN",
+                    "round_label": "R1",
+                    "market_name_vi": "Giết địch tổng số",
+                    "market_category": "prop",
+                    "market_type": "total_kills_ou",
+                    "selection_name_vi": ">27.5",
+                    "line": 27.5,
+                    "decimal_odds": 2.08,
+                    "implied_prob_raw": 0.4808,
+                    "implied_prob_devig": 0.453,
+                    "overround_pct": 6.1,
+                    "stat_prob": 0.33,
+                    "jev_prob": 0.31,
+                    "llm_prob": 0.32,
+                    "win_prob": 0.318,
+                    "edge_pct": -13.5,
+                    "ev_pct": -33.86,
+                    "data_reliability": 0.88,
+                    "kelly_stake_k": 0.0,
+                    "min_stake_k": 10.0,
+                    "max_stake_k": 500.0,
+                    "tier": "SKIP",
+                    "reasoning_vi": "Không có lợi thế thống kê.",
+                    "warnings": [],
+                    "start_time": now,
+                },
+            ],
+        )
+
+
+@pytest.mark.asyncio
+async def test_system_status_and_no_secret_leak(api_client: AsyncClient) -> None:
+    h = await api_client.get("/health")
+    assert h.status_code == 200
+    assert h.json()["status"] == "ok"
+
+    r = await api_client.get("/api/system/status")
+    assert r.status_code == 200
+    body = r.json()
+    assert body["safety"]["dry_run_default"] is True
+    assert body["safety"]["allow_live_execution"] is False
+    raw_text = r.text
+    assert "sk-clb-" not in raw_text
+    assert "apikey_" not in raw_text
+    from backend.config import load_raybet_credentials
+    rb_creds = load_raybet_credentials()
+    if rb_creds.password:
+        assert rb_creds.password not in raw_text
+    if rb_creds.user_token:
+        assert rb_creds.user_token not in raw_text
+
+
+@pytest.mark.asyncio
+async def test_config_masks_proxy_password(api_client: AsyncClient) -> None:
+    patch = await api_client.patch(
+        "/api/config",
+        json={"proxy_url": "http://user:supersecret@127.0.0.1:8080", "proxy_enabled": True, "scan_interval_minutes": 7},
+    )
+    assert patch.status_code == 200
+    data = patch.json()
+    assert "supersecret" not in data["proxy_url"]
+    assert "****" in data["proxy_url"]
+    assert data["scan_interval_minutes"] == 7
+
+
+@pytest.mark.asyncio
+async def test_signals_matches_and_dry_run_bet_flow(api_client: AsyncClient) -> None:
+    await _seed_sample_match()
+
+    sig_resp = await api_client.get("/api/signals", params={"min_win_prob": 0.60, "tiers": "S,A"})
+    assert sig_resp.status_code == 200
+    sigs = sig_resp.json()
+    assert sigs["total"] == 1
+    assert sigs["items"][0]["tier"] == "S"
+
+    m_list = await api_client.get("/api/matches")
+    assert m_list.status_code == 200
+    assert len(m_list.json()["items"]) == 1
+
+    m_resp = await api_client.get("/api/matches/m_test_1")
+    assert m_resp.status_code == 200
+    detail = m_resp.json()
+    assert detail["match"]["match_id"] == "m_test_1"
+    assert detail["match"]["data_reliability"] == pytest.approx(0.88, abs=0.001)
+    assert detail["historical_stats"]["data_reliability"] == detail["match"]["data_reliability"]
+    assert len(detail["rounds"]) == 1
+
+    # Preview bet
+    prev = await api_client.post(
+        "/api/bets/preview",
+        json={
+            "match_id": "m_test_1",
+            "market_id": "mkt_1",
+            "selection_id": "sel_u275",
+            "expected_odds": 1.72,
+            "stake_k": 34.0,
+            "signal_id": "sig_m_test_1_sel_u275",
+        },
+    )
+    assert prev.status_code == 200
+    assert prev.json()["can_place"] is True
+
+    # Live bet blocked by default
+    live_try = await api_client.post(
+        "/api/bets/place",
+        json={
+            "match_id": "m_test_1",
+            "market_id": "mkt_1",
+            "selection_id": "sel_u275",
+            "signal_id": "sig_m_test_1_sel_u275",
+            "stake_k": 34.0,
+            "expected_odds": 1.72,
+            "mode": "live",
+            "dry_run": False,
+            "confirm_live": True,
+        },
+    )
+    assert live_try.status_code == 403
+
+    # Odds drift rejection (409)
+    drift_try = await api_client.post(
+        "/api/bets/place",
+        json={
+            "match_id": "m_test_1",
+            "market_id": "mkt_1",
+            "selection_id": "sel_u275",
+            "signal_id": "sig_m_test_1_sel_u275",
+            "stake_k": 34.0,
+            "expected_odds": 2.20,
+            "max_odds_drift_pct": 3.0,
+            "mode": "dry_run",
+            "dry_run": True,
+            "confirm_live": False,
+        },
+    )
+    assert drift_try.status_code == 409
+
+    # Valid Dry-Run bet placement
+    dry_ok = await api_client.post(
+        "/api/bets/place",
+        json={
+            "match_id": "m_test_1",
+            "market_id": "mkt_1",
+            "selection_id": "sel_u275",
+            "signal_id": "sig_m_test_1_sel_u275",
+            "stake_k": 34.0,
+            "expected_odds": 1.72,
+            "mode": "dry_run",
+            "dry_run": True,
+            "confirm_live": False,
+        },
+    )
+    assert dry_ok.status_code == 200
+    placed = dry_ok.json()
+    assert placed["mode"] == "dry_run"
+    assert placed["status"] == "placed_dry_run"
+
+    # Placing a Dry-Run bet without signal_id (e.g. SKIP selection from Tab 2) resolves PredictionRecord
+    skip_bet = await api_client.post(
+        "/api/bets/place",
+        json={
+            "match_id": "m_test_1",
+            "market_id": "mkt_1",
+            "selection_id": "sel_o275",
+            "signal_id": None,
+            "stake_k": 34.0,
+            "expected_odds": 2.08,
+            "mode": "dry_run",
+            "dry_run": True,
+            "confirm_live": False,
+        },
+    )
+    assert skip_bet.status_code == 200
+    assert skip_bet.json()["win_prob_at_bet"] == pytest.approx(0.318, abs=0.001)
+
+    # Ledger lists placed dry-run bets & settles cleanly
+    ledger = await api_client.get("/api/bets", params={"mode": "dry_run"})
+    assert ledger.status_code == 200
+    assert ledger.json()["summary"]["total_bets"] == 2
+    assert ledger.json()["summary"]["pending_bets"] == 2
+    skip_item = next(x for x in ledger.json()["items"] if x["bet_id"] == skip_bet.json()["bet_id"])
+    assert skip_item["tier"] == "SKIP"
+    assert skip_item["win_prob_at_bet"] == pytest.approx(0.318, abs=0.001)
+
+    settle = await api_client.post(f"/api/bets/{placed['bet_id']}/settle", json={"status": "won"})
+    assert settle.status_code == 200
+    assert settle.json()["profit_k"] == pytest.approx(34.0 * 0.72, abs=0.05)
+
+    bt = await api_client.post("/api/backtest/run", headers={"Content-Type": "application/json"})
+    assert bt.status_code == 200
+    assert "brier_score" in bt.json()
+
+
+@pytest.mark.asyncio
+async def test_cancel_bet_rules_and_ledger_exclusion(api_client: AsyncClient) -> None:
+    await _seed_sample_match()
+    dry = await api_client.post(
+        "/api/bets/place",
+        json={
+            "match_id": "m_test_1",
+            "market_id": "mkt_1",
+            "selection_id": "sel_u275",
+            "signal_id": "sig_m_test_1_sel_u275",
+            "stake_k": 34.0,
+            "expected_odds": 1.72,
+            "mode": "dry_run",
+            "dry_run": True,
+            "confirm_live": False,
+        },
+    )
+    assert dry.status_code == 200
+    bet_id = dry.json()["bet_id"]
+
+    # Cancel pending dry_run bet -> 200
+    canceled = await api_client.post(f"/api/bets/{bet_id}/cancel")
+    assert canceled.status_code == 200
+    body = canceled.json()
+    assert body["status"] == "cancelled"
+    assert body["profit_k"] == 0.0
+    assert body["settled_at"] is not None
+
+    # Cancelled bet excluded from active total_staked_k
+    ledger = await api_client.get("/api/bets", params={"mode": "dry_run"})
+    assert ledger.status_code == 200
+    assert ledger.json()["summary"]["total_staked_k"] == 0.0
+    assert ledger.json()["summary"]["pending_bets"] == 0
+
+    # Cancelling an already-cancelled bet -> 400
+    again = await api_client.post(f"/api/bets/{bet_id}/cancel")
+    assert again.status_code == 400
+
+    # Cancelling a live bet -> 400
+    from backend.db.models import BetLedgerRecord
+
+    async with get_session() as session:
+        session.add(
+            BetLedgerRecord(
+                bet_id="bet_live_fake_1",
+                match_id="m_test_1",
+                mode="live",
+                stake_k=34.0,
+                expected_odds=1.72,
+                executed_odds=1.72,
+                potential_payout_k=58.48,
+                status="pending",
+            )
+        )
+    live_cancel = await api_client.post("/api/bets/bet_live_fake_1/cancel")
+    assert live_cancel.status_code == 400
+    assert "LIVE" in live_cancel.json()["detail"]
+
+
+@pytest.mark.asyncio
+async def test_llm_model_config_and_ai_usage_endpoint(api_client: AsyncClient) -> None:
+    from backend.app.services.usage_service import persist_usage_event
+
+    patch = await api_client.patch("/api/config", json={"llm_model": "gpt-6.2-sol"})
+    assert patch.status_code == 200
+    assert patch.json()["llm_model"] == "gpt-6.2-sol"
+
+    models_resp = await api_client.get("/api/config/llm-models")
+    assert models_resp.status_code == 200
+    assert models_resp.json()["current_model"] == "gpt-6.2-sol"
+    assert isinstance(models_resp.json()["available_models"], list)
+
+    await persist_usage_event({
+        "provider": "llm",
+        "model": "gpt-6.2-sol",
+        "call_type": "match_eval",
+        "match_id": "m_test_1",
+        "input_tokens": 1200,
+        "output_tokens": 400,
+        "total_tokens": 1600,
+        "question_count": 0,
+        "cost_usd": 0.00168,
+        "cost_source": "estimated",
+        "latency_ms": 850,
+    })
+    await persist_usage_event({
+        "provider": "jev",
+        "model": "jev-1.14.0",
+        "call_type": "match_eval",
+        "match_id": "m_test_1",
+        "input_tokens": 0,
+        "output_tokens": 0,
+        "total_tokens": 0,
+        "question_count": 8,
+        "cost_usd": 0.0012,
+        "cost_source": "estimated",
+        "latency_ms": 620,
+    })
+
+    usage_resp = await api_client.get("/api/usage/ai")
+    assert usage_resp.status_code == 200
+    u = usage_resp.json()
+    assert u["total_calls"] == 2
+    assert u["total_tokens"] == 1600
+    assert u["total_cost_usd"] == pytest.approx(0.00288, abs=1e-5)
+    assert u["by_provider"]["llm"]["calls"] == 1
+    assert u["by_provider"]["jev"]["question_count"] == 8
+    assert len(u["by_model"]) == 2
+    assert len(u["recent_logs"]) == 2
+
+
+@pytest.mark.asyncio
+async def test_dashboard_password_auth_and_telegram_masking(api_client: AsyncClient) -> None:
+    store = get_config_store()
+    old_pw = store.settings.dashboard_password
+    old_tg = store.settings.telegram_bot_token
+    try:
+        store.settings.dashboard_password = "vps-strong-password"
+        # /api/health and /api/auth/status stay open
+        assert (await api_client.get("/api/health")).status_code == 200
+        st0 = (await api_client.get("/api/auth/status")).json()
+        assert st0 == {"auth_required": True, "authenticated": False}
+
+        # Protected API returns 401 without token
+        assert (await api_client.get("/api/config")).status_code == 401
+        assert (await api_client.post("/api/auth/login", json={"password": "wrong"})).status_code == 401
+
+        login = await api_client.post("/api/auth/login", json={"password": "vps-strong-password"})
+        assert login.status_code == 200
+        token = login.json()["token"]
+        headers = {"Authorization": f"Bearer {token}"}
+
+        st1 = (await api_client.get("/api/auth/status", headers=headers)).json()
+        assert st1 == {"auth_required": True, "authenticated": True}
+
+        # Telegram token masking & non-overwrite on masked patch
+        p1 = await api_client.patch(
+            "/api/config",
+            headers=headers,
+            json={"telegram_bot_token": "99887766:AAH_SUPER_SECRET_BOT_TOKEN", "telegram_chat_id": "12345"},
+        )
+        assert p1.status_code == 200
+        assert "SUPER_SECRET" not in p1.text
+        assert "****" in p1.json()["telegram_bot_token"]
+        assert store.settings.telegram_bot_token == "99887766:AAH_SUPER_SECRET_BOT_TOKEN"
+
+        p2 = await api_client.patch(
+            "/api/config",
+            headers=headers,
+            json={"telegram_bot_token": p1.json()["telegram_bot_token"], "telegram_enabled": True},
+        )
+        assert p2.status_code == 200
+        assert store.settings.telegram_bot_token == "99887766:AAH_SUPER_SECRET_BOT_TOKEN"
+    finally:
+        store.settings.dashboard_password = old_pw
+        store.settings.telegram_bot_token = old_tg
+
+
+@pytest.mark.asyncio
+async def test_autobet_three_locks_and_stop_loss(api_client: AsyncClient) -> None:
+    now = datetime.now(timezone.utc)
+    store = get_config_store()
+    old_vals = store.persist_dict()
+    try:
+        async with get_session() as session:
+            # High-reliability match with TWO different markets (Lock 1 allows different markets in same match)
+            await upsert_match(
+                session,
+                {
+                    "match_id": "m_pro_1",
+                    "tournament_name": "LCK Spring",
+                    "bo_type": 3,
+                    "status": "pre_match",
+                    "start_time": now,
+                    "team_home": "T1",
+                    "team_away": "HLE",
+                    "market_count": 2,
+                    "data_reliability": 0.88,
+                    "is_showmatch_or_thin": False,
+                    "raw_markets": [
+                        {
+                            "market_id": "mkt_a",
+                            "market_type": "total_kills_ou",
+                            "market_category": "prop",
+                            "round_label": "R1",
+                            "market_name_vi": "Giết địch tổng số",
+                            "selections": [{"selection_id": "sel_a1", "name_vi": "<27.5", "decimal_odds": 1.72, "min_stake_k": 34.0, "max_stake_k": 500.0}],
+                        },
+                        {
+                            "market_id": "mkt_b",
+                            "market_type": "map_winner",
+                            "market_category": "main",
+                            "round_label": "R1",
+                            "market_name_vi": "Đội thắng R1",
+                            "selections": [{"selection_id": "sel_b1", "name_vi": "T1", "decimal_odds": 1.68, "min_stake_k": 34.0, "max_stake_k": 500.0}],
+                        },
+                    ],
+                },
+            )
+            await replace_match_predictions(
+                session,
+                "m_pro_1",
+                [
+                    {
+                        "signal_id": "sig_pro_a", "market_id": "mkt_a", "selection_id": "sel_a1",
+                        "tournament": "LCK Spring", "bo_format": "BO3", "team_a": "T1", "team_b": "HLE",
+                        "round_label": "R1", "market_name_vi": "Giết địch tổng số", "market_category": "prop",
+                        "market_type": "total_kills_ou", "selection_name_vi": "<27.5", "decimal_odds": 1.72,
+                        "win_prob": 0.69, "ev_pct": 18.68, "data_reliability": 0.88,
+                        "kelly_stake_k": 34.0, "min_stake_k": 34.0, "max_stake_k": 500.0, "tier": "S", "start_time": now,
+                    },
+                    {
+                        "signal_id": "sig_pro_b", "market_id": "mkt_b", "selection_id": "sel_b1",
+                        "tournament": "LCK Spring", "bo_format": "BO3", "team_a": "T1", "team_b": "HLE",
+                        "round_label": "R1", "market_name_vi": "Đội thắng R1", "market_category": "main",
+                        "market_type": "map_winner", "selection_name_vi": "T1", "decimal_odds": 1.68,
+                        "win_prob": 0.67, "ev_pct": 12.56, "data_reliability": 0.88,
+                        "kelly_stake_k": 34.0, "min_stake_k": 34.0, "max_stake_k": 500.0, "tier": "A", "start_time": now,
+                    },
+                ],
+            )
+            # Low-reliability showmatch must be skipped by Lock 3
+            await upsert_match(
+                session,
+                {
+                    "match_id": "m_show_1",
+                    "tournament_name": "Caster Cup",
+                    "bo_type": 3,
+                    "status": "pre_match",
+                    "start_time": now,
+                    "team_home": "OIG",
+                    "team_away": "WEG",
+                    "market_count": 1,
+                    "data_reliability": 0.15,
+                    "is_showmatch_or_thin": True,
+                    "raw_markets": [
+                        {
+                            "market_id": "mkt_show",
+                            "market_name_vi": "Đội thắng",
+                            "round_label": "Toàn trận",
+                            "selections": [{"selection_id": "sel_s1", "name_vi": "WEG", "decimal_odds": 1.70, "min_stake_k": 34.0, "max_stake_k": 500.0}],
+                        }
+                    ],
+                },
+            )
+            await replace_match_predictions(
+                session,
+                "m_show_1",
+                [
+                    {
+                        "signal_id": "sig_show_1", "market_id": "mkt_show", "selection_id": "sel_s1",
+                        "tournament": "Caster Cup", "bo_format": "BO3", "team_a": "OIG", "team_b": "WEG",
+                        "round_label": "Toàn trận", "market_name_vi": "Đội thắng", "market_category": "main",
+                        "market_type": "match_winner", "selection_name_vi": "WEG", "decimal_odds": 1.70,
+                        "win_prob": 0.72, "ev_pct": 22.4, "data_reliability": 0.15,
+                        "kelly_stake_k": 34.0, "min_stake_k": 34.0, "max_stake_k": 500.0, "tier": "S", "start_time": now,
+                    }
+                ],
+            )
+
+        cfg_patch = await api_client.patch(
+            "/api/config",
+            json={
+                "auto_bet_enabled": True,
+                "auto_bet_mode": "dry_run",
+                "daily_max_stake_k": 100.0,
+                "daily_stop_loss_k": 50.0,
+                "auto_bet_allowed_tiers": ["S", "A"],
+                "auto_bet_skip_low_reliability": True,
+                "auto_bet_min_reliability": 0.40,
+                "auto_bet_min_win_prob": 0.62,
+                "auto_bet_min_ev_pct": 3.0,
+            },
+        )
+        assert cfg_patch.status_code == 200
+
+        # Pass 1: Places BOTH distinct markets in m_pro_1 (68 K total), skips m_show_1 (Lock 3)
+        run1 = await api_client.post("/api/autobet/run")
+        assert run1.status_code == 200
+        st1 = run1.json()
+        assert st1["today_auto_bets_count"] == 2
+        assert st1["active_locks"]["today_staked_k"] == pytest.approx(68.0, abs=0.1)
+        assert st1["active_locks"]["daily_cap_reached"] is True  # 32 K remaining < 34 K min stake
+
+        # Pass 2: Anti-duplicate + Daily Cap prevents any additional bets
+        run2 = await api_client.post("/api/autobet/run")
+        assert run2.status_code == 200
+        assert run2.json()["today_auto_bets_count"] == 2
+
+        # Settle both Dry-Run bets as lost (-68 K <= -50 K stop-loss) -> Stop-Loss trips!
+        ledger = (await api_client.get("/api/bets", params={"mode": "dry_run"})).json()
+        for item in ledger["items"]:
+            s_resp = await api_client.post(f"/api/bets/{item['bet_id']}/settle", json={"status": "lost"})
+            assert s_resp.status_code == 200
+
+        st_after = (await api_client.get("/api/autobet/status")).json()
+        assert st_after["active_locks"]["today_realized_pnl_k"] == pytest.approx(-68.0, abs=0.1)
+        assert st_after["active_locks"]["stop_loss_tripped"] is True
+        assert st_after["paused_reason"] is not None
+    finally:
+        for k, v in old_vals.items():
+            setattr(store.settings, k, v)

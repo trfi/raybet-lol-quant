@@ -1,0 +1,87 @@
+"""Raybet (rbvn6.com) async esports API client, auth manager, settlement resolver, and dry-run-first bettor."""
+from __future__ import annotations
+
+from backend.providers.raybet.auth import (
+    RaybetAuthManager,
+    RaybetSessionState,
+    check_session_health,
+    decode_jwt_claims,
+    estimate_token_ttl_sec,
+    load_session_from_disk,
+    update_raybet_credentials,
+)
+from backend.providers.raybet.bettor import (
+    RaybetBettor,
+    build_single_order_payload,
+    check_selection_odds,
+    get_selection_preview,
+    preview_bet_selection,
+)
+from backend.providers.raybet.client import RaybetClient, fetch_prematch_lol_matches
+from backend.providers.raybet.credentials import persist_session_to_disk
+from backend.providers.raybet.market_normalizer import normalize_match_detail
+from backend.providers.raybet.models import (
+    DEFAULT_VND_K_EXRATE,
+    GAME_API_MIRRORS,
+    LOL_GAME_ID,
+    MERCHANT_API_MIRRORS,
+    SOCKET_CLUSTER_HOST,
+    BetExecutionResult,
+    BetSelectionPreview,
+    CaptchaRequiredError,
+    LiveExecutionDisabledError,
+    RaybetAccountProfile,
+    RaybetAuthError,
+    RaybetBetRejectedError,
+    RaybetBlockedError,
+    RaybetError,
+    RaybetMarket,
+    RaybetMatchDetail,
+    RaybetMatchListType,
+    RaybetMatchStatus,
+    RaybetRoundMarkets,
+    RaybetSelection,
+    RaybetTeam,
+)
+from backend.providers.raybet.settlement import fetch_bet_settlements
+
+__all__ = [
+    "BetExecutionResult",
+    "BetSelectionPreview",
+    "CaptchaRequiredError",
+    "DEFAULT_VND_K_EXRATE",
+    "GAME_API_MIRRORS",
+    "LOL_GAME_ID",
+    "LiveExecutionDisabledError",
+    "MERCHANT_API_MIRRORS",
+    "RaybetAccountProfile",
+    "RaybetAuthError",
+    "RaybetAuthManager",
+    "RaybetBetRejectedError",
+    "RaybetBettor",
+    "RaybetBlockedError",
+    "RaybetClient",
+    "RaybetError",
+    "RaybetMarket",
+    "RaybetMatchDetail",
+    "RaybetMatchListType",
+    "RaybetMatchStatus",
+    "RaybetRoundMarkets",
+    "RaybetSelection",
+    "RaybetSessionState",
+    "RaybetTeam",
+    "SOCKET_CLUSTER_HOST",
+    "build_single_order_payload",
+    "check_selection_odds",
+    "check_session_health",
+    "decode_jwt_claims",
+    "estimate_token_ttl_sec",
+    "fetch_bet_settlements",
+    "fetch_prematch_lol_matches",
+    "get_selection_preview",
+    "load_session_from_disk",
+    "normalize_match_detail",
+    "persist_session_to_disk",
+    "preview_bet_selection",
+    "update_raybet_credentials",
+]

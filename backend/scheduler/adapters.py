@@ -1,0 +1,241 @@
+"""Provider and prediction-engine integration adapters."""
+from __future__ import annotations
+
+import asyncio
+import importlib
+import inspect
+import time
+from typing import Any
+
+from backend.config import (
+    get_config_store,
+    load_jev_credentials,
+    load_llm_credentials,
+    load_raybet_credentials,
+)
+from backend.scheduler.events import ProviderHealth, iso_now
+
+
+def _try_import(module_path: str) -> Any | None:
+    try:
+        return importlib.import_module(module_path)
+    except Exception:
+        return None
+
+
+async def _maybe_await(val: Any) -> Any:
+    return await val if inspect.isawaitable(val) else val
+
+
+async def fetch_raybet_prematch_matches(include_props: bool = True) -> tuple[list[Any], ProviderHealth]:
+    """Fetch upcoming pre-match LOL matches and markets via backend.providers.raybet."""
+    t0 = time.perf_counter()
+    mod = _try_import("backend.providers.raybet")
+    if mod is None:
+        return [], ProviderHealth("unconfigured", 0, "Module backend.providers.raybet chưa sẵn sàng", iso_now())
+
+    proxy = get_config_store().effective_proxy()
+    try:
+        fn = getattr(mod, "fetch_prematch_lol_matches", None)
+        if fn is not None:
+            sig = inspect.signature(fn)
+            kwargs: dict[str, Any] = {}
+            if "include_props" in sig.parameters:
+                kwargs["include_props"] = include_props
+            if "proxy_url" in sig.parameters:
+                kwargs["proxy_url"] = proxy
+            matches = await _maybe_await(fn(**kwargs))
+            ms = int((time.perf_counter() - t0) * 1000)
+            return list(matches), ProviderHealth("healthy", ms, f"Đã tải {len(matches)} trận LOL từ rbvn6.com", iso_now())
+        return [], ProviderHealth("offline", 0, "Không tìm thấy fetch_prematch_lol_matches", iso_now())
+    except Exception as exc:
+        ms = int((time.perf_counter() - t0) * 1000)
+        return [], ProviderHealth("offline", ms, f"Lỗi Raybet: {exc}", iso_now())
+
+
+async def enrich_match_historical_stats(
+    team_a: str,
+    team_b: str,
+    *,
+    tournament: str = "",
+    bo_format: str = "BO3",
+    match_id: str = "",
+    force_refresh: bool = False,
+) -> tuple[Any | None, ProviderHealth]:
+    """Fetch MatchHistoricalContext via backend.providers.lol_stats.LolStatsService."""
+    t0 = time.perf_counter()
+    mod = _try_import("backend.providers.lol_stats")
+    if mod is None:
+        return None, ProviderHealth("unconfigured", 0, "Module backend.providers.lol_stats chưa sẵn sàng", iso_now())
+
+    proxy = get_config_store().effective_proxy()
+    try:
+        svc_cls = getattr(mod, "LolStatsService", None)
+        if svc_cls is not None:
+            svc = svc_cls(proxy_url=proxy)
+            ctx = await svc.get_match_context(
+                team_a,
+                team_b,
+                tournament=tournament,
+                bo_format=bo_format,
+                match_id=match_id,
+                force_refresh=force_refresh,
+            )
+            ms = int((time.perf_counter() - t0) * 1000)
+            sources = ", ".join(getattr(ctx, "sources_used", []) or ["cache"])
+            return ctx, ProviderHealth("healthy", ms, f"Nguồn dữ liệu: {sources}", iso_now())
+        return None, ProviderHealth("degraded", 0, "Không tìm thấy LolStatsService", iso_now())
+    except Exception as exc:
+        ms = int((time.perf_counter() - t0) * 1000)
+        return None, ProviderHealth("degraded", ms, f"Lỗi LoL Stats: {exc}", iso_now())
+
+
+async def run_engine_predictions(
+    match_obj: Any, historical_ctx: Any, bankroll_k: float, kelly_fraction: float, max_stake_k: float
+) -> tuple[list[dict[str, Any]], dict[str, Any], dict[str, ProviderHealth]]:
+    """Run hybrid Quant + TypeSafe Jev + LLM prediction engine via backend.engine."""
+    mod = _try_import("backend.engine")
+    jev_cred = load_jev_credentials()
+    llm_cred = load_llm_credentials()
+    health = {
+        "jev": ProviderHealth("healthy" if jev_cred.is_configured else "unconfigured", 0, "TypeSafe Jev sẵn sàng" if jev_cred.is_configured else "Chưa cấu hình", iso_now()),
+        "llm": ProviderHealth("healthy" if llm_cred.is_configured else "unconfigured", 0, "LLM sẵn sàng" if llm_cred.is_configured else "Chưa cấu hình", iso_now()),
+    }
+    if mod is None:
+        return [], {}, health
+
+    try:
+        from backend.app.services.usage_service import install_usage_sink
+        install_usage_sink()
+    except Exception:
+        pass
+
+    t0 = time.perf_counter()
+    try:
+        fn = getattr(mod, "evaluate_match", None)
+        if fn is not None:
+            report = await _maybe_await(
+                fn(
+                    match_obj,
+                    historical_ctx,
+                    bankroll_k=bankroll_k,
+                    kelly_fraction=kelly_fraction,
+                    max_stake_k=max_stake_k,
+                    use_ai=True,
+                )
+            )
+            ms = int((time.perf_counter() - t0) * 1000)
+            preds = _extract_predictions(report)
+            has_jev = any(p.get("jev_prob") is not None for p in preds)
+            has_llm = any(p.get("llm_prob") is not None for p in preds)
+            health["jev"].latency_ms = ms
+            health["llm"].latency_ms = ms
+            if not has_jev and jev_cred.is_configured:
+                health["jev"] = ProviderHealth("degraded", ms, "Jev fallback (không trả xác suất cho trận này)", iso_now())
+            if not has_llm and llm_cred.is_configured:
+                health["llm"] = ProviderHealth("degraded", ms, "LLM fallback (dùng lý giải định lượng)", iso_now())
+            extra = {
+                "kill_distribution": getattr(report, "kill_distribution", []) or [],
+                "data_reliability": getattr(report, "data_reliability", None),
+                "is_low_data_warning": getattr(report, "is_low_data_warning", None),
+                "warnings": getattr(report, "warnings", []) or [],
+            }
+            return preds, extra, health
+    except Exception as exc:
+        ms = int((time.perf_counter() - t0) * 1000)
+        health["jev"] = ProviderHealth("degraded", ms, f"Lỗi engine: {exc}", iso_now())
+        health["llm"] = ProviderHealth("degraded", ms, f"Lỗi engine: {exc}", iso_now())
+    return [], {}, health
+
+
+def _extract_predictions(res: Any) -> list[dict[str, Any]]:
+    if res is None:
+        return []
+    if hasattr(res, "markets") and res.markets:
+        out: list[dict[str, Any]] = []
+        for m in res.markets:
+            for s in getattr(m, "selections", []):
+                out.append(s.model_dump() if hasattr(s, "model_dump") else dict(s))
+        return out
+    items = res.get("signals", res.get("predictions", [])) if isinstance(res, dict) else res
+    return [i.model_dump() if hasattr(i, "model_dump") else dict(i) for i in (items or [])]
+
+
+async def check_all_providers_health() -> tuple[dict[str, Any], dict[str, ProviderHealth]]:
+    """Validate Raybet account session/balance and live-check all 4 providers."""
+    creds = load_raybet_credentials()
+    jev = load_jev_credentials()
+    llm = load_llm_credentials()
+    proxy = get_config_store().effective_proxy()
+    now = iso_now()
+
+    account = {
+        "username": creds.username or "truongfiu",
+        "balance_k": creds.cached_balance_k,
+        "currency": "VND_K",
+        "session_valid": creds.is_configured,
+        "token_expires_in_sec": None,
+        "last_synced_at": now,
+    }
+    providers = {
+        "raybet": ProviderHealth("healthy" if creds.is_configured else "unconfigured", 0, "Đã nạp phiên từ data/localStorage.json" if creds.is_configured else "Thiếu credentials", now),
+        "lol_stats": ProviderHealth("unconfigured", 0, "Chưa kiểm tra", now),
+        "jev": ProviderHealth("healthy" if jev.is_configured else "unconfigured", 0, f"TypeSafe Jev ({jev.model})" if jev.is_configured else "Thiếu API key", now),
+        "llm": ProviderHealth("healthy" if llm.is_configured else "unconfigured", 0, llm.base_url or "Thiếu API key", now),
+    }
+
+    async def _check_rb() -> None:
+        rb_mod = _try_import("backend.providers.raybet")
+        if rb_mod is None or not hasattr(rb_mod, "check_session_health"):
+            return
+        t0 = time.perf_counter()
+        try:
+            info = await _maybe_await(rb_mod.check_session_health(proxy_url=proxy))
+            ms = int((time.perf_counter() - t0) * 1000)
+            if isinstance(info, dict):
+                account.update({k: v for k, v in info.items() if k in account and v is not None})
+                providers["raybet"] = ProviderHealth(
+                    "healthy" if account["session_valid"] else "degraded",
+                    int(info.get("latency_ms", ms)),
+                    str(info.get("message") or "Đã xác thực phiên rbvn6.com"),
+                    iso_now(),
+                )
+        except Exception as exc:
+            providers["raybet"] = ProviderHealth("degraded", int((time.perf_counter() - t0) * 1000), f"Lỗi xác thực Raybet: {exc}", iso_now())
+
+    async def _check_lol() -> None:
+        lol_mod = _try_import("backend.providers.lol_stats")
+        if lol_mod is None or not hasattr(lol_mod, "LolStatsService"):
+            return
+        try:
+            st = await lol_mod.LolStatsService(proxy_url=proxy).check_health()
+            providers["lol_stats"] = ProviderHealth(str(st.get("status", "healthy")), int(st.get("latency_ms", 0)), str(st.get("message", "LoL Stats online")), iso_now())
+        except Exception as exc:
+            providers["lol_stats"] = ProviderHealth("degraded", 0, f"Lỗi kiểm tra LoL Stats: {exc}", iso_now())
+
+    async def _check_ai() -> None:
+        eng_mod = _try_import("backend.engine")
+        if eng_mod is None or not hasattr(eng_mod, "check_ai_health"):
+            return
+        try:
+            from backend.app.services.usage_service import install_usage_sink
+            install_usage_sink()
+        except Exception:
+            pass
+        try:
+            ai = await _maybe_await(eng_mod.check_ai_health())
+            for key in ("jev", "llm"):
+                if isinstance(ai, dict) and key in ai:
+                    item = ai[key]
+                    providers[key] = ProviderHealth(
+                        str(item.get("status", "healthy")),
+                        int(item.get("latency_ms", 0)),
+                        str(item.get("message", f"{key} online")),
+                        iso_now(),
+                    )
+        except Exception as exc:
+            providers["jev"] = ProviderHealth("degraded", 0, f"Lỗi kiểm tra AI: {exc}", iso_now())
+            providers["llm"] = ProviderHealth("degraded", 0, f"Lỗi kiểm tra AI: {exc}", iso_now())
+
+    await asyncio.gather(_check_rb(), _check_lol(), _check_ai())
+    return account, providers

@@ -1,0 +1,841 @@
+# Raybet LOL Pre-Match Quant & Betting Desk API Contract
+
+## Design Rationale & Constraints
+
+- **Single Source of Truth**: Both backend FastAPI routes (`backend/app/`) and frontend React clients (`frontend/src/api/`) strictly conform to this JSON contract.
+- **Currency Unit (`K`)**: All monetary amounts (`balance_k`, `stake_k`, `kelly_stake_k`, `max_stake_k`, `min_stake_k`, `potential_payout_k`, `profit_k`, `bankroll_k`) represent thousands of VND matching Raybet UI (for example `206` = `206 K` = 206,000 VND; `34` = `34 K`).
+- **Safety-First Dry-Run Default**: Bet placement requires explicit `mode` (`"dry_run"` or `"live"`) plus matching `dry_run` boolean and `confirm_live` guard. The backend rejects live execution unless explicitly armed and odds drift is within tolerance.
+- **Zero Secret Leakage**: API responses never include raw JWTs, passwords, TypeSafe Jev API keys, or LLM API keys. Only masked status indicators (`configured`, `healthy`, `expires_in_sec`) are exposed.
+- **Base URL & Proxy**: Frontend calls `/api/*` relative paths; Vite dev proxy forwards `/api` to `http://127.0.0.1:8000`.
+
+---
+
+## 1. System Status, Health & Pipeline Control
+
+### `GET /api/system/status`
+Returns account balance, provider health, scheduler state, and active safety mode.
+
+```json
+{
+  "server_time": "2026-12-09T02:25:00Z",
+  "account": {
+    "username": "truongfiu",
+    "balance_k": 206.0,
+    "currency": "VND_K",
+    "session_valid": true,
+    "token_expires_in_sec": 3420,
+    "last_synced_at": "2026-12-09T02:24:40Z"
+  },
+  "providers": {
+    "raybet": {
+      "status": "healthy",
+      "latency_ms": 210,
+      "message": "Connected to rbvn6.com",
+      "last_check_at": "2026-12-09T02:24:40Z"
+    },
+    "lol_stats": {
+      "status": "healthy",
+      "latency_ms": 480,
+      "message": "Leaguepedia + Oracle's Elixir cache active",
+      "last_check_at": "2026-12-09T02:24:40Z"
+    },
+    "jev": {
+      "status": "healthy",
+      "latency_ms": 620,
+      "message": "TypeSafe Jev jev-latest ready",
+      "last_check_at": "2026-12-09T02:24:40Z"
+    },
+    "llm": {
+      "status": "healthy",
+      "latency_ms": 840,
+      "message": "Reasoning model online",
+      "last_check_at": "2026-12-09T02:24:40Z"
+    }
+  },
+  "scheduler": {
+    "enabled": true,
+    "running": false,
+    "interval_minutes": 5,
+    "last_run_at": "2026-12-09T02:20:00Z",
+    "next_run_at": "2026-12-09T02:25:00Z",
+    "current_stage": "idle",
+    "progress_pct": 100,
+    "last_run_summary": "Scanned 3 matches, 242 markets, 6 signals"
+  },
+  "safety": {
+    "dry_run_default": true,
+    "allow_live_execution": false,
+    "max_single_stake_k": 100.0,
+    "max_odds_drift_pct": 3.0
+  },
+  "kpis": {
+    "upcoming_matches": 3,
+    "total_markets_analyzed": 242,
+    "active_signals": 6,
+    "tier_s_signals": 2,
+    "avg_top_win_prob": 0.692,
+    "avg_top_ev_pct": 8.4
+  }
+}
+```
+
+Provider `status` enum: `"healthy" | "degraded" | "offline" | "unconfigured"`.
+Scheduler `current_stage` enum: `"idle" | "scraping_raybet" | "fetching_lol_stats" | "running_quant_jev_llm" | "saving_signals" | "error"`.
+
+### `POST /api/pipeline/run`
+Manually triggers a full pre-match scrape + historical enrichment + Quant/Jev/LLM analysis cycle.
+
+Request:
+```json
+{
+  "force_refresh_stats": false,
+  "include_props": true
+}
+```
+
+Response (`202 Accepted` or `200 OK`):
+```json
+{
+  "run_id": "run_20261209_022510",
+  "status": "started",
+  "started_at": "2026-12-09T02:25:10Z",
+  "message": "Đã kích hoạt quét & phân tích kèo LOL trước trận"
+}
+```
+
+### `GET /api/pipeline/events` (Server-Sent Events)
+Streams real-time pipeline status updates (`text/event-stream`). Each `data:` JSON payload:
+
+```json
+{
+  "run_id": "run_20261209_022510",
+  "stage": "running_quant_jev_llm",
+  "progress_pct": 65,
+  "message": "Đang đánh giá Jev & LLM cho trận OIG vs WEG (R1)",
+  "matches_found": 3,
+  "signals_generated": 4,
+  "timestamp": "2026-12-09T02:25:22Z"
+}
+```
+
+### `GET /api/config` & `PATCH /api/config`
+Reads or updates runtime settings (persisted in SQLite settings table; never returns raw secrets — `telegram_bot_token` is masked with `****` on GET and only updated on PATCH when non-empty and not containing `****`).
+
+```json
+{
+  "proxy_url": "http://user:****@proxy.example:8080",
+  "proxy_enabled": false,
+  "scan_interval_minutes": 5,
+  "scheduler_enabled": true,
+  "bankroll_k": 206.0,
+  "kelly_fraction": 0.25,
+  "max_single_stake_k": 50.0,
+  "min_win_prob": 0.60,
+  "min_ev_pct": 2.0,
+  "max_odds_drift_pct": 3.0,
+  "allow_live_execution": false,
+  "llm_model": "gpt-6.2-astra",
+  "auto_bet_enabled": false,
+  "auto_bet_mode": "dry_run",
+  "daily_max_stake_k": 200.0,
+  "daily_stop_loss_k": 100.0,
+  "auto_bet_allowed_tiers": ["S", "A"],
+  "auto_bet_skip_low_reliability": true,
+  "auto_bet_min_reliability": 0.40,
+  "auto_bet_min_win_prob": 0.62,
+  "auto_bet_min_ev_pct": 3.0,
+  "telegram_enabled": false,
+  "telegram_bot_token": "****1234",
+  "telegram_chat_id": "",
+  "telegram_notify_on_bet": true,
+  "telegram_notify_on_expiry": true,
+  "telegram_notify_on_risk": true
+}
+```
+
+### `GET /api/config/llm-models`
+Lists available reasoning models from the configured LLM endpoint alongside pricing metadata per 1M tokens.
+
+```json
+{
+  "current_model": "gpt-6.2-astra",
+  "available_models": [
+    {
+      "id": "gpt-6.2-astra",
+      "label": "GPT-6.2 Astra",
+      "input_price_per_1m_usd": 2.50,
+      "output_price_per_1m_usd": 10.00,
+      "is_default": true
+    },
+    {
+      "id": "gpt-6.2-sol",
+      "label": "GPT-6.2 Sol",
+      "input_price_per_1m_usd": 0.60,
+      "output_price_per_1m_usd": 2.40,
+      "is_default": false
+    }
+  ]
+}
+```
+
+### `GET /api/usage/ai`
+Returns aggregated token usage, question count, and USD cost across LLM and TypeSafe Jev calls plus the 50 most recent API call logs.
+
+```json
+{
+  "total_cost_usd": 0.0482,
+  "total_tokens": 18420,
+  "total_calls": 14,
+  "last_24h_cost_usd": 0.0315,
+  "by_provider": {
+    "llm": {
+      "calls": 8,
+      "input_tokens": 14200,
+      "output_tokens": 4220,
+      "total_tokens": 18420,
+      "cost_usd": 0.0412
+    },
+    "jev": {
+      "calls": 6,
+      "input_tokens": 0,
+      "output_tokens": 0,
+      "total_tokens": 0,
+      "question_count": 48,
+      "cost_usd": 0.0070
+    }
+  },
+  "by_model": [
+    {
+      "provider": "llm",
+      "model": "gpt-6.2-astra",
+      "calls": 8,
+      "input_tokens": 14200,
+      "output_tokens": 4220,
+      "total_tokens": 18420,
+      "question_count": 0,
+      "cost_usd": 0.0412
+    },
+    {
+      "provider": "jev",
+      "model": "jev-1.14.0",
+      "calls": 6,
+      "input_tokens": 0,
+      "output_tokens": 0,
+      "total_tokens": 0,
+      "question_count": 48,
+      "cost_usd": 0.0070
+    }
+  ],
+  "recent_logs": [
+    {
+      "id": 14,
+      "created_at": "2026-12-09T03:10:12Z",
+      "provider": "llm",
+      "model": "gpt-6.2-astra",
+      "call_type": "match_eval",
+      "match_id": "38483527",
+      "input_tokens": 1850,
+      "output_tokens": 520,
+      "total_tokens": 2370,
+      "question_count": 0,
+      "cost_usd": 0.0098,
+      "cost_source": "estimated",
+      "latency_ms": 1420
+    }
+  ]
+}
+```
+
+### `POST /api/system/refresh-auth`
+Validates Raybet session/balance and tests connectivity for all 4 providers. Returns updated `account` and `providers` objects.
+
+---
+
+## 2. Top High-Winrate Pre-Match Signals
+
+### `GET /api/signals`
+Query parameters:
+- `min_win_prob` (float, default `0.55`, range `0.0`–`0.95`)
+- `min_ev_pct` (float, default `0.0`)
+- `market_category` (`"all" | "main" | "prop"`, default `"all"`)
+- `tiers` (comma-separated `"S,A,B"`, default `"S,A,B"`)
+- `match_id` (optional string)
+- `sort_by` (`"score" | "win_prob" | "ev_pct" | "start_time"`, default `"score"`)
+
+Response:
+```json
+{
+  "generated_at": "2026-12-09T02:24:40Z",
+  "total": 6,
+  "items": [
+    {
+      "signal_id": "sig_901283_r1_totalkills_u27_5",
+      "match_id": "901283",
+      "tournament": "LOL Caster and Host Championship",
+      "bo_format": "BO3",
+      "team_a": "OIG",
+      "team_b": "WEG",
+      "start_time": "2026-12-09T16:00:00+07:00",
+      "round_label": "R1",
+      "market_id": "mkt_44102",
+      "selection_id": "sel_881204",
+      "market_type": "total_kills_ou",
+      "market_category": "prop",
+      "market_name_vi": "Giết địch tổng số",
+      "selection_name_vi": "<27.5",
+      "line": 27.5,
+      "decimal_odds": 1.71,
+      "odds_updated_at": "2026-12-09T02:24:35Z",
+      "win_prob": 0.684,
+      "implied_prob_raw": 0.5848,
+      "implied_prob_devig": 0.5501,
+      "overround_pct": 6.32,
+      "edge_pct": 13.39,
+      "ev_pct": 16.96,
+      "tier": "S",
+      "kelly_stake_k": 34.0,
+      "min_stake_k": 10.0,
+      "max_stake_k": 3333.0,
+      "stat_prob": 0.672,
+      "jev_prob": 0.695,
+      "llm_prob": 0.680,
+      "data_reliability": 0.82,
+      "data_reliability_label": "high",
+      "reasoning_vi": "Cả OIG và WEG có nhịp độ giao tranh đầu trận chậm (trung bình 23.4 mạng/ván trong 15 ván gần nhất). Mô hình Negative Binomial và Jev đều đánh giá xác suất Xỉu 27.5 mạng đạt ~68.4%, vượt xa xác suất khử biên của Raybet (55.0%).",
+      "warnings": []
+    }
+  ]
+}
+```
+
+Field definitions:
+- `tier`: `"S" | "A" | "B" | "SKIP"`
+- `market_category`: `"main"` (Đội thắng, Tỷ số bản đồ chính xác, Điểm chấp bản đồ, Tổng số bản đồ lớn nhỏ) or `"prop"` (Điểm chấp số mạng giết địch, Giết địch tổng số, Trước phút 10:00, Đội đầu tiên 5/10 mạng, Cá nhân giết/chết cao nhất, Vị trí hỗ trợ, Tướng còn sống, etc.)
+- `data_reliability_label`: `"high" | "medium" | "low"` (low flags showmatch/thin-sample teams)
+- `jev_prob` and `llm_prob` may be `null` if a provider was temporarily degraded; UI renders graceful N/A indicators.
+
+---
+
+## 3. Pre-Match LOL Matches & Full Market Explorer
+
+### `GET /api/matches`
+Returns upcoming pre-match LOL matches with top-level summary and signal counts.
+
+```json
+{
+  "updated_at": "2026-12-09T02:24:40Z",
+  "items": [
+    {
+      "match_id": "901283",
+      "tournament": "LOL Caster and Host Championship",
+      "bo_format": "BO3",
+      "status": "pre_match",
+      "start_time": "2026-12-09T16:00:00+07:00",
+      "team_a": {
+        "name": "OIG",
+        "logo_url": null,
+        "resolved_name": "OIG",
+        "elo": 1512,
+        "recent_win_rate": 0.45,
+        "match_odds": 2.12
+      },
+      "team_b": {
+        "name": "WEG",
+        "logo_url": null,
+        "resolved_name": "WEG",
+        "elo": 1598,
+        "recent_win_rate": 0.65,
+        "match_odds": 1.69
+      },
+      "market_count": 121,
+      "signal_count": 3,
+      "best_tier": "S",
+      "best_win_prob": 0.684,
+      "data_reliability": 0.82,
+      "is_low_data_warning": false
+    }
+  ]
+}
+```
+
+### `GET /api/matches/{match_id}`
+Returns full match detail across all rounds (`Toàn trận`, `R1`, `R2`, `R3`, `R4`, `R5`), every main and prop market with model overlays, odds movement history, and historical team/player analytics.
+
+```json
+{
+  "match": {
+    "match_id": "901283",
+    "tournament": "LOL Caster and Host Championship",
+    "bo_format": "BO3",
+    "status": "pre_match",
+    "start_time": "2026-12-09T16:00:00+07:00",
+    "team_a": {
+      "name": "OIG",
+      "logo_url": null,
+      "resolved_name": "OIG",
+      "elo": 1512,
+      "recent_win_rate": 0.45,
+      "match_odds": 2.12
+    },
+    "team_b": {
+      "name": "WEG",
+      "logo_url": null,
+      "resolved_name": "WEG",
+      "elo": 1598,
+      "recent_win_rate": 0.65,
+      "match_odds": 1.69
+    },
+    "market_count": 121,
+    "signal_count": 3,
+    "best_tier": "S",
+    "best_win_prob": 0.684,
+    "data_reliability": 0.82,
+    "is_low_data_warning": false
+  },
+  "rounds": [
+    {
+      "round_key": "full",
+      "round_label": "Toàn trận",
+      "markets": [
+        {
+          "market_id": "mkt_44001",
+          "market_type": "match_winner",
+          "market_category": "main",
+          "market_name_vi": "Đội thắng",
+          "is_suspended": false,
+          "overround_pct": 6.34,
+          "selections": [
+            {
+              "selection_id": "sel_880001",
+              "name_vi": "OIG",
+              "line": null,
+              "decimal_odds": 2.12,
+              "implied_prob_devig": 0.4435,
+              "win_prob": 0.410,
+              "ev_pct": -13.08,
+              "edge_pct": -3.35,
+              "tier": "SKIP",
+              "kelly_stake_k": 0.0,
+              "signal_id": null,
+              "stat_prob": 0.405,
+              "jev_prob": 0.415,
+              "llm_prob": 0.410,
+              "reasoning_vi": null,
+              "warnings": []
+            },
+            {
+              "selection_id": "sel_880002",
+              "name_vi": "WEG",
+              "line": null,
+              "decimal_odds": 1.69,
+              "implied_prob_devig": 0.5565,
+              "win_prob": 0.590,
+              "ev_pct": -0.29,
+              "edge_pct": 3.35,
+              "tier": "SKIP",
+              "kelly_stake_k": 0.0,
+              "signal_id": null,
+              "stat_prob": 0.595,
+              "jev_prob": 0.585,
+              "llm_prob": 0.590,
+              "reasoning_vi": null,
+              "warnings": []
+            }
+          ]
+        }
+      ]
+    }
+  ],
+  "odds_movement": [
+    {
+      "timestamp": "2026-12-09T01:30:00Z",
+      "team_a_odds": 2.05,
+      "team_b_odds": 1.74,
+      "total_kills_line": 28.5,
+      "total_kills_under_odds": 1.78
+    }
+  ],
+  "historical_stats": {
+    "data_reliability": 0.82,
+    "sample_games_a": 24,
+    "sample_games_b": 28,
+    "warnings": [],
+    "h2h": {
+      "total_matches": 4,
+      "team_a_wins": 1,
+      "team_b_wins": 3,
+      "avg_total_kills": 24.8,
+      "recent_results": [
+        {
+          "date": "2026-10-14",
+          "tournament": "Summer Cup",
+          "score": "1 - 2",
+          "winner": "WEG",
+          "avg_kills": 25.3
+        }
+      ]
+    },
+    "team_comparison": {
+      "team_a": {
+        "win_rate_last_10": 0.40,
+        "blue_side_wr": 0.50,
+        "red_side_wr": 0.33,
+        "avg_kills_for": 11.4,
+        "avg_kills_against": 13.8,
+        "avg_total_kills": 25.2,
+        "pre_10m_kills": 2.9,
+        "first_to_5_kills_rate": 0.42,
+        "first_to_10_kills_rate": 0.38,
+        "avg_game_duration_min": 31.8,
+        "support_avg_kills": 0.9,
+        "max_player_kills_avg": 6.4,
+        "max_player_deaths_avg": 5.1
+      },
+      "team_b": {
+        "win_rate_last_10": 0.70,
+        "blue_side_wr": 0.75,
+        "red_side_wr": 0.62,
+        "avg_kills_for": 14.6,
+        "avg_kills_against": 10.1,
+        "avg_total_kills": 24.7,
+        "pre_10m_kills": 3.1,
+        "first_to_5_kills_rate": 0.64,
+        "first_to_10_kills_rate": 0.68,
+        "avg_game_duration_min": 30.4,
+        "support_avg_kills": 1.1,
+        "max_player_kills_avg": 7.2,
+        "max_player_deaths_avg": 4.3
+      }
+    },
+    "kill_distribution": [
+      { "bucket": "<20", "prob_pct": 18.2 },
+      { "bucket": "20-24", "prob_pct": 29.5 },
+      { "bucket": "25-27", "prob_pct": 20.7 },
+      { "bucket": "28-32", "prob_pct": 19.4 },
+      { "bucket": ">32", "prob_pct": 12.2 }
+    ],
+    "player_props": [
+      {
+        "team": "OIG",
+        "player_name": "MidA",
+        "role": "MID",
+        "avg_kills": 4.8,
+        "avg_deaths": 3.1,
+        "kill_share_pct": 31.2
+      }
+    ]
+  }
+}
+```
+
+---
+
+## 4. 1-Click Bet Preview & Execution
+
+### `POST /api/bets/preview`
+Re-queries Raybet live odds and stake limits for a selection before confirming a slip.
+
+Request:
+```json
+{
+  "match_id": "901283",
+  "market_id": "mkt_44102",
+  "selection_id": "sel_881204",
+  "expected_odds": 1.71,
+  "stake_k": 34.0,
+  "signal_id": "sig_901283_r1_totalkills_u27_5"
+}
+```
+
+Response:
+```json
+{
+  "match_id": "901283",
+  "market_id": "mkt_44102",
+  "selection_id": "sel_881204",
+  "market_name_vi": "Giết địch tổng số",
+  "selection_name_vi": "<27.5",
+  "round_label": "R1",
+  "expected_odds": 1.71,
+  "live_odds": 1.71,
+  "odds_drift_pct": 0.0,
+  "odds_changed": false,
+  "is_suspended": false,
+  "min_stake_k": 10.0,
+  "max_stake_k": 3333.0,
+  "account_balance_k": 206.0,
+  "stake_k": 34.0,
+  "potential_payout_k": 58.14,
+  "potential_profit_k": 24.14,
+  "updated_ev_pct": 16.96,
+  "can_place": true,
+  "warnings": []
+}
+```
+
+### `POST /api/bets/place`
+Places a simulated Dry-Run paper bet (`mode: "dry_run"`, `dry_run: true`) or executes a real 1-click Raybet bet (`mode: "live"`, `dry_run: false`, `confirm_live: true`).
+
+Request:
+```json
+{
+  "match_id": "901283",
+  "market_id": "mkt_44102",
+  "selection_id": "sel_881204",
+  "signal_id": "sig_901283_r1_totalkills_u27_5",
+  "stake_k": 34.0,
+  "expected_odds": 1.71,
+  "max_odds_drift_pct": 3.0,
+  "mode": "dry_run",
+  "dry_run": true,
+  "confirm_live": false
+}
+```
+
+Response (`200 OK`):
+```json
+{
+  "bet_id": "bet_dry_20261209_022600",
+  "raybet_order_id": null,
+  "mode": "dry_run",
+  "status": "placed_dry_run",
+  "match_label": "OIG vs WEG",
+  "round_label": "R1",
+  "market_name_vi": "Giết địch tổng số",
+  "selection_name_vi": "<27.5",
+  "stake_k": 34.0,
+  "executed_odds": 1.71,
+  "potential_payout_k": 58.14,
+  "win_prob_at_bet": 0.684,
+  "ev_pct_at_bet": 16.96,
+  "placed_at": "2026-12-09T02:26:00Z",
+  "message": "Đã ghi nhận đơn Dry-Run 34 K @ 1.71 (Không trừ tiền thật)"
+}
+```
+
+Error responses (`400` / `409` / `403`):
+- `403`: Live execution requested while `allow_live_execution` is disabled or `confirm_live` is false.
+- `409`: Live odds drifted beyond `max_odds_drift_pct` or market suspended; returns `detail` plus `live_odds`.
+- `400`: Stake below `min_stake_k`, above `max_single_stake_k`, or exceeds account balance.
+
+### `POST /api/bets/{bet_id}/cancel`
+Cancels a `pending` Dry-Run bet (`mode == "dry_run"`), setting `status: "cancelled"`, `profit_k: 0.0`, and `settled_at` to current UTC timestamp. Cancelled bets are excluded from active exposure and P&L calculations.
+
+Response (`200 OK`): returns the updated `BetLedgerItem` record with `status: "cancelled"`.
+Error (`400 Bad Request`): returns a Vietnamese `detail` string when the bet is a Live Raybet order (Raybet API does not support cancelling accepted live orders) or is already settled/cancelled; `404 Not Found` if `bet_id` does not exist.
+
+### `POST /api/bets/{bet_id}/settle`
+Manually settles a `pending` Dry-Run bet (`mode == "dry_run"`) for paper-trading simulation and Daily Stop-Loss verification.
+
+Request:
+```json
+{
+  "status": "won"
+}
+```
+Allowed `status`: `"won" | "lost" | "void"`. Computes `profit_k` (`round(stake_k * (executed_odds - 1), 2)` for `"won"`, `-stake_k` for `"lost"`, `0.0` for `"void"`), sets `settled_at`, and returns the updated `BetLedgerItem`. Returns HTTP `400` if the bet is `live` or not `pending`.
+
+---
+
+## 5. Bet Ledger & Backtest Calibration
+
+### `GET /api/bets`
+Query parameters: `mode` (`"all" | "dry_run" | "live"`), `status` (`"all" | "pending" | "won" | "lost" | "void" | "cancelled"`).
+
+Response:
+```json
+{
+  "summary": {
+    "total_bets": 18,
+    "pending_bets": 3,
+    "won_bets": 11,
+    "lost_bets": 4,
+    "void_bets": 0,
+    "hit_rate": 0.733,
+    "total_staked_k": 612.0,
+    "net_profit_k": 148.5,
+    "roi_pct": 24.26,
+    "avg_odds": 1.76
+  },
+  "equity_curve": [
+    {
+      "date": "2026-12-01",
+      "cumulative_profit_k": 24.1,
+      "cumulative_roi_pct": 14.2,
+      "bets_count": 3
+    }
+  ],
+  "items": [
+    {
+      "bet_id": "bet_dry_20261209_022600",
+      "raybet_order_id": null,
+      "mode": "dry_run",
+      "status": "pending",
+      "match_id": "901283",
+      "match_label": "OIG vs WEG",
+      "tournament": "LOL Caster and Host Championship",
+      "round_label": "R1",
+      "market_name_vi": "Giết địch tổng số",
+      "selection_name_vi": "<27.5",
+      "stake_k": 34.0,
+      "executed_odds": 1.71,
+      "potential_payout_k": 58.14,
+      "profit_k": 0.0,
+      "win_prob_at_bet": 0.684,
+      "ev_pct_at_bet": 16.96,
+      "tier": "S",
+      "placed_at": "2026-12-09T02:26:00Z",
+      "settled_at": null
+    }
+  ]
+}
+```
+
+### `GET /api/backtest/latest` & `POST /api/backtest/run`
+Returns walk-forward calibration metrics (Brier score, log-loss, reliability buckets, and tier hit-rate/ROI breakdown).
+
+```json
+{
+  "run_id": "bt_20261209_020000",
+  "created_at": "2026-12-09T02:00:00Z",
+  "sample_matches": 420,
+  "sample_bets": 164,
+  "brier_score": 0.184,
+  "log_loss": 0.542,
+  "overall_hit_rate": 0.677,
+  "overall_roi_pct": 9.8,
+  "max_drawdown_pct": 6.4,
+  "tier_breakdown": [
+    { "tier": "S", "bets": 38, "hit_rate": 0.763, "avg_odds": 1.66, "roi_pct": 18.4, "profit_k": 236.0 },
+    { "tier": "A", "bets": 64, "hit_rate": 0.688, "avg_odds": 1.74, "roi_pct": 10.2, "profit_k": 195.0 },
+    { "tier": "B", "bets": 62, "hit_rate": 0.613, "avg_odds": 1.81, "roi_pct": 3.5, "profit_k": 64.0 }
+  ],
+  "calibration_bins": [
+    { "bin_label": "55-60%", "predicted_avg": 0.578, "actual_win_rate": 0.562, "count": 32 },
+    { "bin_label": "60-65%", "predicted_avg": 0.625, "actual_win_rate": 0.641, "count": 48 },
+    { "bin_label": "65-70%", "predicted_avg": 0.674, "actual_win_rate": 0.685, "count": 44 },
+    { "bin_label": "70-80%", "predicted_avg": 0.742, "actual_win_rate": 0.750, "count": 28 },
+    { "bin_label": "80%+", "predicted_avg": 0.835, "actual_win_rate": 0.833, "count": 12 }
+  ]
+}
+```
+
+---
+
+## 6. VPS Dashboard Authentication & Health
+
+### `GET /api/health`
+Unauthenticated healthcheck endpoint for Docker/Dokploy probes. Returns `{"status": "ok"}`.
+
+### `GET /api/auth/status`
+Unauthenticated endpoint indicating whether `DASHBOARD_PASSWORD` is configured and whether the caller's `Authorization: Bearer <token>` header is valid.
+
+```json
+{
+  "auth_required": true,
+  "authenticated": false
+}
+```
+
+### `POST /api/auth/login`
+Verifies `DASHBOARD_PASSWORD` and issues a signed Bearer token (stored in browser `localStorage` under `raybet_dash_token`). When `auth_required` is true, all `/api/*` endpoints except `/api/health` and `/api/auth/*` require `Authorization: Bearer <token>` (or `?token=<token>` query param for SSE `GET /api/pipeline/events`), returning HTTP `401` if missing/invalid.
+
+Request:
+```json
+{
+  "password": "operator-password"
+}
+```
+
+Response (`200 OK`):
+```json
+{
+  "token": "signed_session_token",
+  "expires_in_sec": 604800
+}
+```
+
+---
+
+## 7. 24/7 Auto-Bet Engine & 3 Bankroll Safety Locks
+
+### `GET /api/autobet/status`
+Returns current Auto-Bet state, live metrics for the 3 safety locks (evaluated per `Asia/Ho_Chi_Minh` UTC+7 day for the active `auto_bet_mode`), and recent execution/skip/block decisions.
+
+```json
+{
+  "enabled": false,
+  "mode": "dry_run",
+  "active_locks": {
+    "anti_duplicate": "strict_selection_and_market",
+    "daily_max_stake_k": 200.0,
+    "today_staked_k": 68.0,
+    "daily_cap_remaining_k": 132.0,
+    "daily_cap_reached": false,
+    "daily_stop_loss_k": 100.0,
+    "today_realized_pnl_k": -34.0,
+    "stop_loss_tripped": false,
+    "allowed_tiers": ["S", "A"],
+    "skip_low_reliability": true,
+    "min_reliability": 0.40
+  },
+  "paused_reason": null,
+  "today_date_vn": "2026-12-09",
+  "today_auto_bets_count": 2,
+  "recent_decisions": [
+    {
+      "timestamp": "2026-12-09T03:45:10Z",
+      "match_name": "OIG vs WEG",
+      "selection_label": "R1 • Giết địch tổng số: <27.5",
+      "tier": "S",
+      "odds": 1.71,
+      "stake_k": 34.0,
+      "mode": "dry_run",
+      "outcome": "skipped",
+      "reason_vi": "Bỏ qua do độ tin cậy dữ liệu thấp (15% < 40%)"
+    }
+  ]
+}
+```
+
+### `POST /api/autobet/run`
+Triggers an immediate Auto-Bet evaluation pass over current signals under the global execution lock and returns the updated `GET /api/autobet/status` payload.
+
+---
+
+## 8. Telegram Alerts & Hot Raybet Session Updater
+
+### `POST /api/notifications/telegram/test`
+Sends a Vietnamese test alert to the configured Telegram `chat_id` using `telegram_bot_token`.
+
+Response:
+```json
+{
+  "ok": true,
+  "message": "Đã gửi tin nhắn thử tới Telegram thành công."
+}
+```
+
+### `POST /api/system/credentials/raybet`
+Hot-updates Raybet session credentials on a running 24/7 VPS without SSH or container restart. Validates against `GET /v2/user` before persisting to `data/localStorage.json` and never echoes raw tokens.
+
+Request:
+```json
+{
+  "local_storage_json": "{...}",
+  "user_token": null,
+  "jwt": null,
+  "device_id": null
+}
+```
+
+Response:
+```json
+{
+  "ok": true,
+  "username": "truongfiu",
+  "balance_k": 206.0,
+  "session_valid": true,
+  "message": "Đã cập nhật & xác thực phiên Raybet thành công (Số dư: 206.0 K)."
+}
+```

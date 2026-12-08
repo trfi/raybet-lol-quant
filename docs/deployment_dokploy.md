@@ -1,0 +1,36 @@
+# Dokploy 24/7 VPS Deployment Guide
+
+## Architecture Summary
+
+The production container built by Dockerfile runs a single uvicorn process on port 8000 serving both the FastAPI REST/SSE backend (backend/app/main.py) and the pre-built React SPA static bundle (frontend/dist). A persistent host volume mounted at /app/data retains the SQLite WAL database (/app/data/runtime/raybet.sqlite3), LoL stats cache (/app/data/cache/), and hot-updated Raybet credentials (/app/data/localStorage.json) across container rebuilds.
+
+## Deploying on Dokploy
+
+1. Push the Git repository to your private GitHub/GitLab repository (verify .gitignore excludes data/, .env, .venv/, and frontend/node_modules/).
+2. In Dokploy, create a new Compose Service (using docker-compose.yml) or Application Service (using Dockerfile) pointing to the repository.
+3. Configure a persistent Volume mount: host path ./data (or a Dokploy named volume) mounted to /app/data.
+4. Set required Environment Variables in Dokploy based on .env.example:
+   - DASHBOARD_PASSWORD: strong operator password (mandatory on any public VPS; enables HMAC-signed Bearer token auth across /api/* while keeping /api/health open for container probes)
+   - RAYBET_LOCALSTORAGE_JSON (or RAYBET_USER_TOKEN, RAYBET_JWT, RAYBET_DEVICE_ID): initial Raybet session seed for a fresh container before any UI hot-update
+   - LLM_BASE_URL, LLM_API_KEY, LLM_MODEL, TYPESAFE_API_KEY: AI provider credentials
+   - TELEGRAM_ENABLED=true, TELEGRAM_BOT_TOKEN, TELEGRAM_CHAT_ID: 24/7 Telegram alerts for session expiry, auto-bets, settlements, and bankroll risk locks
+   - TZ=Asia/Ho_Chi_Minh: aligns daily stake caps and stop-loss reset boundaries to Vietnam midnight (UTC+7)
+   - DRY_RUN_DEFAULT=true, ALLOW_LIVE_EXECUTION=false, AUTO_BET_ENABLED=false, AUTO_BET_MODE=dry_run: safe initial startup defaults
+5. Expose port 8000 behind Dokploy's Traefik HTTPS reverse proxy with automatic Let's Encrypt TLS.
+6. Verify container health using GET /api/health (returns HTTP 200 {"status": "ok"}).
+
+## 24/7 Operations Without SSH
+
+### Refreshing Expired Raybet Tokens
+Raybet's login endpoint requires Cloudflare Turnstile / GeeTest CAPTCHA, so automated password login is intentionally never attempted. When the Raybet merchant userToken expires after several days:
+1. The scheduled scan detects session_valid=false or CaptchaRequiredError and fires a Telegram SESSION_EXPIRED alert (deduplicated with a 30-minute cooldown).
+2. Log in to rbvn6.com in a local browser, copy localStorage.json (or userToken + JWT), open the Dashboard -> Tab 4 -> Raybet Session Updater, and submit via POST /api/system/credentials/raybet.
+3. The backend validates live against GET /v2/user, writes /app/data/localStorage.json atomically, resets the alert cooldown, and sends a Telegram recovery confirmation.
+
+### Arming 24/7 Auto-Bet Safely
+1. Start with AUTO_BET_ENABLED=true and AUTO_BET_MODE=dry_run to validate signal flow, auto-settlement, Telegram notifications, and daily locks with zero financial risk.
+2. Verify all 3 hard backend locks in GET /api/autobet/status:
+   - Anti-duplicate: blocks repeat bets on the same (match_id, market_id) or (match_id, selection_id) while allowing distinct qualifying markets in the same match.
+   - Daily stake cap and stop-loss: computed per Asia/Ho_Chi_Minh (UTC+7) day for the active mode; halts immediately and alerts Telegram if realized P&L <= -daily_stop_loss_k or remaining daily cap < 34 K.
+   - Quality gate: enforces Tier S/A whitelist, min winrate, min EV%, and low-reliability/showmatch exclusion.
+3. Only after Dry-Run validation, unlock allow_live_execution and switch auto_bet_mode to live.

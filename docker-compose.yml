@@ -1,0 +1,56 @@
+services:
+  raybet-desk:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: raybet-lol-quant-desk
+    restart: unless-stopped
+    ports:
+      - "${API_PORT:-8000}:8000"
+    volumes:
+      - ./data:/app/data
+    environment:
+      TZ: ${TZ:-Asia/Ho_Chi_Minh}
+      API_HOST: 0.0.0.0
+      API_PORT: 8000
+      DASHBOARD_PASSWORD: ${DASHBOARD_PASSWORD:-}
+      RAYBET_LOCALSTORAGE_JSON: ${RAYBET_LOCALSTORAGE_JSON:-}
+      RAYBET_USER_TOKEN: ${RAYBET_USER_TOKEN:-}
+      RAYBET_JWT: ${RAYBET_JWT:-}
+      RAYBET_DEVICE_ID: ${RAYBET_DEVICE_ID:-}
+      LLM_BASE_URL: ${LLM_BASE_URL:-https://codex.easyquiz.cc/v1}
+      LLM_API_KEY: ${LLM_API_KEY:-}
+      LLM_MODEL: ${LLM_MODEL:-gpt-6.2-astra}
+      TYPESAFE_API_KEY: ${TYPESAFE_API_KEY:-}
+      JEV_BASE_URL: ${JEV_BASE_URL:-https://api.typesafe.ai}
+      JEV_MODEL: ${JEV_MODEL:-jev-latest}
+      PROXY_ENABLED: ${PROXY_ENABLED:-false}
+      PROXY_URL: ${PROXY_URL:-}
+      TELEGRAM_ENABLED: ${TELEGRAM_ENABLED:-false}
+      TELEGRAM_BOT_TOKEN: ${TELEGRAM_BOT_TOKEN:-}
+      TELEGRAM_CHAT_ID: ${TELEGRAM_CHAT_ID:-}
+      TELEGRAM_NOTIFY_ON_BET: ${TELEGRAM_NOTIFY_ON_BET:-true}
+      TELEGRAM_NOTIFY_ON_EXPIRY: ${TELEGRAM_NOTIFY_ON_EXPIRY:-true}
+      TELEGRAM_NOTIFY_ON_RISK: ${TELEGRAM_NOTIFY_ON_RISK:-true}
+      SCHEDULER_ENABLED: ${SCHEDULER_ENABLED:-true}
+      SCAN_INTERVAL_MINUTES: ${SCAN_INTERVAL_MINUTES:-5}
+      DRY_RUN_DEFAULT: ${DRY_RUN_DEFAULT:-true}
+      ALLOW_LIVE_EXECUTION: ${ALLOW_LIVE_EXECUTION:-false}
+      BANKROLL_K: ${BANKROLL_K:-206.0}
+      KELLY_FRACTION: ${KELLY_FRACTION:-0.25}
+      MAX_SINGLE_STAKE_K: ${MAX_SINGLE_STAKE_K:-50.0}
+      MAX_ODDS_DRIFT_PCT: ${MAX_ODDS_DRIFT_PCT:-3.0}
+      AUTO_BET_ENABLED: ${AUTO_BET_ENABLED:-false}
+      AUTO_BET_MODE: ${AUTO_BET_MODE:-dry_run}
+      DAILY_MAX_STAKE_K: ${DAILY_MAX_STAKE_K:-200.0}
+      DAILY_STOP_LOSS_K: ${DAILY_STOP_LOSS_K:-100.0}
+      AUTO_BET_SKIP_LOW_RELIABILITY: ${AUTO_BET_SKIP_LOW_RELIABILITY:-true}
+      AUTO_BET_MIN_RELIABILITY: ${AUTO_BET_MIN_RELIABILITY:-0.40}
+      AUTO_BET_MIN_WIN_PROB: ${AUTO_BET_MIN_WIN_PROB:-0.62}
+      AUTO_BET_MIN_EV_PCT: ${AUTO_BET_MIN_EV_PCT:-3.0}
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/health', timeout=3)"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 25s

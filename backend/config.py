@@ -1,0 +1,200 @@
+"""Central application configuration, secret masking, and runtime settings store."""
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+from pydantic import Field
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+from backend.credentials import (
+    DATA_DIR,
+    PROJECT_ROOT,
+    JevCredentials,
+    LlmCredentials,
+    RaybetCredentials,
+    load_jev_credentials as _load_jev_raw,
+    load_llm_credentials,
+    load_raybet_credentials,
+)
+
+DEFAULT_DB_PATH = DATA_DIR / "runtime" / "raybet.sqlite3"
+
+__all__ = [
+    "PROJECT_ROOT",
+    "DATA_DIR",
+    "DEFAULT_DB_PATH",
+    "RaybetCredentials",
+    "LlmCredentials",
+    "JevCredentials",
+    "Settings",
+    "RuntimeConfigStore",
+    "mask_proxy_url",
+    "mask_secret_token",
+    "load_raybet_credentials",
+    "load_llm_credentials",
+    "load_jev_credentials",
+    "get_config_store",
+    "get_settings",
+]
+
+
+class Settings(BaseSettings):
+    model_config = SettingsConfigDict(env_file=str(PROJECT_ROOT / ".env"), env_file_encoding="utf-8", extra="ignore")
+
+    project_root: Path = PROJECT_ROOT
+    data_dir: Path = DATA_DIR
+    db_path: Path = DEFAULT_DB_PATH
+
+    dashboard_password: str = Field(default="", alias="DASHBOARD_PASSWORD")
+
+    proxy_url: str = Field(default="", alias="PROXY_URL")
+    proxy_enabled: bool = Field(default=False, alias="PROXY_ENABLED")
+    scheduler_enabled: bool = Field(default=True, alias="SCHEDULER_ENABLED")
+    scan_interval_minutes: int = Field(default=5, alias="SCAN_INTERVAL_MINUTES")
+
+    bankroll_k: float = Field(default=206.0, alias="BANKROLL_K")
+    kelly_fraction: float = Field(default=0.25, alias="KELLY_FRACTION")
+    max_single_stake_k: float = Field(default=50.0, alias="MAX_SINGLE_STAKE_K")
+    max_odds_drift_pct: float = Field(default=3.0, alias="MAX_ODDS_DRIFT_PCT")
+    min_win_prob: float = Field(default=0.60, alias="MIN_WIN_PROB")
+    min_ev_pct: float = Field(default=2.0, alias="MIN_EV_PCT")
+
+    dry_run_default: bool = Field(default=True, alias="DRY_RUN_DEFAULT")
+    allow_live_execution: bool = Field(default=False, alias="ALLOW_LIVE_EXECUTION")
+
+    # 24/7 Auto-Bet & 3 Bankroll Safety Locks
+    auto_bet_enabled: bool = Field(default=False, alias="AUTO_BET_ENABLED")
+    auto_bet_mode: str = Field(default="dry_run", alias="AUTO_BET_MODE")
+    daily_max_stake_k: float = Field(default=200.0, alias="DAILY_MAX_STAKE_K")
+    daily_stop_loss_k: float = Field(default=100.0, alias="DAILY_STOP_LOSS_K")
+    auto_bet_allowed_tiers: list[str] = Field(default_factory=lambda: ["S", "A"])
+    auto_bet_skip_low_reliability: bool = Field(default=True, alias="AUTO_BET_SKIP_LOW_RELIABILITY")
+    auto_bet_min_reliability: float = Field(default=0.40, alias="AUTO_BET_MIN_RELIABILITY")
+    auto_bet_min_win_prob: float = Field(default=0.62, alias="AUTO_BET_MIN_WIN_PROB")
+    auto_bet_min_ev_pct: float = Field(default=3.0, alias="AUTO_BET_MIN_EV_PCT")
+
+    # Telegram Bot Notifications
+    telegram_enabled: bool = Field(default=False, alias="TELEGRAM_ENABLED")
+    telegram_bot_token: str = Field(default="", alias="TELEGRAM_BOT_TOKEN")
+    telegram_chat_id: str = Field(default="", alias="TELEGRAM_CHAT_ID")
+    telegram_notify_on_bet: bool = Field(default=True, alias="TELEGRAM_NOTIFY_ON_BET")
+    telegram_notify_on_expiry: bool = Field(default=True, alias="TELEGRAM_NOTIFY_ON_EXPIRY")
+    telegram_notify_on_risk: bool = Field(default=True, alias="TELEGRAM_NOTIFY_ON_RISK")
+
+    llm_model: str = Field(default="", alias="LLM_MODEL")
+    jev_base_url: str = Field(default="https://api.typesafe.ai", alias="JEV_BASE_URL")
+    jev_model: str = Field(default="jev-latest", alias="JEV_MODEL")
+
+    api_host: str = Field(default="127.0.0.1", alias="API_HOST")
+    api_port: int = Field(default=8000, alias="API_PORT")
+    cors_origins: list[str] = Field(
+        default_factory=lambda: ["http://localhost:5173", "http://127.0.0.1:5173", "http://localhost:3000", "http://127.0.0.1:3000"]
+    )
+
+
+def mask_proxy_url(url: str) -> str:
+    return re.sub(r"(://[^:/@]+:)([^@]+)(@)", r"\1****\3", url) if url else ""
+
+
+def mask_secret_token(token: str) -> str:
+    t = (token or "").strip()
+    if not t:
+        return ""
+    if len(t) <= 8:
+        return "****"
+    return f"{t[:4]}****{t[-4:]}"
+
+
+def load_jev_credentials(data_dir: Path = DATA_DIR, settings: Settings | None = None) -> JevCredentials:
+    return _load_jev_raw(data_dir=data_dir, settings=settings or get_settings())
+
+
+PERSISTED_SETTING_KEYS: tuple[str, ...] = (
+    "proxy_url",
+    "proxy_enabled",
+    "scan_interval_minutes",
+    "scheduler_enabled",
+    "bankroll_k",
+    "kelly_fraction",
+    "max_single_stake_k",
+    "min_win_prob",
+    "min_ev_pct",
+    "max_odds_drift_pct",
+    "allow_live_execution",
+    "llm_model",
+    "auto_bet_enabled",
+    "auto_bet_mode",
+    "daily_max_stake_k",
+    "daily_stop_loss_k",
+    "auto_bet_allowed_tiers",
+    "auto_bet_skip_low_reliability",
+    "auto_bet_min_reliability",
+    "auto_bet_min_win_prob",
+    "auto_bet_min_ev_pct",
+    "telegram_enabled",
+    "telegram_bot_token",
+    "telegram_chat_id",
+    "telegram_notify_on_bet",
+    "telegram_notify_on_expiry",
+    "telegram_notify_on_risk",
+)
+
+
+@dataclass
+class RuntimeConfigStore:
+    settings: Settings = field(default_factory=Settings)
+
+    def effective_proxy(self) -> str | None:
+        return self.settings.proxy_url if (self.settings.proxy_enabled and self.settings.proxy_url) else None
+
+    def persist_dict(self) -> dict[str, Any]:
+        return {k: getattr(self.settings, k) for k in PERSISTED_SETTING_KEYS}
+
+    def public_config_dict(self) -> dict[str, Any]:
+        s = self.settings
+        return {
+            "proxy_url": mask_proxy_url(s.proxy_url),
+            "proxy_enabled": s.proxy_enabled,
+            "scan_interval_minutes": s.scan_interval_minutes,
+            "scheduler_enabled": s.scheduler_enabled,
+            "bankroll_k": s.bankroll_k,
+            "kelly_fraction": s.kelly_fraction,
+            "max_single_stake_k": s.max_single_stake_k,
+            "min_win_prob": s.min_win_prob,
+            "min_ev_pct": s.min_ev_pct,
+            "max_odds_drift_pct": s.max_odds_drift_pct,
+            "allow_live_execution": s.allow_live_execution,
+            "llm_model": s.llm_model,
+            "auto_bet_enabled": s.auto_bet_enabled,
+            "auto_bet_mode": s.auto_bet_mode,
+            "daily_max_stake_k": s.daily_max_stake_k,
+            "daily_stop_loss_k": s.daily_stop_loss_k,
+            "auto_bet_allowed_tiers": list(s.auto_bet_allowed_tiers),
+            "auto_bet_skip_low_reliability": s.auto_bet_skip_low_reliability,
+            "auto_bet_min_reliability": s.auto_bet_min_reliability,
+            "auto_bet_min_win_prob": s.auto_bet_min_win_prob,
+            "auto_bet_min_ev_pct": s.auto_bet_min_ev_pct,
+            "telegram_enabled": s.telegram_enabled,
+            "telegram_bot_token": mask_secret_token(s.telegram_bot_token),
+            "telegram_chat_id": s.telegram_chat_id,
+            "telegram_notify_on_bet": s.telegram_notify_on_bet,
+            "telegram_notify_on_expiry": s.telegram_notify_on_expiry,
+            "telegram_notify_on_risk": s.telegram_notify_on_risk,
+        }
+
+
+_store: RuntimeConfigStore | None = None
+
+
+def get_config_store() -> RuntimeConfigStore:
+    global _store
+    if _store is None:
+        _store = RuntimeConfigStore(settings=Settings())
+    return _store
+
+
+def get_settings() -> Settings:
+    return get_config_store().settings

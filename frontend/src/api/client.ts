@@ -1,0 +1,221 @@
+import type {
+  AiUsageResponse,
+  AppConfig,
+  AuthLoginResponse,
+  AuthStatusResponse,
+  AutoBetStatusResponse,
+  BacktestResponse,
+  BetLedgerItem,
+  BetLedgerResponse,
+  BetPlaceRequest,
+  BetPlaceResponse,
+  BetPreviewRequest,
+  BetPreviewResponse,
+  LlmModelsResponse,
+  MatchDetailResponse,
+  MatchesResponse,
+  PipelineEvent,
+  RaybetCredentialsRequest,
+  RaybetCredentialsResponse,
+  SignalsResponse,
+  SystemStatusResponse,
+  TelegramTestResponse,
+} from '../types/api';
+
+const TOKEN_STORAGE_KEY = 'raybet_dash_token';
+
+type UnauthorizedListener = () => void;
+const unauthorizedListeners = new Set<UnauthorizedListener>();
+
+export function getAuthToken(): string | null {
+  try {
+    return window.localStorage.getItem(TOKEN_STORAGE_KEY);
+  } catch {
+    return null;
+  }
+}
+
+export function setAuthToken(token: string | null): void {
+  try {
+    if (token) window.localStorage.setItem(TOKEN_STORAGE_KEY, token);
+    else window.localStorage.removeItem(TOKEN_STORAGE_KEY);
+  } catch {
+    // Ignore storage errors
+  }
+}
+
+export function onUnauthorized(listener: UnauthorizedListener): () => void {
+  unauthorizedListeners.add(listener);
+  return () => unauthorizedListeners.delete(listener);
+}
+
+export class ApiError extends Error {
+  status: number;
+  payload: unknown;
+
+  constructor(message: string, status: number, payload: unknown) {
+    super(message);
+    this.status = status;
+    this.payload = payload;
+  }
+}
+
+async function requestJson<T>(url: string, init?: RequestInit, skipUnauthorizedHook = false): Promise<T> {
+  const token = getAuthToken();
+  const headers: Record<string, string> = {
+    'Content-Type': 'application/json',
+    ...((init?.headers as Record<string, string> | undefined) ?? {}),
+  };
+  if (token) {
+    headers.Authorization = `Bearer ${token}`;
+  }
+
+  const res = await fetch(url, { ...init, headers });
+
+  if (res.status === 401 && !skipUnauthorizedHook) {
+    setAuthToken(null);
+    unauthorizedListeners.forEach((fn) => fn());
+  }
+
+  const text = await res.text();
+  let data: unknown = null;
+  if (text) {
+    try {
+      data = JSON.parse(text);
+    } catch {
+      data = { detail: text };
+    }
+  }
+
+  if (!res.ok) {
+    const detail =
+      typeof data === 'object' && data !== null && 'detail' in data
+        ? String((data as { detail: unknown }).detail)
+        : `HTTP ${res.status}`;
+    throw new ApiError(detail, res.status, data);
+  }
+
+  return data as T;
+}
+
+export const api = {
+  getAuthStatus: () => requestJson<AuthStatusResponse>('/api/auth/status', undefined, true),
+
+  login: async (password: string) => {
+    const res = await requestJson<AuthLoginResponse>(
+      '/api/auth/login',
+      { method: 'POST', body: JSON.stringify({ password }) },
+      true,
+    );
+    setAuthToken(res.token);
+    return res;
+  },
+
+  logout: () => {
+    setAuthToken(null);
+  },
+
+  getSystemStatus: () => requestJson<SystemStatusResponse>('/api/system/status'),
+
+  refreshAuth: () =>
+    requestJson<{ account: SystemStatusResponse['account']; providers: SystemStatusResponse['providers'] }>(
+      '/api/system/refresh-auth',
+      { method: 'POST' },
+    ),
+
+  updateRaybetCredentials: (body: RaybetCredentialsRequest) =>
+    requestJson<RaybetCredentialsResponse>('/api/system/credentials/raybet', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+
+  runPipeline: (forceRefreshStats = false) =>
+    requestJson<{ run_id: string; status: string; started_at: string; message: string }>('/api/pipeline/run', {
+      method: 'POST',
+      body: JSON.stringify({ force_refresh_stats: forceRefreshStats, include_props: true }),
+    }),
+
+  subscribePipelineEvents: (onEvent: (event: PipelineEvent) => void): (() => void) => {
+    const token = getAuthToken();
+    const url = token ? `/api/pipeline/events?token=${encodeURIComponent(token)}` : '/api/pipeline/events';
+    const source = new EventSource(url);
+    source.onmessage = (evt) => {
+      try {
+        onEvent(JSON.parse(evt.data) as PipelineEvent);
+      } catch {
+        // Ignore non-JSON heartbeat chunks
+      }
+    };
+    source.onerror = () => {};
+    return () => source.close();
+  },
+
+  getConfig: () => requestJson<AppConfig>('/api/config'),
+
+  updateConfig: (patch: Partial<AppConfig>) =>
+    requestJson<AppConfig>('/api/config', {
+      method: 'PATCH',
+      body: JSON.stringify(patch),
+    }),
+
+  getLlmModels: () => requestJson<LlmModelsResponse>('/api/config/llm-models'),
+
+  getAiUsage: () => requestJson<AiUsageResponse>('/api/usage/ai'),
+
+  getAutoBetStatus: () => requestJson<AutoBetStatusResponse>('/api/autobet/status'),
+
+  runAutoBet: () => requestJson<AutoBetStatusResponse>('/api/autobet/run', { method: 'POST' }),
+
+  testTelegram: () => requestJson<TelegramTestResponse>('/api/notifications/telegram/test', { method: 'POST' }),
+
+  getSignals: (params: {
+    min_win_prob?: number;
+    min_ev_pct?: number;
+    market_category?: 'all' | 'main' | 'prop';
+    tiers?: string[];
+    sort_by?: string;
+  }) => {
+    const q = new URLSearchParams();
+    if (params.min_win_prob !== undefined) q.set('min_win_prob', String(params.min_win_prob));
+    if (params.min_ev_pct !== undefined) q.set('min_ev_pct', String(params.min_ev_pct));
+    if (params.market_category) q.set('market_category', params.market_category);
+    if (params.tiers && params.tiers.length > 0) q.set('tiers', params.tiers.join(','));
+    if (params.sort_by) q.set('sort_by', params.sort_by);
+    return requestJson<SignalsResponse>(`/api/signals?${q.toString()}`);
+  },
+
+  getMatches: () => requestJson<MatchesResponse>('/api/matches'),
+
+  getMatchDetail: (matchId: string) =>
+    requestJson<MatchDetailResponse>(`/api/matches/${encodeURIComponent(matchId)}`),
+
+  previewBet: (body: BetPreviewRequest) =>
+    requestJson<BetPreviewResponse>('/api/bets/preview', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+
+  placeBet: (body: BetPlaceRequest) =>
+    requestJson<BetPlaceResponse>('/api/bets/place', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+
+  cancelBet: (betId: string) =>
+    requestJson<BetLedgerItem>(`/api/bets/${encodeURIComponent(betId)}/cancel`, {
+      method: 'POST',
+    }),
+
+  settleBet: (betId: string, status: 'won' | 'lost' | 'void') =>
+    requestJson<BetLedgerItem>(`/api/bets/${encodeURIComponent(betId)}/settle`, {
+      method: 'POST',
+      body: JSON.stringify({ status }),
+    }),
+
+  getBetLedger: (mode: 'all' | 'dry_run' | 'live' = 'all', status = 'all') =>
+    requestJson<BetLedgerResponse>(`/api/bets?mode=${mode}&status=${status}`),
+
+  getLatestBacktest: () => requestJson<BacktestResponse>('/api/backtest/latest'),
+
+  runBacktest: () => requestJson<BacktestResponse>('/api/backtest/run', { method: 'POST' }),
+};

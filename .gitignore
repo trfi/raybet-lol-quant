@@ -1,0 +1,39 @@
+# Secrets & local runtime data (NEVER commit credentials or SQLite DBs)
+data/
+.env
+.env.*
+!.env.example
+
+# Python virtual environment & caches
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# SQLite & runtime artifacts
+*.sqlite
+*.sqlite3
+*.sqlite3-wal
+*.sqlite3-shm
+*.db
+*.db-wal
+*.db-shm
+
+# Frontend dependencies & build outputs
+frontend/node_modules/
+frontend/dist/
+frontend/.vite/
+
+# OS, editor & local agent tooling files
+.agents/
+.claude/
+skills-lock.json
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+*.log

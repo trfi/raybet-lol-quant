@@ -1,0 +1,563 @@
+export type ProviderStatus = 'healthy' | 'degraded' | 'offline' | 'unconfigured';
+export type BetMode = 'dry_run' | 'live';
+export type SignalTier = 'S' | 'A' | 'B' | 'SKIP';
+export type MarketCategory = 'main' | 'prop';
+export type ReliabilityLabel = 'high' | 'medium' | 'low';
+
+export interface ProviderHealth {
+  status: ProviderStatus;
+  latency_ms: number | null;
+  message: string;
+  last_check_at: string | null;
+}
+
+export interface AccountInfo {
+  username: string;
+  balance_k: number;
+  currency: string;
+  session_valid: boolean;
+  token_expires_in_sec: number | null;
+  last_synced_at: string | null;
+}
+
+export interface SchedulerStatus {
+  enabled: boolean;
+  running: boolean;
+  interval_minutes: number;
+  last_run_at: string | null;
+  next_run_at: string | null;
+  current_stage: string;
+  progress_pct: number;
+  last_run_summary: string;
+}
+
+export interface SafetyConfig {
+  dry_run_default: boolean;
+  allow_live_execution: boolean;
+  max_single_stake_k: number;
+  max_odds_drift_pct: number;
+}
+
+export interface DashboardKpis {
+  upcoming_matches: number;
+  total_markets_analyzed: number;
+  active_signals: number;
+  tier_s_signals: number;
+  avg_top_win_prob: number;
+  avg_top_ev_pct: number;
+}
+
+export interface SystemStatusResponse {
+  server_time: string;
+  account: AccountInfo;
+  providers: {
+    raybet: ProviderHealth;
+    lol_stats: ProviderHealth;
+    jev: ProviderHealth;
+    llm: ProviderHealth;
+  };
+  scheduler: SchedulerStatus;
+  safety: SafetyConfig;
+  kpis: DashboardKpis;
+}
+
+export interface PipelineEvent {
+  run_id: string;
+  stage: string;
+  progress_pct: number;
+  message: string;
+  matches_found: number;
+  signals_generated: number;
+  timestamp: string;
+}
+
+export interface AppConfig {
+  proxy_url: string;
+  proxy_enabled: boolean;
+  scan_interval_minutes: number;
+  scheduler_enabled: boolean;
+  bankroll_k: number;
+  kelly_fraction: number;
+  max_single_stake_k: number;
+  min_win_prob: number;
+  min_ev_pct: number;
+  max_odds_drift_pct: number;
+  allow_live_execution: boolean;
+  llm_model: string;
+  auto_bet_enabled: boolean;
+  auto_bet_mode: BetMode;
+  daily_max_stake_k: number;
+  daily_stop_loss_k: number;
+  auto_bet_allowed_tiers: ('S' | 'A' | 'B')[];
+  auto_bet_skip_low_reliability: boolean;
+  auto_bet_min_reliability: number;
+  auto_bet_min_win_prob: number;
+  auto_bet_min_ev_pct: number;
+  telegram_enabled: boolean;
+  telegram_bot_token: string;
+  telegram_chat_id: string;
+  telegram_notify_on_bet: boolean;
+  telegram_notify_on_expiry: boolean;
+  telegram_notify_on_risk: boolean;
+}
+
+export interface AuthStatusResponse {
+  auth_required: boolean;
+  authenticated: boolean;
+}
+
+export interface AuthLoginResponse {
+  token: string;
+  expires_in_sec: number;
+}
+
+export interface AutoBetDecision {
+  timestamp: string;
+  match_name: string;
+  selection_label: string;
+  tier: string;
+  odds: number;
+  stake_k: number;
+  mode: BetMode;
+  outcome: 'placed' | 'skipped' | 'blocked';
+  reason_vi: string;
+}
+
+export interface AutoBetStatusResponse {
+  enabled: boolean;
+  mode: BetMode;
+  active_locks: {
+    anti_duplicate: string;
+    daily_max_stake_k: number;
+    today_staked_k: number;
+    daily_cap_remaining_k: number;
+    daily_cap_reached: boolean;
+    daily_stop_loss_k: number;
+    today_realized_pnl_k: number;
+    stop_loss_tripped: boolean;
+    allowed_tiers: ('S' | 'A' | 'B')[];
+    skip_low_reliability: boolean;
+    min_reliability: number;
+  };
+  paused_reason: string | null;
+  today_date_vn: string;
+  today_auto_bets_count: number;
+  recent_decisions: AutoBetDecision[];
+}
+
+export interface TelegramTestResponse {
+  ok: boolean;
+  message: string;
+}
+
+export interface RaybetCredentialsRequest {
+  local_storage_json?: string;
+  user_token?: string;
+  jwt?: string;
+  device_id?: string;
+}
+
+export interface RaybetCredentialsResponse {
+  ok: boolean;
+  username: string;
+  balance_k: number;
+  session_valid: boolean;
+  message: string;
+}
+
+export interface LlmModelOption {
+  id: string;
+  label: string;
+  input_price_per_1m_usd: number;
+  output_price_per_1m_usd: number;
+  is_default: boolean;
+}
+
+export interface LlmModelsResponse {
+  current_model: string;
+  available_models: LlmModelOption[];
+}
+
+export interface ProviderUsageSummary {
+  calls: number;
+  input_tokens: number;
+  output_tokens: number;
+  total_tokens: number;
+  question_count?: number;
+  cost_usd: number;
+}
+
+export interface ModelUsageSummary {
+  provider: 'llm' | 'jev' | string;
+  model: string;
+  calls: number;
+  input_tokens: number;
+  output_tokens: number;
+  total_tokens: number;
+  question_count: number;
+  cost_usd: number;
+}
+
+export interface AiUsageLogItem {
+  id: number;
+  created_at: string;
+  provider: 'llm' | 'jev' | string;
+  model: string;
+  call_type: string;
+  match_id: string | null;
+  input_tokens: number;
+  output_tokens: number;
+  total_tokens: number;
+  question_count: number;
+  cost_usd: number;
+  cost_source: 'api' | 'estimated' | string;
+  latency_ms: number | null;
+}
+
+export interface AiUsageResponse {
+  total_cost_usd: number;
+  total_tokens: number;
+  total_calls: number;
+  last_24h_cost_usd: number;
+  by_provider: {
+    llm: ProviderUsageSummary;
+    jev: ProviderUsageSummary;
+  };
+  by_model: ModelUsageSummary[];
+  recent_logs: AiUsageLogItem[];
+}
+
+export interface SignalsFilterState {
+  minWinProb: number;
+  minEvPct: number;
+  category: 'all' | 'main' | 'prop';
+  tiers: string[];
+  viewMode: 'cards' | 'table';
+}
+
+export interface SignalItem {
+  signal_id: string;
+  match_id: string;
+  tournament: string;
+  bo_format: string;
+  team_a: string;
+  team_b: string;
+  start_time: string;
+  round_label: string;
+  market_id: string;
+  selection_id: string;
+  market_type: string;
+  market_category: MarketCategory;
+  market_name_vi: string;
+  selection_name_vi: string;
+  line: number | null;
+  decimal_odds: number;
+  odds_updated_at: string;
+  win_prob: number;
+  implied_prob_raw: number;
+  implied_prob_devig: number;
+  overround_pct: number;
+  edge_pct: number;
+  ev_pct: number;
+  tier: SignalTier;
+  kelly_stake_k: number;
+  min_stake_k: number;
+  max_stake_k: number;
+  stat_prob: number | null;
+  jev_prob: number | null;
+  llm_prob: number | null;
+  data_reliability: number;
+  data_reliability_label: ReliabilityLabel;
+  reasoning_vi: string;
+  warnings: string[];
+}
+
+export interface SignalsResponse {
+  generated_at: string;
+  total: number;
+  items: SignalItem[];
+}
+
+export interface MatchTeamSummary {
+  name: string;
+  logo_url: string | null;
+  resolved_name: string | null;
+  elo: number | null;
+  recent_win_rate: number | null;
+  match_odds: number | null;
+}
+
+export interface MatchSummary {
+  match_id: string;
+  tournament: string;
+  bo_format: string;
+  status: string;
+  start_time: string;
+  team_a: MatchTeamSummary;
+  team_b: MatchTeamSummary;
+  market_count: number;
+  signal_count: number;
+  best_tier: SignalTier | null;
+  best_win_prob: number | null;
+  data_reliability: number;
+  is_low_data_warning: boolean;
+}
+
+export interface MatchesResponse {
+  updated_at: string;
+  items: MatchSummary[];
+}
+
+export interface MarketSelectionDetail {
+  selection_id: string;
+  name_vi: string;
+  line: number | null;
+  decimal_odds: number;
+  implied_prob_devig: number;
+  win_prob: number | null;
+  ev_pct: number | null;
+  edge_pct: number | null;
+  tier: SignalTier;
+  kelly_stake_k: number;
+  signal_id: string | null;
+  stat_prob: number | null;
+  jev_prob: number | null;
+  llm_prob: number | null;
+  reasoning_vi: string | null;
+  warnings: string[];
+}
+
+export interface MarketDetail {
+  market_id: string;
+  market_type: string;
+  market_category: MarketCategory;
+  market_name_vi: string;
+  is_suspended: boolean;
+  overround_pct: number;
+  selections: MarketSelectionDetail[];
+}
+
+export interface MatchRoundMarkets {
+  round_key: string;
+  round_label: string;
+  markets: MarketDetail[];
+}
+
+export interface OddsMovementPoint {
+  timestamp: string;
+  team_a_odds: number;
+  team_b_odds: number;
+  total_kills_line: number | null;
+  total_kills_under_odds: number | null;
+}
+
+export interface TeamMetrics {
+  win_rate_last_10: number;
+  blue_side_wr: number;
+  red_side_wr: number;
+  avg_kills_for: number;
+  avg_kills_against: number;
+  avg_total_kills: number;
+  pre_10m_kills: number;
+  first_to_5_kills_rate: number;
+  first_to_10_kills_rate: number;
+  avg_game_duration_min: number;
+  support_avg_kills: number;
+  max_player_kills_avg: number;
+  max_player_deaths_avg: number;
+}
+
+export interface H2HResult {
+  date: string;
+  tournament: string;
+  score: string;
+  winner: string;
+  avg_kills: number;
+}
+
+export interface PlayerPropStat {
+  team: string;
+  player_name: string;
+  role: string;
+  avg_kills: number;
+  avg_deaths: number;
+  kill_share_pct: number;
+}
+
+export interface MatchDetailResponse {
+  match: MatchSummary;
+  rounds: MatchRoundMarkets[];
+  odds_movement: OddsMovementPoint[];
+  historical_stats: {
+    data_reliability: number;
+    sample_games_a: number;
+    sample_games_b: number;
+    warnings: string[];
+    h2h: {
+      total_matches: number;
+      team_a_wins: number;
+      team_b_wins: number;
+      avg_total_kills: number;
+      recent_results: H2HResult[];
+    };
+    team_comparison: {
+      team_a: TeamMetrics;
+      team_b: TeamMetrics;
+    };
+    kill_distribution: { bucket: string; prob_pct: number }[];
+    player_props: PlayerPropStat[];
+  };
+}
+
+export interface BetTarget {
+  match_id: string;
+  match_label: string;
+  tournament: string;
+  round_label: string;
+  market_id: string;
+  market_name_vi: string;
+  selection_id: string;
+  selection_name_vi: string;
+  decimal_odds: number;
+  win_prob: number | null;
+  ev_pct: number | null;
+  kelly_stake_k: number;
+  min_stake_k: number;
+  max_stake_k: number;
+  signal_id: string | null;
+  tier: SignalTier;
+  warnings: string[];
+}
+
+export interface BetPreviewRequest {
+  match_id: string;
+  market_id: string;
+  selection_id: string;
+  expected_odds: number;
+  stake_k: number;
+  signal_id: string | null;
+}
+
+export interface BetPreviewResponse {
+  match_id: string;
+  market_id: string;
+  selection_id: string;
+  market_name_vi: string;
+  selection_name_vi: string;
+  round_label: string;
+  expected_odds: number;
+  live_odds: number;
+  odds_drift_pct: number;
+  odds_changed: boolean;
+  is_suspended: boolean;
+  min_stake_k: number;
+  max_stake_k: number;
+  account_balance_k: number;
+  stake_k: number;
+  potential_payout_k: number;
+  potential_profit_k: number;
+  updated_ev_pct: number | null;
+  can_place: boolean;
+  warnings: string[];
+}
+
+export interface BetPlaceRequest {
+  match_id: string;
+  market_id: string;
+  selection_id: string;
+  signal_id: string | null;
+  stake_k: number;
+  expected_odds: number;
+  max_odds_drift_pct: number;
+  mode: BetMode;
+  dry_run: boolean;
+  confirm_live: boolean;
+}
+
+export interface BetPlaceResponse {
+  bet_id: string;
+  raybet_order_id: string | null;
+  mode: BetMode;
+  status: string;
+  match_label: string;
+  round_label: string;
+  market_name_vi: string;
+  selection_name_vi: string;
+  stake_k: number;
+  executed_odds: number;
+  potential_payout_k: number;
+  win_prob_at_bet: number | null;
+  ev_pct_at_bet: number | null;
+  placed_at: string;
+  message: string;
+}
+
+export interface BetLedgerItem {
+  bet_id: string;
+  raybet_order_id: string | null;
+  mode: BetMode;
+  status: 'pending' | 'won' | 'lost' | 'void' | 'cancelled' | 'placed_dry_run';
+  match_id: string;
+  match_label: string;
+  tournament: string;
+  round_label: string;
+  market_name_vi: string;
+  selection_name_vi: string;
+  stake_k: number;
+  executed_odds: number;
+  potential_payout_k: number;
+  profit_k: number;
+  win_prob_at_bet: number | null;
+  ev_pct_at_bet: number | null;
+  tier: SignalTier;
+  placed_at: string;
+  settled_at: string | null;
+}
+
+export interface BetLedgerResponse {
+  summary: {
+    total_bets: number;
+    pending_bets: number;
+    won_bets: number;
+    lost_bets: number;
+    void_bets: number;
+    hit_rate: number;
+    total_staked_k: number;
+    net_profit_k: number;
+    roi_pct: number;
+    avg_odds: number;
+  };
+  equity_curve: {
+    date: string;
+    cumulative_profit_k: number;
+    cumulative_roi_pct: number;
+    bets_count: number;
+  }[];
+  items: BetLedgerItem[];
+}
+
+export interface BacktestResponse {
+  run_id: string;
+  created_at: string;
+  sample_matches: number;
+  sample_bets: number;
+  brier_score: number;
+  log_loss: number;
+  overall_hit_rate: number;
+  overall_roi_pct: number;
+  max_drawdown_pct: number;
+  tier_breakdown: {
+    tier: SignalTier;
+    bets: number;
+    hit_rate: number;
+    avg_odds: number;
+    roi_pct: number;
+    profit_k: number;
+  }[];
+  calibration_bins: {
+    bin_label: string;
+    predicted_avg: number;
+    actual_win_rate: number;
+    count: number;
+  }[];
+}
