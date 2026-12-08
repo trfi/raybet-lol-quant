@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { BarChart2, Flame, History, Settings } from 'lucide-react';
 import { api, onUnauthorized } from './api/client';
 import { LoginGate } from './components/auth/LoginGate';
@@ -72,6 +72,8 @@ export default function App() {
   const [scanning, setScanning] = useState(false);
   const [refreshTick, setRefreshTick] = useState(0);
   const [toast, setToast] = useState<string | null>(null);
+  const lastCompletedRunRef = useRef<string | null>(null);
+  const sawRunningEventRef = useRef(false);
 
   const checkAuth = useCallback(() => {
     api
@@ -116,9 +118,19 @@ export default function App() {
     loadStatus();
     const timer = window.setInterval(loadStatus, 15000);
     const unsub = api.subscribePipelineEvents((evt) => {
+      if (evt.message === 'heartbeat') return;
       setPipelineEvent(evt);
-      if (evt.stage === 'idle' || evt.progress_pct >= 100) {
-        setScanning(false);
+      const isDone = evt.stage === 'idle' || evt.progress_pct >= 100;
+      if (!isDone) {
+        sawRunningEventRef.current = true;
+        setScanning(true);
+        return;
+      }
+      setScanning(false);
+      const runKey = evt.run_id || evt.timestamp || '';
+      if (sawRunningEventRef.current && runKey && lastCompletedRunRef.current !== runKey) {
+        lastCompletedRunRef.current = runKey;
+        sawRunningEventRef.current = false;
         loadStatus();
         setRefreshTick((t) => t + 1);
       }

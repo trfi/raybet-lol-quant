@@ -120,7 +120,10 @@ async def stream_pipeline_events() -> StreamingResponse:
 
     async def event_generator():
         async for payload in bus.subscribe():
-            yield f"data: {json.dumps(payload, ensure_ascii=False)}\n\n"
+            if payload.get("message") == "heartbeat":
+                yield ": heartbeat\n\n"
+            else:
+                yield f"data: {json.dumps(payload, ensure_ascii=False)}\n\n"
 
     return StreamingResponse(
         event_generator(),
