@@ -7,6 +7,7 @@ import type {
   AutoBetStatusResponse,
   ConfigPatch,
   LlmModelsResponse,
+  ProviderName,
   ProxyPoolEntry,
   SystemStatusResponse,
 } from '../../types/api';
@@ -47,6 +48,7 @@ export function SettingsTab({
   const [loadingUsage, setLoadingUsage] = useState(false);
   const [saving, setSaving] = useState(false);
   const [testingAuth, setTestingAuth] = useState(false);
+  const [checkingProvider, setCheckingProvider] = useState<ProviderName | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
@@ -166,6 +168,39 @@ export function SettingsTab({
     }
   };
 
+  const handleCheckProvider = async (provider: ProviderName) => {
+    setCheckingProvider(provider);
+    setNotice(null);
+    setError(null);
+    try {
+      const res = await api.checkSingleProvider(provider);
+      setNotice(
+        `Đã kiểm tra ${provider.toUpperCase()}: ${res.health.status.toUpperCase()} — ${res.health.message}`,
+      );
+      if (provider === 'raybet' || provider === 'lol_stats') {
+        api
+          .getConfig()
+          .then((latest) => {
+            setConfig((prev) =>
+              prev ? { ...prev, proxy_pool_status: latest.proxy_pool_status } : latest,
+            );
+          })
+          .catch(() => {});
+      }
+      onConfigSaved();
+      if (provider === 'jev' || provider === 'llm') {
+        loadUsage();
+      }
+      if (provider === 'llm') {
+        loadLlmModels();
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : `Kiểm tra ${provider.toUpperCase()} thất bại`);
+    } finally {
+      setCheckingProvider(null);
+    }
+  };
+
   if (!config) {
     return (
       <div className="rounded-xl border border-slate-800 bg-[#0e1622] p-10 text-center text-xs text-slate-400">
@@ -242,6 +277,7 @@ export function SettingsTab({
             fallbackBaseUrl={fallbackBaseUrl}
             fallbackDefaultModel={fallbackDefaultModel}
             onConfigPatch={patchLocalConfig}
+            onProviderTested={loadUsage}
           />
 
           <ProxySettingsPanel
@@ -255,7 +291,13 @@ export function SettingsTab({
           <RiskAndLiveConfigFields config={config} onConfigPatch={patchLocalConfig} />
         </form>
 
-        <ProviderDiagnostics status={status} testingAuth={testingAuth} onRefreshAuth={handleRefreshAuth} />
+        <ProviderDiagnostics
+          status={status}
+          testingAuth={testingAuth}
+          checkingProvider={checkingProvider}
+          onRefreshAuth={handleRefreshAuth}
+          onCheckProvider={(p) => void handleCheckProvider(p)}
+        />
       </div>
 
       <SystemOpsPanel

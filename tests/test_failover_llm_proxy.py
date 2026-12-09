@@ -6,6 +6,7 @@ addresses/credentials (zero live network calls and zero access to data/ or .env)
 """
 from __future__ import annotations
 
+import asyncio
 from pathlib import Path
 from typing import Any
 
@@ -782,3 +783,223 @@ async def test_list_available_fallback_llm_models_proxy_failover_and_model_fallb
     assert len(models) == 1
     assert models[0]["id"] == "custom-fb-model"
     assert models[0]["is_default"] is True
+
+
+# ---------------------------------------------------------------------------
+# 6. Per-Proxy Test & Select, LLM Provider #1/#2 Test, Single Provider Check
+# ---------------------------------------------------------------------------
+
+
+def test_api_select_and_test_single_proxy(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    from fastapi.testclient import TestClient
+    from backend.app.main import app
+    from backend.app.services import system_test_service as sts
+    from backend.db.engine import close_db
+
+    store = get_config_store()
+    store.settings.db_path = tmp_path / "proxy_controls.sqlite3"
+    store.settings.data_dir = tmp_path
+    store.settings.proxy_enabled = True
+    store.settings.proxy_url = NORM_PROXY_1
+    store.settings.proxy_urls = [NORM_PROXY_1, NORM_PROXY_2]
+    pool = get_proxy_pool()
+    pool.sync_proxies([NORM_PROXY_1, NORM_PROXY_2])
+
+    async def _fake_health(*args: Any, **kwargs: Any):
+        from backend.scheduler.events import ProviderHealth
+        return (
+            {"username": "demo", "balance_k": 100.0, "session_valid": True, "last_synced_at": "2026-12-10T00:00:00Z"},
+            {
+                "raybet": ProviderHealth("healthy", 10, "OK", "2026-12-10T00:00:00Z"),
+                "lol_stats": ProviderHealth("healthy", 10, "OK", "2026-12-10T00:00:00Z"),
+                "jev": ProviderHealth("healthy", 10, "OK", "2026-12-10T00:00:00Z"),
+                "llm": ProviderHealth("healthy", 10, "OK", "2026-12-10T00:00:00Z"),
+            },
+        )
+
+    monkeypatch.setattr("backend.app.main.check_all_providers_health", _fake_health)
+
+    real_async_client = httpx.AsyncClient
+
+    def _patched_probe_client(*args: Any, **kwargs: Any):
+        proxy = kwargs.pop("proxy", None)
+
+        def _handler(request: httpx.Request) -> httpx.Response:
+            if proxy == NORM_PROXY_1:
+                return httpx.Response(200, json={"ip": "192.0.2.10"})
+            raise httpx.ProxyError(f"failed via {NORM_PROXY_2}")
+
+        kwargs["transport"] = httpx.MockTransport(_handler)
+        return real_async_client(*args, **kwargs)
+
+    monkeypatch.setattr(sts.httpx, "AsyncClient", _patched_probe_client)
+
+    with TestClient(app) as client:
+        # Select proxy #2 (index 1)
+        r_sel = client.post("/api/system/proxies/1/select")
+        assert r_sel.status_code == 200
+        sel_body = r_sel.json()
+        assert sel_body["active_index"] == 1
+        assert "demo_pass2" not in sel_body["active_proxy"]
+        assert sel_body["proxy_pool_status"][1]["is_active"] is True
+        assert sel_body["proxy_pool_status"][0]["is_active"] is False
+
+        # Testing backup proxy #1 (index 0) succeeds without hijacking active index 1
+        r_ok = client.post("/api/system/proxies/0/test")
+        assert r_ok.status_code == 200
+        ok_body = r_ok.json()
+        assert ok_body["ok"] is True
+        assert ok_body["exit_ip"] == "192.0.2.10"
+        assert "demo_pass1" not in ok_body["proxy"]
+        assert ok_body["proxy_pool_status"][1]["is_active"] is True
+
+        # Testing active proxy #2 (index 1) fails -> marks cooldown, masks password, advances active to #1
+        r_fail = client.post("/api/system/proxies/1/test")
+        assert r_fail.status_code == 200
+        fail_body = r_fail.json()
+        assert fail_body["ok"] is False
+        assert "demo_pass2" not in fail_body["message"]
+        assert fail_body["proxy_pool_status"][1]["healthy"] is False
+        assert fail_body["proxy_pool_status"][0]["is_active"] is True
+
+        # Out-of-range index returns 404
+        assert client.post("/api/system/proxies/9/select").status_code == 404
+        assert client.post("/api/system/proxies/9/test").status_code == 404
+
+    asyncio.run(close_db())
+
+
+def test_api_llm_provider_test_primary_and_fallback(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    from fastapi.testclient import TestClient
+    from backend.app.main import app
+    from backend.db.engine import close_db
+
+    (tmp_path / "llm-api.txt").write_text(
+        "baseUrl=https://primary.example.invalid/v1\napiKey=sk-test-primary\nmodel=gpt-6.2-sol\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "llm-api-2.txt").write_text(
+        "baseUrl=https://fallback.example.invalid/v1\napiKey=sk-test-fallback\nmodel=gemini-4-hydrogen\n",
+        encoding="utf-8",
+    )
+
+    store = get_config_store()
+    store.settings.db_path = tmp_path / "llm_test.sqlite3"
+    store.settings.data_dir = tmp_path
+    store.settings.proxy_enabled = False
+    store.settings.llm_fallback_enabled = False  # Still testable even when toggle is off
+
+    async def _fake_health(*args: Any, **kwargs: Any):
+        from backend.scheduler.events import ProviderHealth
+        return (
+            {"username": "demo", "balance_k": 100.0, "session_valid": True, "last_synced_at": "2026-12-10T00:00:00Z"},
+            {
+                "raybet": ProviderHealth("healthy", 10, "OK", "2026-12-10T00:00:00Z"),
+                "lol_stats": ProviderHealth("healthy", 10, "OK", "2026-12-10T00:00:00Z"),
+                "jev": ProviderHealth("healthy", 10, "OK", "2026-12-10T00:00:00Z"),
+                "llm": ProviderHealth("healthy", 10, "OK", "2026-12-10T00:00:00Z"),
+            },
+        )
+
+    monkeypatch.setattr("backend.app.main.check_all_providers_health", _fake_health)
+
+    real_async_client = httpx.AsyncClient
+
+    def _patched_llm_client(*args: Any, **kwargs: Any):
+        kwargs.pop("proxy", None)
+
+        def _handler(request: httpx.Request) -> httpx.Response:
+            import json as _json
+
+            payload = _json.loads(request.content.decode("utf-8"))
+            if request.url.host == "primary.example.invalid":
+                return httpx.Response(
+                    200,
+                    json={
+                        "model": payload["model"],
+                        "usage": {"prompt_tokens": 10, "completion_tokens": 5, "total_tokens": 15},
+                        "choices": [{"message": {"content": '{"ok": true}'}}],
+                    },
+                )
+            return httpx.Response(502, json={"error": {"message": "upstream gateway error"}})
+
+        kwargs["transport"] = httpx.MockTransport(_handler)
+        return real_async_client(*args, **kwargs)
+
+    monkeypatch.setattr(llm_client_mod.httpx, "AsyncClient", _patched_llm_client)
+
+    with TestClient(app) as client:
+        r1 = client.post("/api/system/llm/test", json={"provider": "primary", "model": "gpt-6.2-astra"})
+        assert r1.status_code == 200
+        b1 = r1.json()
+        assert b1["ok"] is True
+        assert b1["provider_slot"] == "primary"
+        assert b1["resolved_model"] == "gpt-6.2-astra"
+
+        r2 = client.post("/api/system/llm/test", json={"provider": "fallback", "model": "gemini-4-hydrogen"})
+        assert r2.status_code == 200
+        b2 = r2.json()
+        assert b2["ok"] is False
+        assert b2["provider_slot"] == "fallback"
+        assert b2["status_code"] == 502
+        assert "upstream gateway error" in b2["message"]
+
+    asyncio.run(close_db())
+
+
+def test_api_check_single_provider_individually(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    from fastapi.testclient import TestClient
+    from backend.app.main import app
+    from backend.app.services import system_test_service as sts
+    from backend.db.engine import close_db
+    from backend.scheduler.events import ProviderHealth
+
+    store = get_config_store()
+    store.settings.db_path = tmp_path / "single_provider.sqlite3"
+    store.settings.data_dir = tmp_path
+    store.settings.proxy_enabled = False
+
+    async def _fake_all_health(*args: Any, **kwargs: Any):
+        return (
+            {"username": "demo", "balance_k": 100.0, "session_valid": True, "last_synced_at": "2026-12-10T00:00:00Z"},
+            {
+                "raybet": ProviderHealth("healthy", 10, "Init RB", "2026-12-10T00:00:00Z"),
+                "lol_stats": ProviderHealth("healthy", 10, "Init Stats", "2026-12-10T00:00:00Z"),
+                "jev": ProviderHealth("healthy", 10, "Init Jev", "2026-12-10T00:00:00Z"),
+                "llm": ProviderHealth("degraded", 10, "Init LLM", "2026-12-10T00:00:00Z"),
+            },
+        )
+
+    called_providers: list[str] = []
+
+    async def _fake_single_health(name: str, *, force_ai_ping: bool = True):
+        called_providers.append(name)
+        if name == "raybet":
+            return (
+                {"username": "truongfiu", "balance_k": 250.5, "session_valid": True, "last_synced_at": "2026-12-10T01:00:00Z"},
+                ProviderHealth("healthy", 180, "Raybet refreshed individually", "2026-12-10T01:00:00Z"),
+            )
+        return None, ProviderHealth("healthy", 95, f"{name} checked solo", "2026-12-10T01:00:00Z")
+
+    monkeypatch.setattr("backend.app.main.check_all_providers_health", _fake_all_health)
+    monkeypatch.setattr(sts, "check_single_provider_health", _fake_single_health)
+
+    with TestClient(app) as client:
+        r_llm = client.post("/api/system/providers/llm/check")
+        assert r_llm.status_code == 200
+        body_llm = r_llm.json()
+        assert body_llm["provider"] == "llm"
+        assert body_llm["health"]["status"] == "healthy"
+        assert body_llm["health"]["message"] == "llm checked solo"
+        assert body_llm["providers"]["raybet"]["message"] == "Init RB"
+
+        r_rb = client.post("/api/system/providers/raybet/check")
+        assert r_rb.status_code == 200
+        body_rb = r_rb.json()
+        assert body_rb["account"]["balance_k"] == 250.5
+        assert body_rb["health"]["message"] == "Raybet refreshed individually"
+
+        assert client.post("/api/system/providers/unknown/check").status_code == 400
+        assert called_providers == ["llm", "raybet"]
+
+    asyncio.run(close_db())

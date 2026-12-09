@@ -1,4 +1,6 @@
 export type ProviderStatus = 'healthy' | 'degraded' | 'offline' | 'unconfigured';
+export type ProviderName = 'raybet' | 'lol_stats' | 'jev' | 'llm';
+export type LlmProviderSlot = 'primary' | 'fallback';
 export type BetMode = 'dry_run' | 'live';
 export type SignalTier = 'S' | 'A' | 'B' | 'SKIP';
 export type MarketCategory = 'main' | 'prop';
@@ -86,6 +88,42 @@ export interface ProxyPoolResetResponse {
   ok?: boolean;
   proxy_pool_status: ProxyPoolEntry[];
   message?: string;
+}
+
+export interface ProxyTestResponse {
+  ok: boolean;
+  index: number;
+  proxy: string;
+  latency_ms: number;
+  exit_ip: string | null;
+  message: string;
+  proxy_pool_status: ProxyPoolEntry[];
+}
+
+export interface ProxySelectResponse {
+  status: string;
+  active_index: number;
+  active_proxy: string;
+  message: string;
+  proxy_pool_status: ProxyPoolEntry[];
+}
+
+export interface LlmProviderTestResponse {
+  ok: boolean;
+  provider_slot: LlmProviderSlot;
+  configured: boolean;
+  model: string;
+  resolved_model: string;
+  latency_ms: number;
+  status_code: number | null;
+  message: string;
+}
+
+export interface SingleProviderCheckResponse {
+  provider: ProviderName;
+  health: ProviderHealth;
+  account: AccountInfo | null;
+  providers: SystemStatusResponse['providers'];
 }
 
 export interface AppConfig {

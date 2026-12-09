@@ -1,7 +1,7 @@
 import { useState } from 'react';
-import { CheckCircle2, Globe, RotateCcw, Server } from 'lucide-react';
+import { Check, CheckCircle2, Globe, Play, RotateCcw, Server, XCircle } from 'lucide-react';
 import { api } from '../../api/client';
-import type { AppConfig, ProxyPoolEntry } from '../../types/api';
+import type { AppConfig, ProxyPoolEntry, ProxyTestResponse } from '../../types/api';
 
 interface ProxySettingsPanelProps {
   config: AppConfig;
@@ -34,6 +34,9 @@ export function ProxySettingsPanel({
   onPoolStatusUpdated,
 }: ProxySettingsPanelProps) {
   const [resetting, setResetting] = useState(false);
+  const [testingIndex, setTestingIndex] = useState<number | null>(null);
+  const [selectingIndex, setSelectingIndex] = useState<number | null>(null);
+  const [testResults, setTestResults] = useState<Record<number, ProxyTestResponse>>({});
   const [poolNotice, setPoolNotice] = useState<{ ok: boolean; text: string } | null>(null);
 
   const poolEntries = config.proxy_pool_status ?? [];
@@ -51,6 +54,7 @@ export function ProxySettingsPanel({
       if (nextEntries) {
         onPoolStatusUpdated(nextEntries);
       }
+      setTestResults({});
       setPoolNotice({
         ok: true,
         text: res.message || 'Đã đặt lại trạng thái & bộ đếm lỗi của cụm Proxy.',
@@ -62,6 +66,42 @@ export function ProxySettingsPanel({
       });
     } finally {
       setResetting(false);
+    }
+  };
+
+  const handleTestProxy = async (index: number) => {
+    setTestingIndex(index);
+    setPoolNotice(null);
+    try {
+      const res = await api.testProxy(index);
+      setTestResults((prev) => ({ ...prev, [index]: res }));
+      if (Array.isArray(res.proxy_pool_status)) {
+        onPoolStatusUpdated(res.proxy_pool_status);
+      }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Kiểm tra proxy thất bại';
+      setPoolNotice({ ok: false, text: msg });
+    } finally {
+      setTestingIndex(null);
+    }
+  };
+
+  const handleSelectProxy = async (index: number) => {
+    setSelectingIndex(index);
+    setPoolNotice(null);
+    try {
+      const res = await api.selectProxy(index);
+      if (Array.isArray(res.proxy_pool_status)) {
+        onPoolStatusUpdated(res.proxy_pool_status);
+      }
+      setPoolNotice({ ok: true, text: res.message });
+    } catch (err) {
+      setPoolNotice({
+        ok: false,
+        text: err instanceof Error ? err.message : 'Không thể chuyển sang proxy đã chọn',
+      });
+    } finally {
+      setSelectingIndex(null);
     }
   };
 
@@ -191,8 +231,48 @@ export function ProxySettingsPanel({
                           </span>
                         )
                       )}
+                      {!entry.is_active && (
+                        <button
+                          type="button"
+                          onClick={() => void handleSelectProxy(entry.index)}
+                          disabled={selectingIndex !== null || testingIndex === entry.index}
+                          className="inline-flex items-center gap-1 rounded-md border border-cyan-500/40 bg-cyan-500/10 px-2 py-0.5 text-[10px] font-semibold text-cyan-200 transition hover:bg-cyan-500/20 disabled:opacity-50"
+                        >
+                          <Check className="h-3 w-3" />
+                          <span>{selectingIndex === entry.index ? 'Đang chọn...' : 'Dùng'}</span>
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => void handleTestProxy(entry.index)}
+                        disabled={testingIndex !== null || selectingIndex === entry.index}
+                        className="inline-flex items-center gap-1 rounded-md border border-slate-700 bg-slate-900 px-2 py-0.5 text-[10px] font-semibold text-slate-200 transition hover:border-cyan-500/50 hover:bg-slate-800 disabled:opacity-50"
+                      >
+                        <Play
+                          className={`h-2.5 w-2.5 ${testingIndex === entry.index ? 'animate-pulse text-cyan-300' : ''}`}
+                        />
+                        <span>{testingIndex === entry.index ? 'Đang test...' : 'Test'}</span>
+                      </button>
                     </div>
                   </div>
+                  {testResults[entry.index] && (
+                    <div
+                      className={`mt-1.5 flex items-center gap-1.5 rounded border px-2 py-1 text-[10px] ${
+                        testResults[entry.index].ok
+                          ? 'border-emerald-500/30 bg-emerald-950/30 text-emerald-200'
+                          : 'border-rose-500/30 bg-rose-950/30 text-rose-200'
+                      }`}
+                    >
+                      {testResults[entry.index].ok ? (
+                        <CheckCircle2 className="h-3 w-3 shrink-0 text-emerald-400" />
+                      ) : (
+                        <XCircle className="h-3 w-3 shrink-0 text-rose-400" />
+                      )}
+                      <span className="truncate font-mono-num" title={testResults[entry.index].message}>
+                        {testResults[entry.index].message}
+                      </span>
+                    </div>
+                  )}
                   {entry.last_error && (
                     <div className="mt-1 truncate text-[10px] text-rose-300/80" title={entry.last_error}>
                       Lỗi gần nhất: {entry.last_error}

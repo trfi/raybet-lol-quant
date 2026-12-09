@@ -395,6 +395,122 @@ class LlmClient:
             message=f"Primary ({p_err}) & Fallback ({f_err}) lỗi",
         )
 
+    async def test_provider(self, slot: str, model_override: str | None = None) -> dict[str, Any]:
+        slot_norm = (slot or "primary").strip().lower()
+        if slot_norm not in {"primary", "fallback"}:
+            raise ValueError(f"Unsupported LLM provider slot: {slot}")
+
+        if slot_norm == "primary":
+            base_url = self.base_url
+            api_key = self.api_key
+            target_model = (model_override or "").strip() or self.model
+            label = "Provider #1"
+        else:
+            base_url = self.fallback_base_url
+            api_key = self.fallback_api_key
+            target_model = (model_override or "").strip() or self.fallback_model
+            label = "Provider #2"
+
+        if not (base_url and api_key):
+            return {
+                "ok": False,
+                "provider_slot": slot_norm,
+                "configured": False,
+                "model": target_model,
+                "resolved_model": "",
+                "latency_ms": 0,
+                "status_code": None,
+                "message": f"{label} chưa được cấu hình thông tin kết nối.",
+            }
+
+        t0 = time.perf_counter()
+        try:
+            resp, ms = await self._post_chat_completion(
+                base_url=base_url,
+                api_key=api_key,
+                model=target_model,
+                system_prompt="Reply with valid JSON only.",
+                user_prompt='Return exactly {"ok": true}',
+                timeout=min(18.0, self.timeout_sec),
+                compat_retry=True,
+            )
+            if resp is None:
+                return {
+                    "ok": False,
+                    "provider_slot": slot_norm,
+                    "configured": True,
+                    "model": target_model,
+                    "resolved_model": "",
+                    "latency_ms": ms,
+                    "status_code": None,
+                    "message": f"{label} không nhận được phản hồi.",
+                }
+
+            if resp.status_code != 200:
+                err_excerpt = ""
+                try:
+                    err_body = resp.json()
+                    if isinstance(err_body, dict):
+                        err_obj = err_body.get("error")
+                        if isinstance(err_obj, dict):
+                            err_excerpt = str(err_obj.get("message") or "")
+                        elif err_obj:
+                            err_excerpt = str(err_obj)
+                        else:
+                            err_excerpt = str(err_body.get("detail") or err_body.get("message") or "")
+                except Exception:
+                    err_excerpt = (resp.text or "").strip()
+                err_excerpt = err_excerpt[:140].strip()
+                msg = f"{label} lỗi HTTP {resp.status_code}" + (f": {err_excerpt}" if err_excerpt else "")
+                return {
+                    "ok": False,
+                    "provider_slot": slot_norm,
+                    "configured": True,
+                    "model": target_model,
+                    "resolved_model": "",
+                    "latency_ms": ms,
+                    "status_code": resp.status_code,
+                    "message": msg,
+                }
+
+            body = resp.json()
+            resolved_model = str(body.get("model") or target_model)
+            await _record_llm_usage(body, resp.headers, resolved_model, "", ms, call_type="healthcheck")
+            choices = body.get("choices") or []
+            if not choices or not isinstance(choices[0], dict):
+                return {
+                    "ok": False,
+                    "provider_slot": slot_norm,
+                    "configured": True,
+                    "model": target_model,
+                    "resolved_model": resolved_model,
+                    "latency_ms": ms,
+                    "status_code": 200,
+                    "message": f"{label} trả phản hồi không hợp lệ (thiếu choices).",
+                }
+            return {
+                "ok": True,
+                "provider_slot": slot_norm,
+                "configured": True,
+                "model": target_model,
+                "resolved_model": resolved_model,
+                "latency_ms": ms,
+                "status_code": 200,
+                "message": f"{label} hoạt động tốt ({resolved_model} • {ms} ms).",
+            }
+        except Exception as exc:
+            ms = int((time.perf_counter() - t0) * 1000)
+            return {
+                "ok": False,
+                "provider_slot": slot_norm,
+                "configured": True,
+                "model": target_model,
+                "resolved_model": "",
+                "latency_ms": ms,
+                "status_code": None,
+                "message": f"{label} lỗi kết nối ({type(exc).__name__}).",
+            }
+
     async def evaluate_match_context(
         self,
         match: EngineMatchInput,
@@ -551,7 +667,15 @@ class LlmClient:
         return None
 
 
-async def _record_llm_usage(body: dict[str, Any], headers: Any, model: str, match_id: str, latency_ms: int) -> None:
+async def _record_llm_usage(
+    body: dict[str, Any],
+    headers: Any,
+    model: str,
+    match_id: str,
+    latency_ms: int,
+    *,
+    call_type: str = "match_eval",
+) -> None:
     usage = body.get("usage") if isinstance(body.get("usage"), dict) else {}
     in_tok = int(usage.get("prompt_tokens") or usage.get("input_tokens") or 0)
     out_tok = int(usage.get("completion_tokens") or usage.get("output_tokens") or 0)
@@ -564,7 +688,7 @@ async def _record_llm_usage(body: dict[str, Any], headers: Any, model: str, matc
     cost_usd, cost_src = estimate_usage_cost("llm", model, in_tok, out_tok, cached_input_tokens=cached_tok, api_cost_usd=api_cost)
     await emit_usage_event(
         AiUsageEvent(
-            provider="llm", model=model, call_type="match_eval", match_id=match_id,
+            provider="llm", model=model, call_type=call_type, match_id=match_id,  # type: ignore[arg-type]
             input_tokens=in_tok, output_tokens=out_tok, total_tokens=tot_tok,
             cached_input_tokens=cached_tok, reasoning_tokens=reason_tok,
             question_count=0, cost_usd=cost_usd, cost_source=cost_src, latency_ms=latency_ms,

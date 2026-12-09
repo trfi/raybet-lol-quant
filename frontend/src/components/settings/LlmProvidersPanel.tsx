@@ -1,5 +1,7 @@
-import { Cpu, ShieldCheck, ShieldOff } from 'lucide-react';
-import type { AppConfig, LlmModelOption } from '../../types/api';
+import { useState } from 'react';
+import { CheckCircle2, Cpu, Play, ShieldCheck, ShieldOff, XCircle } from 'lucide-react';
+import { api } from '../../api/client';
+import type { AppConfig, LlmModelOption, LlmProviderSlot, LlmProviderTestResponse } from '../../types/api';
 
 interface LlmProvidersPanelProps {
   config: AppConfig;
@@ -9,6 +11,7 @@ interface LlmProvidersPanelProps {
   fallbackBaseUrl: string;
   fallbackDefaultModel: string;
   onConfigPatch: (patch: Partial<AppConfig>) => void;
+  onProviderTested?: () => void;
 }
 
 function formatModelLabel(m: LlmModelOption): string {
@@ -29,7 +32,11 @@ export function LlmProvidersPanel({
   fallbackBaseUrl,
   fallbackDefaultModel,
   onConfigPatch,
+  onProviderTested,
 }: LlmProvidersPanelProps) {
+  const [testingSlot, setTestingSlot] = useState<LlmProviderSlot | null>(null);
+  const [testResults, setTestResults] = useState<Partial<Record<LlmProviderSlot, LlmProviderTestResponse>>>({});
+
   const currentPrimary = config.llm_model || '';
   const hasCurrentPrimaryInList = primaryModels.some((m) => m.id === currentPrimary);
 
@@ -38,12 +45,73 @@ export function LlmProvidersPanel({
   const hasCurrentFallbackInList =
     currentFallback !== '' && fallbackModels.some((m) => m.id === currentFallback);
 
+  const handleTestSlot = async (slot: LlmProviderSlot) => {
+    setTestingSlot(slot);
+    try {
+      const modelToTest =
+        slot === 'primary' ? currentPrimary || undefined : currentFallback || fallbackDefaultModel || undefined;
+      const res = await api.testLlmProvider(slot, modelToTest);
+      setTestResults((prev) => ({ ...prev, [slot]: res }));
+      onProviderTested?.();
+    } catch (err) {
+      setTestResults((prev) => ({
+        ...prev,
+        [slot]: {
+          ok: false,
+          provider_slot: slot,
+          configured: slot === 'primary' ? true : fallbackConfigured,
+          model: slot === 'primary' ? currentPrimary : currentFallback,
+          resolved_model: '',
+          latency_ms: 0,
+          status_code: null,
+          message: err instanceof Error ? err.message : 'Kiểm tra provider thất bại',
+        },
+      }));
+    } finally {
+      setTestingSlot(null);
+    }
+  };
+
+  const renderTestResult = (slot: LlmProviderSlot) => {
+    const res = testResults[slot];
+    if (!res) return null;
+    return (
+      <div
+        className={`flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-[11px] ${
+          res.ok
+            ? 'border-emerald-500/35 bg-emerald-950/30 text-emerald-200'
+            : 'border-rose-500/35 bg-rose-950/30 text-rose-200'
+        }`}
+      >
+        {res.ok ? (
+          <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-emerald-400" />
+        ) : (
+          <XCircle className="h-3.5 w-3.5 shrink-0 text-rose-400" />
+        )}
+        <span className="truncate font-mono-num" title={res.message}>
+          {res.message}
+        </span>
+      </div>
+    );
+  };
+
   return (
     <div className="space-y-3">
       <div className="space-y-2">
-        <div className="flex items-center gap-2 text-xs font-semibold text-amber-300">
-          <Cpu className="h-3.5 w-3.5" />
-          <span>Model LLM Chính (Provider #1)</span>
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2 text-xs font-semibold text-amber-300">
+            <Cpu className="h-3.5 w-3.5" />
+            <span>Model LLM Chính (Provider #1)</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => void handleTestSlot('primary')}
+            disabled={testingSlot !== null}
+            className="inline-flex items-center gap-1 rounded-lg border border-amber-500/40 bg-amber-500/10 px-2.5 py-1 text-[11px] font-semibold text-amber-200 transition hover:bg-amber-500/20 disabled:opacity-50"
+          >
+            <Play className={`h-3 w-3 ${testingSlot === 'primary' ? 'animate-pulse' : ''}`} />
+            <span>{testingSlot === 'primary' ? 'Đang test #1...' : 'Test Provider #1'}</span>
+          </button>
         </div>
         <select
           aria-label="Chọn Model LLM"
@@ -63,6 +131,7 @@ export function LlmProvidersPanel({
             </option>
           ))}
         </select>
+        {renderTestResult('primary')}
       </div>
 
       <div className="space-y-3 rounded-xl border border-slate-800 bg-[#0a1019] p-3.5">
@@ -71,18 +140,30 @@ export function LlmProvidersPanel({
             <Cpu className="h-3.5 w-3.5" />
             <span>Provider LLM #2 (Dự phòng tự động khi Provider #1 lỗi)</span>
           </div>
-          {fallbackConfigured ? (
-            <span className="inline-flex items-center gap-1 rounded-full border border-emerald-500/35 bg-emerald-500/15 px-2.5 py-0.5 text-[10px] font-bold text-emerald-300">
-              <ShieldCheck className="h-3 w-3" />
-              <span>Đã cấu hình (data/llm-api-2.txt)</span>
-            </span>
-          ) : (
-            <span className="inline-flex items-center gap-1 rounded-full border border-slate-700 bg-slate-900 px-2.5 py-0.5 text-[10px] font-semibold text-slate-400">
-              <ShieldOff className="h-3 w-3" />
-              <span>Chưa cấu hình</span>
-            </span>
-          )}
+          <div className="flex flex-wrap items-center gap-1.5">
+            {fallbackConfigured ? (
+              <span className="inline-flex items-center gap-1 rounded-full border border-emerald-500/35 bg-emerald-500/15 px-2.5 py-0.5 text-[10px] font-bold text-emerald-300">
+                <ShieldCheck className="h-3 w-3" />
+                <span>Đã cấu hình (data/llm-api-2.txt)</span>
+              </span>
+            ) : (
+              <span className="inline-flex items-center gap-1 rounded-full border border-slate-700 bg-slate-900 px-2.5 py-0.5 text-[10px] font-semibold text-slate-400">
+                <ShieldOff className="h-3 w-3" />
+                <span>Chưa cấu hình</span>
+              </span>
+            )}
+            <button
+              type="button"
+              onClick={() => void handleTestSlot('fallback')}
+              disabled={!fallbackConfigured || testingSlot !== null}
+              className="inline-flex items-center gap-1 rounded-lg border border-cyan-500/40 bg-cyan-500/10 px-2.5 py-1 text-[11px] font-semibold text-cyan-200 transition hover:bg-cyan-500/20 disabled:cursor-not-allowed disabled:opacity-50"
+            >
+              <Play className={`h-3 w-3 ${testingSlot === 'fallback' ? 'animate-pulse' : ''}`} />
+              <span>{testingSlot === 'fallback' ? 'Đang test #2...' : 'Test Provider #2'}</span>
+            </button>
+          </div>
         </div>
+        {renderTestResult('fallback')}
 
         {fallbackConfigured && fallbackBaseUrl && (
           <div className="flex items-center gap-1.5 text-[11px] text-slate-400">

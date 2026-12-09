@@ -10,8 +10,14 @@ from typing import Any
 from fastapi import APIRouter, HTTPException, Query
 from fastapi.responses import StreamingResponse
 
-from backend.app.schemas import ConfigPatchRequest, PipelineRunRequest
+from backend.app.schemas import ConfigPatchRequest, LlmProviderTestRequest, PipelineRunRequest
 from backend.app.services.diagnostics_service import get_daily_review_diagnostics
+from backend.app.services.system_test_service import (
+    check_provider_individually,
+    select_proxy_by_index,
+    test_llm_provider,
+    test_proxy_by_index,
+)
 from backend.app.services.usage_service import get_ai_usage_summary
 from backend.config import (
     _safe_base_url,
@@ -144,6 +150,26 @@ async def reset_proxy_pool() -> dict[str, Any]:
         "status": "ok",
         "proxy_pool_status": status,
     }
+
+
+@router.post("/system/proxies/{index}/test")
+async def test_single_proxy(index: int) -> dict[str, Any]:
+    return await test_proxy_by_index(index)
+
+
+@router.post("/system/proxies/{index}/select")
+async def select_single_proxy(index: int) -> dict[str, Any]:
+    return select_proxy_by_index(index)
+
+
+@router.post("/system/llm/test")
+async def test_single_llm_provider(req: LlmProviderTestRequest) -> dict[str, Any]:
+    return await test_llm_provider(req.provider, req.model)
+
+
+@router.post("/system/providers/{provider_name}/check")
+async def check_single_provider(provider_name: str) -> dict[str, Any]:
+    return await check_provider_individually(provider_name)
 
 
 @router.post("/pipeline/run", status_code=202)

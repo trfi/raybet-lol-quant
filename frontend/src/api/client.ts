@@ -15,13 +15,19 @@ import type {
   ConfigPatch,
   DbBackupResponse,
   LlmModelsResponse,
+  LlmProviderSlot,
+  LlmProviderTestResponse,
   MatchDetailResponse,
   MatchesResponse,
   PipelineEvent,
+  ProviderName,
   ProxyPoolResetResponse,
+  ProxySelectResponse,
+  ProxyTestResponse,
   RaybetCredentialsRequest,
   RaybetCredentialsResponse,
   SignalsResponse,
+  SingleProviderCheckResponse,
   SystemStatusResponse,
   TelegramTestResponse,
 } from '../types/api';
@@ -140,6 +146,27 @@ export const api = {
 
   resetProxyPool: () =>
     requestJson<ProxyPoolResetResponse>('/api/system/proxies/reset', {
+      method: 'POST',
+    }),
+
+  testProxy: (index: number) =>
+    requestJson<ProxyTestResponse>(`/api/system/proxies/${index}/test`, {
+      method: 'POST',
+    }),
+
+  selectProxy: (index: number) =>
+    requestJson<ProxySelectResponse>(`/api/system/proxies/${index}/select`, {
+      method: 'POST',
+    }),
+
+  testLlmProvider: (provider: LlmProviderSlot, model?: string) =>
+    requestJson<LlmProviderTestResponse>('/api/system/llm/test', {
+      method: 'POST',
+      body: JSON.stringify({ provider, model: model?.trim() || null }),
+    }),
+
+  checkSingleProvider: (provider: ProviderName) =>
+    requestJson<SingleProviderCheckResponse>(`/api/system/providers/${encodeURIComponent(provider)}/check`, {
       method: 'POST',
     }),
 

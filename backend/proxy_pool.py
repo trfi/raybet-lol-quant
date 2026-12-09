@@ -205,6 +205,61 @@ class ProxyPoolManager:
             if norm in self._proxies:
                 self.active_index = self._proxies.index(norm)
 
+    def get_proxy_by_index(self, index: int) -> str:
+        with self._lock:
+            if index < 0 or index >= len(self._proxies):
+                raise IndexError(f"Proxy index {index} out of range")
+            return self._proxies[index]
+
+    def select_active_index(self, index: int) -> list[dict[str, Any]]:
+        with self._lock:
+            if index < 0 or index >= len(self._proxies):
+                raise IndexError(f"Proxy index {index} out of range")
+            proxy_url = self._proxies[index]
+            st = self._states[proxy_url]
+            st.failure_count = 0
+            st.cooldown_until = 0.0
+            st.last_error = ""
+            self.active_index = index
+            return self.status_payload()
+
+    def record_test_result(
+        self,
+        proxy_url: str,
+        *,
+        ok: bool,
+        reason: str = "",
+        cooldown_sec: float | None = None,
+    ) -> list[dict[str, Any]]:
+        norm = normalize_proxy_entry(proxy_url)
+        with self._lock:
+            st = self._states.get(norm)
+            if st is None:
+                return self.status_payload()
+            if ok:
+                st.failure_count = 0
+                st.cooldown_until = 0.0
+                st.last_error = ""
+                st.last_success_at = time.time()
+                return self.status_payload()
+
+            now = time.monotonic()
+            st.failure_count += 1
+            cd = self.default_cooldown_sec if cooldown_sec is None else max(0.0, float(cooldown_sec))
+            st.cooldown_until = now + cd
+            st.last_error = _sanitize_error_reason(reason)
+
+            failed_idx = self._proxies.index(norm)
+            if failed_idx == (self.active_index % len(self._proxies)):
+                n = len(self._proxies)
+                for offset in range(1, n):
+                    cand_idx = (failed_idx + offset) % n
+                    cand_url = self._proxies[cand_idx]
+                    if self._states[cand_url].cooldown_until <= now:
+                        self.active_index = cand_idx
+                        break
+            return self.status_payload()
+
     def reset(self) -> list[dict[str, Any]]:
         with self._lock:
             for st in self._states.values():

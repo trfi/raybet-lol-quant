@@ -316,6 +316,64 @@ Response (`200 OK`):
 }
 ```
 
+### `POST /api/system/proxies/{index}/test`
+Tests outbound connectivity, latency, and exit IP through the configured proxy at 0-based `index` without exposing raw credentials or hijacking the active proxy when a backup succeeds. Returns `404` if `index` is out of range.
+
+Response (`200 OK`):
+```json
+{
+  "ok": true,
+  "index": 0,
+  "proxy": "http://demo_user:****@192.0.2.10:8080",
+  "latency_ms": 145,
+  "exit_ip": "192.0.2.10",
+  "message": "Proxy #1 kết nối thành công (145 ms • IP 192.0.2.10).",
+  "proxy_pool_status": []
+}
+```
+
+### `POST /api/system/proxies/{index}/select`
+Manually selects the proxy at 0-based `index` as the active proxy in `ProxyPoolManager` (clearing any cooldown on that entry) and syncs the active proxy into the cached `LolStatsService`. Returns `404` if `index` is out of range.
+
+Response (`200 OK`):
+```json
+{
+  "status": "ok",
+  "active_index": 1,
+  "active_proxy": "http://demo_user:****@192.0.2.11:8080",
+  "message": "Đã chuyển sang dùng Proxy #2 (http://demo_user:****@192.0.2.11:8080).",
+  "proxy_pool_status": []
+}
+```
+
+### `POST /api/system/llm/test`
+Sends a lightweight JSON chat-completion probe against either LLM Provider #1 (`"primary"`) or Provider #2 (`"fallback"`) using an optional `model` override.
+
+Request:
+```json
+{
+  "provider": "primary",
+  "model": "gpt-6.2-sol"
+}
+```
+
+Response (`200 OK`):
+```json
+{
+  "ok": true,
+  "provider_slot": "primary",
+  "configured": true,
+  "model": "gpt-6.2-sol",
+  "resolved_model": "gpt-6.2-sol",
+  "latency_ms": 620,
+  "status_code": 200,
+  "message": "Provider #1 hoạt động tốt (gpt-6.2-sol • 620 ms)."
+}
+```
+
+### `POST /api/system/providers/{provider_name}/check`
+Independently validates a single provider (`raybet`, `lol_stats`, `jev`, or `llm`), updates `PipelineState.providers[provider_name]` (plus Raybet account balance/session and Telegram notifications when `provider_name == "raybet"`), and returns `{provider, health, account, providers}`. Returns `400` for unknown provider names.
+
 ### `POST /api/system/backup`
 Triggers an immediate SQLite online backup (`sqlite3 .backup` + `PRAGMA optimize`, pruning backups older than 7 days) under `backups/` next to the active SQLite database.
 

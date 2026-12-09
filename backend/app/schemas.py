@@ -65,6 +65,11 @@ class RaybetCredentialsUpdateRequest(BaseModel):
     device_id: str | None = None
 
 
+class LlmProviderTestRequest(BaseModel):
+    provider: Literal["primary", "fallback"]
+    model: str | None = None
+
+
 class BetPreviewRequest(BaseModel):
     match_id: str
     market_id: str
