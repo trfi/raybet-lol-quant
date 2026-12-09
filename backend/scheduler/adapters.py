@@ -270,7 +270,11 @@ async def check_all_providers_health(force_ai_ping: bool = False) -> tuple[dict[
         if svc is None:
             return
         try:
-            st = await svc.check_health()
+            sig = inspect.signature(svc.check_health)
+            if "force_ping" in sig.parameters:
+                st = await svc.check_health(force_ping=force_ai_ping)
+            else:
+                st = await svc.check_health()
             providers["lol_stats"] = ProviderHealth(str(st.get("status", "healthy")), int(st.get("latency_ms", 0)), str(st.get("message", "LoL Stats online")), iso_now())
         except Exception as exc:
             providers["lol_stats"] = ProviderHealth("degraded", 0, f"Lỗi kiểm tra LoL Stats: {exc}", iso_now())

@@ -90,6 +90,19 @@ class DiskCache:
                 (key, namespace, payload_str, now, ttl_sec),
             )
 
+    def has_valid_entry(self, namespace: str) -> bool:
+        now = time.time()
+        with self._connect() as conn:
+            row = conn.execute(
+                """
+                SELECT 1 FROM http_cache
+                WHERE namespace = ? AND (ttl_sec <= 0 OR (? - fetched_at) <= ttl_sec)
+                LIMIT 1
+                """,
+                (namespace, now),
+            ).fetchone()
+        return row is not None
+
 
 class RateLimitedHttpClient:
     """Async HTTP client with per-host spacing, exponential backoff, and proxy_url support."""

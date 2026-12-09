@@ -189,3 +189,70 @@ def test_aggregator_builds_complete_context():
     assert sum(b.prob_pct for b in ctx.kill_distribution) == pytest.approx(100.0, abs=0.4)
     assert "team_comparison" in api_payload
     assert "player_props" in api_payload
+
+
+@pytest.mark.asyncio
+async def test_leaguepedia_ttls_and_healthcheck_reuse_and_error_codes(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from backend.providers.lol_stats.service import LolStatsService
+    from backend.providers.lol_stats.sources.leaguepedia import (
+        TTL_MATCH_STATS_SEC,
+        TTL_TEAM_ALIAS_SEC,
+        TTL_TOURNAMENT_TEAMS_SEC,
+    )
+
+    assert TTL_MATCH_STATS_SEC == 6 * 3600
+    assert TTL_TOURNAMENT_TEAMS_SEC == 12 * 3600
+    assert TTL_TEAM_ALIAS_SEC == 3 * 86400
+
+    svc = LolStatsService(cache_db_path=tmp_path / "cache.db", oe_csv_dir=tmp_path / "missing_oe")
+    recorded_ttls: dict[str, int] = {}
+
+    async def fake_cargo_query(**kwargs):
+        recorded_ttls[kwargs["tables"]] = int(kwargs["ttl_sec"])
+        return []
+
+    monkeypatch.setattr(svc.leaguepedia, "cargo_query", fake_cargo_query)
+    await svc.leaguepedia.fetch_games_for_teams(["T1"])
+    await svc.leaguepedia.fetch_players_for_teams(["T1"])
+    await svc.leaguepedia.fetch_tournament_teams("LCK")
+    await svc.leaguepedia.search_team_redirects(["T1"])
+    await svc.leaguepedia.search_teams_directory(["T1"])
+
+    assert recorded_ttls["ScoreboardGames"] == 12 * 3600  # overwritten by fetch_tournament_teams
+    assert recorded_ttls["ScoreboardPlayers"] == 6 * 3600
+    assert recorded_ttls["TeamRedirects"] == 3 * 86400
+    assert recorded_ttls["Teams"] == 3 * 86400
+
+    # Verify check_health surfaces exact error code when Leaguepedia fails and no cache exists
+    async def fail_lp(**_kwargs):
+        raise RuntimeError("HTTP fetch failed for https://lol.fandom.com/api.php: Client error '403 Forbidden'")
+
+    async def ok_gol():
+        return [{"name": "T1"}]
+
+    async def ok_riot():
+        return [{"id": "lck"}]
+
+    monkeypatch.setattr(svc.leaguepedia, "cargo_query", fail_lp)
+    monkeypatch.setattr(svc.golgg, "list_teams", ok_gol)
+    monkeypatch.setattr(svc.lolesports, "get_leagues", ok_riot)
+
+    res_err = await svc.check_health()
+    assert res_err["status"] == "degraded"
+    assert "Leaguepedia=ERR(403)" in res_err["message"]
+    assert res_err["sources"]["leaguepedia"] == "error:403"
+
+    # Once a valid leaguepedia cache entry exists, check_health(force_ping=False) reuses OK without pinging
+    svc.cache.set("leaguepedia", "sample_query", [{"GameId": "G1"}], ttl_sec=3600)
+    res_cached_ok = await svc.check_health(force_ping=False)
+    assert res_cached_ok["status"] == "healthy"
+    assert "Leaguepedia=OK" in res_cached_ok["message"]
+
+    # force_ping=True bypasses cache reuse and surfaces live error code (e.g. ratelimited)
+    async def fail_rl(**_kwargs):
+        raise RuntimeError("Leaguepedia Cargo error: {'code': 'ratelimited'}")
+
+    monkeypatch.setattr(svc.leaguepedia, "cargo_query", fail_rl)
+    res_forced = await svc.check_health(force_ping=True)
+    assert res_forced["status"] == "degraded"
+    assert "Leaguepedia=ERR(ratelimited)" in res_forced["message"]

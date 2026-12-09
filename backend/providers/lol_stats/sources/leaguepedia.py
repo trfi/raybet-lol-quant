@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import time
 from typing import Any
 
 from ..cache import RateLimitedHttpClient
@@ -10,6 +11,9 @@ from ..models import GameRecord, PlayerGameStat, RoleType, SideType
 
 LEAGUEPEDIA_API = "https://lol.fandom.com/api.php"
 HOST_KEY = "lol.fandom.com"
+TTL_MATCH_STATS_SEC = 6 * 3600
+TTL_TOURNAMENT_TEAMS_SEC = 12 * 3600
+TTL_TEAM_ALIAS_SEC = 3 * 86400
 
 
 def _safe_int(val: Any, default: int = 0) -> int:
@@ -61,6 +65,8 @@ class LeaguepediaClient:
 
     def __init__(self, http: RateLimitedHttpClient) -> None:
         self.http = http
+        self.last_success_at: float | None = None
+        self.last_error: str = ""
 
     async def cargo_query(
         self,
@@ -90,6 +96,8 @@ class LeaguepediaClient:
         if not force_refresh:
             cached = self.http.cache.get("leaguepedia", cache_raw)
             if isinstance(cached, list):
+                self.last_success_at = time.time()
+                self.last_error = ""
                 return cached
 
         for attempt in range(4):
@@ -110,9 +118,12 @@ class LeaguepediaClient:
                 stale = self.http.cache.get("leaguepedia", cache_raw, allow_stale=True)
                 if isinstance(stale, list):
                     return stale
+                self.last_error = code or "cargo_error"
                 raise RuntimeError(f"Leaguepedia Cargo error: {data['error']}")
             rows = [item.get("title", item) for item in data.get("cargoquery", [])]
             self.http.cache.set("leaguepedia", cache_raw, rows, ttl_sec=ttl_sec)
+            self.last_success_at = time.time()
+            self.last_error = ""
             return rows
 
         stale = self.http.cache.get("leaguepedia", cache_raw, allow_stale=True)
@@ -132,7 +143,7 @@ class LeaguepediaClient:
             fields="AllName,OtherName,_pageName=PageName",
             where=where,
             limit=50,
-            ttl_sec=86400,
+            ttl_sec=TTL_TEAM_ALIAS_SEC,
         )
 
     async def search_teams_directory(self, patterns: list[str]) -> list[dict[str, Any]]:
@@ -152,7 +163,7 @@ class LeaguepediaClient:
             fields="Name,Short,OverviewPage,Region,IsDisbanded",
             where=" OR ".join(clauses),
             limit=50,
-            ttl_sec=86400,
+            ttl_sec=TTL_TEAM_ALIAS_SEC,
         )
 
     async def fetch_games_for_teams(
@@ -181,7 +192,7 @@ class LeaguepediaClient:
             where=" OR ".join(clauses),
             order_by="DateTime_UTC DESC",
             limit=limit,
-            ttl_sec=3600,
+            ttl_sec=TTL_MATCH_STATS_SEC,
             force_refresh=force_refresh,
         )
         games: list[GameRecord] = []
@@ -229,7 +240,7 @@ class LeaguepediaClient:
             where='Team1Kills IS NOT NULL AND Gamelength_Number IS NOT NULL',
             order_by="DateTime_UTC DESC",
             limit=limit,
-            ttl_sec=7200,
+            ttl_sec=TTL_MATCH_STATS_SEC,
         )
         games: list[GameRecord] = []
         for r in rows:
@@ -276,7 +287,7 @@ class LeaguepediaClient:
             where=" OR ".join(clauses),
             order_by="DateTime_UTC DESC",
             limit=limit,
-            ttl_sec=3600,
+            ttl_sec=TTL_MATCH_STATS_SEC,
             force_refresh=force_refresh,
         )
         players: list[PlayerGameStat] = []
@@ -312,7 +323,7 @@ class LeaguepediaClient:
             where=f'Tournament LIKE "%{esc}%"',
             order_by="DateTime_UTC DESC",
             limit=100,
-            ttl_sec=3600,
+            ttl_sec=TTL_TOURNAMENT_TEAMS_SEC,
         )
         names: set[str] = set()
         for r in rows:

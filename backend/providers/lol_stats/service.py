@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import re
 import time
 from pathlib import Path
 from typing import Any
@@ -172,33 +173,73 @@ class LolStatsService:
                 pass
         return sorted(deduped.values(), key=lambda g: g.date_utc, reverse=True)[:limit]
 
-    async def check_health(self) -> dict[str, Any]:
+    @staticmethod
+    def _format_source_error(exc: Exception) -> str:
+        msg = str(exc or "")
+        low = msg.lower()
+        if "ratelimited" in low:
+            return "ratelimited"
+        if "maxlag" in low:
+            return "maxlag"
+        m = re.search(r"\b([45]\d{2})\b", msg)
+        if m:
+            return m.group(1)
+        if "timeout" in low:
+            return "timeout"
+        if "proxy" in low:
+            return "proxy"
+        if "connect" in low:
+            return "connect"
+        return type(exc).__name__
+
+    async def check_health(self, *, force_ping: bool = False) -> dict[str, Any]:
         t0 = time.monotonic()
         lp_ok = False
+        lp_err = ""
         gol_ok = False
+        gol_err = ""
         riot_ok = False
-        try:
-            rows = await self.leaguepedia.cargo_query(
-                tables="ScoreboardGames",
-                fields="GameId",
-                limit=1,
-                ttl_sec=600,
-            )
-            lp_ok = len(rows) >= 1
-        except Exception:
-            lp_ok = False
+        riot_err = ""
+
+        recent_lp_ok = (
+            self.leaguepedia.last_success_at is not None
+            and (time.time() - self.leaguepedia.last_success_at) <= 6 * 3600
+        )
+        if not force_ping and (recent_lp_ok or self.cache.has_valid_entry("leaguepedia")):
+            lp_ok = True
+        else:
+            try:
+                rows = await self.leaguepedia.cargo_query(
+                    tables="ScoreboardGames",
+                    fields="GameId",
+                    limit=1,
+                    ttl_sec=3600,
+                    force_refresh=force_ping,
+                )
+                lp_ok = len(rows) >= 1
+                if not lp_ok:
+                    lp_err = "empty"
+            except Exception as exc:
+                lp_ok = False
+                lp_err = self._format_source_error(exc)
 
         try:
             teams = await self.golgg.list_teams()
             gol_ok = len(teams) > 0
-        except Exception:
+            if not gol_ok:
+                gol_err = "empty"
+        except Exception as exc:
             gol_ok = False
+            gol_err = self._format_source_error(exc)
 
         try:
             leagues = await self.lolesports.get_leagues()
             riot_ok = len(leagues) > 0
-        except Exception:
+            if not riot_ok:
+                riot_err = "empty"
+        except Exception as exc:
             riot_ok = False
+            riot_err = self._format_source_error(exc)
 
         self.oe_source.load_local_csvs()
         latency_ms = int((time.monotonic() - t0) * 1000)
@@ -210,19 +251,22 @@ class LolStatsService:
         else:
             status = "offline"
 
+        lp_lbl = "OK" if lp_ok else f"ERR({lp_err or 'unknown'})"
+        gol_lbl = "OK" if gol_ok else f"ERR({gol_err or 'unknown'})"
+        riot_lbl = "OK" if riot_ok else f"ERR({riot_err or 'unknown'})"
         return {
             "status": status,
             "latency_ms": latency_ms,
             "sources": {
-                "leaguepedia": "ok" if lp_ok else "error",
-                "golgg": "ok" if gol_ok else "error",
-                "lolesports": "ok" if riot_ok else "error",
+                "leaguepedia": "ok" if lp_ok else f"error:{lp_err or 'unknown'}",
+                "golgg": "ok" if gol_ok else f"error:{gol_err or 'unknown'}",
+                "lolesports": "ok" if riot_ok else f"error:{riot_err or 'unknown'}",
                 "oracles_elixir": self.oe_source.last_status,
             },
             "message": (
-                f"Leaguepedia={'OK' if lp_ok else 'ERR'}, "
-                f"Gol.gg={'OK' if gol_ok else 'ERR'}, "
-                f"LoLEsports={'OK' if riot_ok else 'ERR'}, "
+                f"Leaguepedia={lp_lbl}, "
+                f"Gol.gg={gol_lbl}, "
+                f"LoLEsports={riot_lbl}, "
                 f"OE={self.oe_source.last_status}"
             ),
         }
