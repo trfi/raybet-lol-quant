@@ -144,7 +144,7 @@ class PreMatchPipeline:
                         mdata["team_home"],
                         mdata["team_away"],
                         tournament=mdata["tournament_name"],
-                        bo_format=f"BO{mdata['bo_type']}",
+                        bo_format="OUTRIGHT" if mdata["bo_type"] == 0 else f"BO{mdata['bo_type']}",
                         match_id=mdata["match_id"],
                         force_refresh=force_refresh_stats,
                     )
@@ -162,6 +162,8 @@ class PreMatchPipeline:
                 if extra.get("data_reliability") is not None:
                     mdata["data_reliability"] = float(extra["data_reliability"])
                     mdata["historical_context"]["data_reliability"] = mdata["data_reliability"]
+                if extra.get("prop_reliability") is not None:
+                    mdata["historical_context"]["prop_reliability"] = float(extra["prop_reliability"])
                 if extra.get("is_low_data_warning") is not None:
                     mdata["is_showmatch_or_thin"] = bool(extra["is_low_data_warning"])
                     mdata["historical_context"]["is_low_data_warning"] = mdata["is_showmatch_or_thin"]

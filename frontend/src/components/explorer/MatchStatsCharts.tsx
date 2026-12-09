@@ -1,17 +1,7 @@
-import {
-  Bar,
-  BarChart,
-  CartesianGrid,
-  Legend,
-  Line,
-  LineChart,
-  ResponsiveContainer,
-  Tooltip,
-  XAxis,
-  YAxis,
-} from 'recharts';
+import { Bar, BarChart, CartesianGrid, Legend, Line, LineChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
 import type { MatchDetailResponse } from '../../types/api';
 import { formatPct, formatShortTime } from '../../utils/format';
+import { TournamentMetaCard } from './TournamentMetaCard';
 
 interface MatchStatsChartsProps {
   detail: MatchDetailResponse;
@@ -38,14 +28,20 @@ export function MatchStatsCharts({ detail }: MatchStatsChartsProps) {
     teamB: pt.team_b_odds,
   }));
 
+  const avgKills =
+    compA?.avg_total_kills != null && compB?.avg_total_kills != null
+      ? `${((compA.avg_total_kills + compB.avg_total_kills) / 2).toFixed(1)} mạng`
+      : '—';
+
   return (
     <div className="space-y-4">
+      <TournamentMetaCard stats={stats} teamAName={teamA} teamBName={teamB} />
       <div className="grid grid-cols-1 gap-4 xl:grid-cols-2">
         <div className="rounded-xl border border-slate-800/90 bg-[#0b121c] p-3.5">
           <div className="mb-2 flex items-center justify-between">
             <h4 className="text-xs font-bold text-slate-200">Phân Phối Tổng Mạng Dự Kiến (Negative Binomial)</h4>
             <span className="font-mono-num text-[11px] text-slate-400">
-              TB: {((compA.avg_total_kills + compB.avg_total_kills) / 2).toFixed(1)} mạng
+              TB: {avgKills}
             </span>
           </div>
           <div className="h-48">
@@ -125,8 +121,8 @@ export function MatchStatsCharts({ detail }: MatchStatsChartsProps) {
               </tr>
               <tr>
                 <td className="py-1.5 font-sans text-slate-300">Thời lượng ván trung bình</td>
-                <td className="py-1.5 text-right">{compA.avg_game_duration_min.toFixed(1)}p</td>
-                <td className="py-1.5 text-right">{compB.avg_game_duration_min.toFixed(1)}p</td>
+                <td className="py-1.5 text-right">{compA?.avg_game_duration_min != null ? `${compA.avg_game_duration_min.toFixed(1)}p` : '—'}</td>
+                <td className="py-1.5 text-right">{compB?.avg_game_duration_min != null ? `${compB.avg_game_duration_min.toFixed(1)}p` : '—'}</td>
               </tr>
             </tbody>
           </table>

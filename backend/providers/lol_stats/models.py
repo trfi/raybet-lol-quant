@@ -8,6 +8,8 @@ from pydantic import BaseModel, Field
 RoleType = Literal["TOP", "JUNGLE", "MID", "BOT", "SUPPORT", "UNKNOWN"]
 SideType = Literal["blue", "red", "unknown"]
 ReliabilityLabel = Literal["high", "medium", "low"]
+TournamentStage = Literal["play_in", "early_swiss_group", "mid_late_swiss_group", "knockout_playoffs"]
+RegionCode = Literal["LCK", "LPL", "LEC", "LTA", "LCP", "ERL_T2", "MINOR_T3", "SHOWMATCH"]
 
 
 class PlayerGameStat(BaseModel):
@@ -55,6 +57,10 @@ class GameRecord(BaseModel):
     first_blood_side: SideType = "unknown"
     first_tower_side: SideType = "unknown"
     first_dragon_side: SideType = "unknown"
+    blue_picks: list[str] = Field(default_factory=list)
+    red_picks: list[str] = Field(default_factory=list)
+    blue_bans: list[str] = Field(default_factory=list)
+    red_bans: list[str] = Field(default_factory=list)
     riot_platform_game_id: str | None = None
     players: list[PlayerGameStat] = Field(default_factory=list)
 
@@ -101,6 +107,43 @@ class EntityResolutionResult(BaseModel):
 class KillBucket(BaseModel):
     bucket: str
     prob_pct: float
+
+
+class TournamentMetaSnapshot(BaseModel):
+    tournament_name: str = ""
+    patch_version: str = ""
+    patch_source: str = "fallback"
+    stage: TournamentStage = "early_swiss_group"
+    is_fearless_draft: bool = True
+    games_played: int = 0
+    effective_stage_games: float = 0.0
+    meta_maturity: float = 0.42
+    blue_side_wr: float = 0.525
+    avg_total_kills: float = 27.2
+    avg_duration_min: float = 31.5
+    avg_total_dragons: float = 4.6
+    avg_total_barons: float = 1.25
+    avg_total_towers: float = 12.6
+
+
+class ChampionPresenceEntry(BaseModel):
+    champion: str
+    picks: int = 0
+    bans: int = 0
+    wins: int = 0
+    pick_rate: float = 0.0
+    ban_rate: float = 0.0
+    presence_rate: float = 0.0
+    win_rate: float = 0.5
+    posterior_pick_prob: float = 0.0
+    posterior_ban_prob: float = 0.0
+
+
+class ChampionMetaSummary(BaseModel):
+    sample_games: int = 0
+    top_picks: list[ChampionPresenceEntry] = Field(default_factory=list)
+    top_bans: list[ChampionPresenceEntry] = Field(default_factory=list)
+    unique_champions_picked: int = 0
 
 
 class PlayerPropProfile(BaseModel):
@@ -156,6 +199,24 @@ class TeamAggregateStats(BaseModel):
     role_death_shares: list[float] = Field(default_factory=lambda: [0.21, 0.21, 0.18, 0.17, 0.23])
     patch_version: str = ""
     patch_games_count: int = 0
+    in_tournament_games: int = 0
+    region_code: str = ""
+    region_elo_offset: float = 0.0
+    champion_pool_depth: float = 0.5
+    support_kill_aggression: float = 1.0
+    early_agency_score: float = 0.5
+    avg_dragons_for: float = 2.3
+    avg_dragons_against: float = 2.3
+    first_dragon_rate: float = 0.5
+    avg_barons_for: float = 0.62
+    avg_barons_against: float = 0.62
+    first_baron_rate: float = 0.5
+    avg_towers_for: float = 6.3
+    avg_towers_against: float = 6.3
+    rest_hours: float | None = None
+    maps_played_last_72h: int = 0
+    is_marquee_brand: bool = False
+    top_champions: list[str] = Field(default_factory=list)
     roster_continuity: float = 1.0
     active_roster: list[PlayerPropProfile] = Field(default_factory=list)
     recent_game_ids: list[str] = Field(default_factory=list)
@@ -196,58 +257,69 @@ class MatchHistoricalContext(BaseModel):
     expected_total_kills_std: float = 6.8
     expected_pre_10m_kills_mean: float = 3.2
     data_reliability: float = 0.0
+    prop_reliability: float = 0.0
     data_reliability_label: ReliabilityLabel = "low"
     sample_games_a: int = 0
     sample_games_b: int = 0
     is_low_data_warning: bool = True
+    tournament_meta: TournamentMetaSnapshot = Field(default_factory=TournamentMetaSnapshot)
+    champion_meta: ChampionMetaSummary = Field(default_factory=ChampionMetaSummary)
     sources_used: list[str] = Field(default_factory=list)
     warnings: list[str] = Field(default_factory=list)
 
+    @staticmethod
+    def _serialize_team_comparison(team: TeamAggregateStats) -> dict[str, Any]:
+        return {
+            "win_rate_last_10": round(team.win_rate_last_10, 3),
+            "blue_side_wr": round(team.blue_side_wr, 3),
+            "red_side_wr": round(team.red_side_wr, 3),
+            "avg_kills_for": round(team.avg_kills_for, 2),
+            "avg_kills_against": round(team.avg_kills_against, 2),
+            "avg_total_kills": round(team.avg_total_kills, 2),
+            "pre_10m_kills": round(team.pre_10m_kills, 2),
+            "first_to_5_kills_rate": round(team.first_to_5_kills_rate, 3),
+            "first_to_10_kills_rate": round(team.first_to_10_kills_rate, 3),
+            "avg_game_duration_min": round(team.avg_game_duration_min, 1),
+            "support_avg_kills": round(team.support_avg_kills, 2),
+            "max_player_kills_avg": round(team.max_player_kills_avg, 2),
+            "max_player_deaths_avg": round(team.max_player_deaths_avg, 2),
+            "roster_continuity": round(team.roster_continuity, 3),
+            "patch_version": team.patch_version,
+            "patch_games_count": team.patch_games_count,
+            "in_tournament_games": team.in_tournament_games,
+            "region_code": team.region_code,
+            "region_elo_offset": round(team.region_elo_offset, 1),
+            "champion_pool_depth": round(team.champion_pool_depth, 3),
+            "support_kill_aggression": round(team.support_kill_aggression, 3),
+            "early_agency_score": round(team.early_agency_score, 3),
+            "avg_dragons_for": round(team.avg_dragons_for, 2),
+            "avg_dragons_against": round(team.avg_dragons_against, 2),
+            "first_dragon_rate": round(team.first_dragon_rate, 3),
+            "avg_barons_for": round(team.avg_barons_for, 2),
+            "avg_barons_against": round(team.avg_barons_against, 2),
+            "first_baron_rate": round(team.first_baron_rate, 3),
+            "avg_towers_for": round(team.avg_towers_for, 2),
+            "avg_towers_against": round(team.avg_towers_against, 2),
+            "first_tower_rate": round(team.first_tower_rate, 3),
+            "rest_hours": round(team.rest_hours, 1) if team.rest_hours is not None else None,
+            "maps_played_last_72h": team.maps_played_last_72h,
+            "is_marquee_brand": team.is_marquee_brand,
+            "top_champions": list(team.top_champions),
+        }
+
     def to_api_historical_stats(self) -> dict[str, Any]:
-        """Serialize to the exact shape expected by GET /api/matches/{match_id}."""
         return {
             "data_reliability": round(self.data_reliability, 3),
+            "prop_reliability": round(self.prop_reliability, 3),
             "sample_games_a": self.sample_games_a,
             "sample_games_b": self.sample_games_b,
             "warnings": self.warnings,
             "h2h": self.h2h.model_dump(),
+            "tournament_meta": self.tournament_meta.model_dump(),
+            "champion_meta": self.champion_meta.model_dump(),
             "team_comparison": {
-                "team_a": {
-                    "win_rate_last_10": round(self.team_a.win_rate_last_10, 3),
-                    "blue_side_wr": round(self.team_a.blue_side_wr, 3),
-                    "red_side_wr": round(self.team_a.red_side_wr, 3),
-                    "avg_kills_for": round(self.team_a.avg_kills_for, 2),
-                    "avg_kills_against": round(self.team_a.avg_kills_against, 2),
-                    "avg_total_kills": round(self.team_a.avg_total_kills, 2),
-                    "pre_10m_kills": round(self.team_a.pre_10m_kills, 2),
-                    "first_to_5_kills_rate": round(self.team_a.first_to_5_kills_rate, 3),
-                    "first_to_10_kills_rate": round(self.team_a.first_to_10_kills_rate, 3),
-                    "avg_game_duration_min": round(self.team_a.avg_game_duration_min, 1),
-                    "support_avg_kills": round(self.team_a.support_avg_kills, 2),
-                    "max_player_kills_avg": round(self.team_a.max_player_kills_avg, 2),
-                    "max_player_deaths_avg": round(self.team_a.max_player_deaths_avg, 2),
-                    "roster_continuity": round(self.team_a.roster_continuity, 3),
-                    "patch_version": self.team_a.patch_version,
-                    "patch_games_count": self.team_a.patch_games_count,
-                },
-                "team_b": {
-                    "win_rate_last_10": round(self.team_b.win_rate_last_10, 3),
-                    "blue_side_wr": round(self.team_b.blue_side_wr, 3),
-                    "red_side_wr": round(self.team_b.red_side_wr, 3),
-                    "avg_kills_for": round(self.team_b.avg_kills_for, 2),
-                    "avg_kills_against": round(self.team_b.avg_kills_against, 2),
-                    "avg_total_kills": round(self.team_b.avg_total_kills, 2),
-                    "pre_10m_kills": round(self.team_b.pre_10m_kills, 2),
-                    "first_to_5_kills_rate": round(self.team_b.first_to_5_kills_rate, 3),
-                    "first_to_10_kills_rate": round(self.team_b.first_to_10_kills_rate, 3),
-                    "avg_game_duration_min": round(self.team_b.avg_game_duration_min, 1),
-                    "support_avg_kills": round(self.team_b.support_avg_kills, 2),
-                    "max_player_kills_avg": round(self.team_b.max_player_kills_avg, 2),
-                    "max_player_deaths_avg": round(self.team_b.max_player_deaths_avg, 2),
-                    "roster_continuity": round(self.team_b.roster_continuity, 3),
-                    "patch_version": self.team_b.patch_version,
-                    "patch_games_count": self.team_b.patch_games_count,
-                },
+                "team_a": self._serialize_team_comparison(self.team_a),
+                "team_b": self._serialize_team_comparison(self.team_b),
             },
             "kill_distribution": [b.model_dump() for b in self.kill_distribution],
             "player_props": [p.model_dump() for p in self.player_props],

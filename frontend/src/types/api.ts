@@ -409,6 +409,8 @@ export interface MatchSummary {
   best_win_prob: number | null;
   data_reliability: number;
   is_low_data_warning: boolean;
+  tournament_patch?: string;
+  tournament_stage?: string;
 }
 
 export interface MatchesResponse {
@@ -473,6 +475,66 @@ export interface TeamMetrics {
   support_avg_kills: number;
   max_player_kills_avg: number;
   max_player_deaths_avg: number;
+  roster_continuity?: number;
+  patch_version?: string;
+  patch_games_count?: number;
+  in_tournament_games?: number;
+  region_code?: string;
+  region_elo_offset?: number;
+  champion_pool_depth?: number;
+  support_kill_aggression?: number;
+  early_agency_score?: number;
+  avg_dragons_for?: number;
+  avg_dragons_against?: number;
+  first_dragon_rate?: number;
+  avg_barons_for?: number;
+  avg_barons_against?: number;
+  first_baron_rate?: number;
+  avg_towers_for?: number;
+  avg_towers_against?: number;
+  first_tower_rate?: number;
+  rest_hours?: number | null;
+  maps_played_last_72h?: number;
+  is_marquee_brand?: boolean;
+  top_champions?: string[];
+}
+
+export type TeamComparisonStats = TeamMetrics;
+
+export interface TournamentMetaSnapshot {
+  tournament_name?: string;
+  patch_version?: string;
+  patch_source?: string;
+  stage?: string;
+  is_fearless_draft?: boolean;
+  games_played?: number;
+  effective_stage_games?: number;
+  meta_maturity?: number;
+  blue_side_wr?: number;
+  avg_total_kills?: number;
+  avg_duration_min?: number;
+  avg_total_dragons?: number;
+  avg_total_barons?: number;
+  avg_total_towers?: number;
+}
+
+export interface ChampionPresenceItem {
+  champion: string;
+  picks: number;
+  bans: number;
+  wins?: number;
+  pick_rate: number;
+  ban_rate: number;
+  presence_rate: number;
+  posterior_pick_prob?: number;
+  posterior_ban_prob?: number;
+}
+
+export interface ChampionMetaSummary {
+  sample_games: number;
+  top_picks: ChampionPresenceItem[];
+  top_bans: ChampionPresenceItem[];
+  unique_champions_picked?: number;
 }
 
 export interface H2HResult {
@@ -492,29 +554,34 @@ export interface PlayerPropStat {
   kill_share_pct: number;
 }
 
+export interface HistoricalStats {
+  data_reliability: number;
+  prop_reliability?: number | null;
+  sample_games_a: number;
+  sample_games_b: number;
+  warnings: string[];
+  tournament_meta?: TournamentMetaSnapshot | null;
+  champion_meta?: ChampionMetaSummary | null;
+  h2h: {
+    total_matches: number;
+    team_a_wins: number;
+    team_b_wins: number;
+    avg_total_kills: number;
+    recent_results: H2HResult[];
+  };
+  team_comparison: {
+    team_a: TeamMetrics;
+    team_b: TeamMetrics;
+  };
+  kill_distribution: { bucket: string; prob_pct: number }[];
+  player_props: PlayerPropStat[];
+}
+
 export interface MatchDetailResponse {
   match: MatchSummary;
   rounds: MatchRoundMarkets[];
   odds_movement: OddsMovementPoint[];
-  historical_stats: {
-    data_reliability: number;
-    sample_games_a: number;
-    sample_games_b: number;
-    warnings: string[];
-    h2h: {
-      total_matches: number;
-      team_a_wins: number;
-      team_b_wins: number;
-      avg_total_kills: number;
-      recent_results: H2HResult[];
-    };
-    team_comparison: {
-      team_a: TeamMetrics;
-      team_b: TeamMetrics;
-    };
-    kill_distribution: { bucket: string; prob_pct: number }[];
-    player_props: PlayerPropStat[];
-  };
+  historical_stats: HistoricalStats;
 }
 
 export interface BetTarget {

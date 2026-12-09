@@ -195,6 +195,7 @@ async def run_engine_predictions(
             extra = {
                 "kill_distribution": getattr(report, "kill_distribution", []) or [],
                 "data_reliability": getattr(report, "data_reliability", None),
+                "prop_reliability": getattr(report, "prop_reliability", None),
                 "is_low_data_warning": getattr(report, "is_low_data_warning", None),
                 "warnings": getattr(report, "warnings", []) or [],
             }

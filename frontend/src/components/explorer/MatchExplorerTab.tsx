@@ -113,14 +113,26 @@ export function MatchExplorerTab({ initialMatchId, refreshTick, onSelectBet }: M
                   <div className="flex items-center gap-2 text-xs text-slate-400">
                     <span className="font-semibold text-cyan-300">{detail.match.tournament}</span>
                     <span>•</span>
-                    <span className="font-mono-num">{detail.match.bo_format}</span>
+                    {detail.match.bo_format?.toUpperCase() === 'OUTRIGHT' ? (
+                      <span className="rounded border border-violet-500/45 bg-violet-500/15 px-1.5 py-0.5 font-mono-num text-[10px] font-bold text-violet-300">
+                        OUTRIGHT • CHUNG CUỘC
+                      </span>
+                    ) : (
+                      <span className="font-mono-num">{detail.match.bo_format}</span>
+                    )}
                     <span>•</span>
                     <span className="font-mono-num">{formatTimeVi(detail.match.start_time)}</span>
                   </div>
                   <h2 className="mt-1 text-lg font-black text-white">
-                    {detail.match.team_a.name}{' '}
-                    <span className="px-1.5 text-sm font-normal text-slate-500">VS</span>{' '}
-                    {detail.match.team_b.name}
+                    {detail.match.bo_format?.toUpperCase() === 'OUTRIGHT' ? (
+                      detail.match.team_a.name
+                    ) : (
+                      <>
+                        {detail.match.team_a.name}{' '}
+                        <span className="px-1.5 text-sm font-normal text-slate-500">VS</span>{' '}
+                        {detail.match.team_b.name}
+                      </>
+                    )}
                   </h2>
                 </div>
 

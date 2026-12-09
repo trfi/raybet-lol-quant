@@ -4,6 +4,7 @@ from __future__ import annotations
 from collections import defaultdict
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
+import re
 import time
 from typing import Any
 
@@ -14,6 +15,51 @@ from backend.db.models import MarketSnapshotRecord
 
 ADVERSE_STEAM_TTL_SEC = 60.0 * 60.0
 STEAM_NOTIFY_COOLDOWN_SEC = 30.0 * 60.0
+
+MARQUEE_PUBLIC_BRANDS: tuple[str, ...] = (
+    "T1",
+    "G2",
+    "BLG",
+    "Gen.G",
+    "TES",
+    "HLE",
+    "DK",
+    "FNC",
+    "WBG",
+    "JDG",
+    "KC",
+)
+_MARQUEE_TOKEN_RE = re.compile(
+    r"(?:^|[\s\-+:/()\[\]])(?:"
+    + "|".join(
+        re.escape(b.lower())
+        for b in (*MARQUEE_PUBLIC_BRANDS, "geng", "g2 esports", "bilibili gaming", "top esports", "hanwha life", "dplus kia", "fnatic", "weibo gaming", "jd gaming", "karmine corp")
+    )
+    + r")(?:$|[\s\-+:/()\[\]])",
+    re.IGNORECASE,
+)
+
+
+def is_marquee_brand_selection(selection_name: str) -> bool:
+    text = (selection_name or "").strip()
+    return bool(text and _MARQUEE_TOKEN_RE.search(text))
+
+
+def classify_steam_movement(
+    *,
+    selection_name: str,
+    old_prob: float,
+    delta_prob_pct: float,
+    window_min: int,
+) -> str:
+    if (
+        0.0 < float(delta_prob_pct) < 6.5
+        and int(window_min) >= 20
+        and float(old_prob) >= 0.50
+        and is_marquee_brand_selection(selection_name)
+    ):
+        return "public_brand_drift"
+    return "sharp_steam"
 
 
 @dataclass(frozen=True)
@@ -34,6 +80,7 @@ class SteamAlert:
     window_min: int
     detected_at: datetime
     snapshot_id: int = 0
+    movement_classification: str = "sharp_steam"
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -53,6 +100,7 @@ class SteamAlert:
             "window_min": self.window_min,
             "detected_at": self.detected_at.isoformat().replace("+00:00", "Z"),
             "snapshot_id": self.snapshot_id,
+            "movement_classification": self.movement_classification,
         }
 
 
@@ -206,6 +254,10 @@ def build_telegram_steam_batch(
         elif adverse_signal:
             user_tag = "Tín hiệu Tier S/A/B"
 
+        if primary.movement_classification == "public_brand_drift":
+            brand_tag = "Dòng tiền đám đông (Brand Tax)"
+            user_tag = f"{user_tag} • {brand_tag}" if user_tag else brand_tag
+
         keep_for_telegram = (in_pending or in_signals) or (
             float(data_reliability) >= float(min_reliability) and _is_primary_round(primary.round_label)
         )
@@ -291,6 +343,13 @@ async def detect_steam_moves(
             continue
 
         direction = "for" if delta_pct > 0 else "against"
+        sel_name = str(latest.selection_name or "")
+        movement_cls = classify_steam_movement(
+            selection_name=sel_name,
+            old_prob=old_prob,
+            delta_prob_pct=delta_pct,
+            window_min=win_min,
+        )
         alert = SteamAlert(
             match_id=match_id,
             market_id=str(latest.market_id or ""),
@@ -298,7 +357,7 @@ async def detect_steam_moves(
             match_label=match_label or match_id,
             round_label=str(latest.round_label or "Toàn trận"),
             market_name=str(latest.market_name or ""),
-            selection_name=str(latest.selection_name or ""),
+            selection_name=sel_name,
             old_odds=float(baseline.decimal_odds or 1.0),
             new_odds=float(latest.decimal_odds or 1.0),
             old_prob=old_prob,
@@ -308,6 +367,7 @@ async def detect_steam_moves(
             window_min=win_min,
             detected_at=latest_ts,
             snapshot_id=int(latest.id or 0),
+            movement_classification=movement_cls,
         )
         if direction == "against":
             record_adverse_steam(alert)

@@ -7,6 +7,7 @@ from datetime import datetime, timezone
 
 import numpy as np
 
+from .champion_meta import build_champion_meta, compute_team_champion_metrics
 from .entity_resolver import normalize_name
 from .models import (
     EntityResolutionResult,
@@ -22,6 +23,19 @@ from .models import (
     RoleType,
     TeamAggregateStats,
 )
+from .region_priors import (
+    compute_region_elo_offset,
+    compute_schedule_fatigue,
+    infer_region_code,
+    is_marquee_brand,
+)
+from .tournament_meta import (
+    build_tournament_meta_snapshot,
+    compute_patch_decay_weight,
+    parse_utc,
+    patch_prefix,
+    resolve_tournament_patch,
+)
 
 
 ROLE_ORDER: dict[RoleType, int] = {
@@ -35,29 +49,29 @@ ROLE_ORDER: dict[RoleType, int] = {
 CANONICAL_ROLES: tuple[RoleType, ...] = ("TOP", "JUNGLE", "MID", "BOT", "SUPPORT")
 ROLE_KILL_PRIORS: tuple[float, ...] = (0.21, 0.22, 0.27, 0.25, 0.05)
 ROLE_DEATH_PRIORS: tuple[float, ...] = (0.21, 0.21, 0.18, 0.17, 0.23)
-_PATCH_RE = re.compile(r"(\d+\.\d+)")
+_BO_CLEAN_RE = re.compile(r"/\s*(BO\d|OUTRIGHT)\b.*$", re.I)
+
+
+def _matches_tournament(game_tournament: str, target_tournament: str) -> bool:
+    if not game_tournament or not target_tournament:
+        return False
+    clean_t = _BO_CLEAN_RE.sub("", target_tournament).strip()
+    nt = normalize_name(clean_t)
+    ng = normalize_name(game_tournament)
+    if not nt or not ng:
+        return False
+    if nt in ng or ng in nt:
+        return True
+    toks_t = [t for t in nt.split() if len(t) > 1]
+    return len(toks_t) >= 2 and all(tok in ng for tok in toks_t[:2])
 
 
 def _patch_prefix(patch: str) -> str:
-    raw = (patch or "").strip()
-    if not raw:
-        return ""
-    m = _PATCH_RE.search(raw)
-    if m:
-        return m.group(1)
-    parts = [p for p in raw.split(".") if p]
-    return ".".join(parts[:2]) if len(parts) >= 2 else raw
+    return patch_prefix(patch)
 
 
 def _parse_utc(date_str: str) -> datetime | None:
-    if not date_str:
-        return None
-    for fmt in ("%Y-%m-%d %H:%M:%S", "%Y-%m-%dT%H:%M:%SZ", "%Y-%m-%d"):
-        try:
-            return datetime.strptime(date_str[:19], fmt).replace(tzinfo=timezone.utc)
-        except ValueError:
-            continue
-    return None
+    return parse_utc(date_str)
 
 
 def _decay_weight(date_str: str, now: datetime, half_life_days: float = 45.0) -> float:
@@ -111,20 +125,30 @@ def aggregate_team_stats(
     gol_summary: GolTeamSummary | None = None,
     now: datetime | None = None,
     latest_patch_prefix: str = "",
+    tournament_name: str = "",
+    is_showmatch: bool = False,
 ) -> TeamAggregateStats:
     ref_now = now or datetime.now(timezone.utc)
     aliases = list(dict.fromkeys([resolution.canonical_name, resolution.raw_name, *resolution.leaguepedia_aliases]))
     games = _dedupe_games(
         [g for g in raw_games if _matches_alias(g.blue_team, aliases) or _matches_alias(g.red_team, aliases)]
     )
+    marquee = is_marquee_brand(resolution.canonical_name, aliases)
+    showmatch_flag = is_showmatch or resolution.is_showmatch_or_amateur
 
     if not games and gol_summary and gol_summary.games_played > 0:
         avg_total = gol_summary.kills_per_game + gol_summary.deaths_per_game
         fb = gol_summary.first_blood_rate if gol_summary.first_blood_rate is not None else 0.5
         ft = gol_summary.first_tower_rate if gol_summary.first_tower_rate is not None else 0.5
         pre10 = max(1.6, min(6.0, avg_total * 0.13 * (0.9 + 0.2 * fb)))
+        pre10_team = pre10 * (gol_summary.kills_per_game / max(1.0, avg_total))
         p = gol_summary.win_rate
         base_rd = round(max(65.0, 200.0 / math.sqrt(1.0 + 0.25 * gol_summary.games_played)), 1)
+        region_code = infer_region_code([], tournament_name, is_showmatch=showmatch_flag)
+        region_offset = compute_region_elo_offset(region_code, [], aliases, gol_summary=gol_summary)
+        champ_m = compute_team_champion_metrics(
+            [], [], first_blood_rate=fb, first_tower_rate=ft, pre_10m_team_kills=pre10_team, now=ref_now,
+        )
         return TeamAggregateStats(
             team_name=resolution.raw_name,
             resolved_name=resolution.canonical_name,
@@ -139,19 +163,29 @@ def aggregate_team_stats(
             avg_kills_against=gol_summary.deaths_per_game,
             avg_total_kills=avg_total,
             pre_10m_kills=pre10,
-            pre_10m_team_kills=pre10 * (gol_summary.kills_per_game / max(1.0, avg_total)),
+            pre_10m_team_kills=pre10_team,
             early_stats_source="proxy",
             first_blood_rate=fb,
             first_to_5_kills_rate=max(0.15, min(0.85, 0.5 * p + 0.5 * fb)),
             first_to_10_kills_rate=max(0.15, min(0.85, 0.65 * p + 0.35 * fb)),
             first_tower_rate=ft,
             avg_game_duration_min=gol_summary.avg_duration_min,
+            avg_dragons_for=gol_summary.dragons_per_game if gol_summary.dragons_per_game is not None else 2.3,
+            avg_barons_for=gol_summary.barons_per_game if gol_summary.barons_per_game is not None else 0.62,
+            patch_version=latest_patch_prefix,
+            region_code=region_code,
+            region_elo_offset=region_offset,
+            champion_pool_depth=champ_m["champion_pool_depth"],
+            support_kill_aggression=champ_m["support_kill_aggression"],
+            early_agency_score=champ_m["early_agency_score"],
+            is_marquee_brand=marquee,
             bo3_win_rate=_bo3_win_prob(p),
             bo5_win_rate=_bo5_win_prob(p),
         )
 
     resolved_patch = latest_patch_prefix or next((_patch_prefix(g.patch) for g in games if _patch_prefix(g.patch)), "")
     patch_games_count = sum(1 for g in games if resolved_patch and _patch_prefix(g.patch) == resolved_patch)
+    in_tournament_games = sum(1 for g in games if _matches_tournament(g.tournament, tournament_name))
 
     wins: list[float] = []
     weights: list[float] = []
@@ -162,21 +196,28 @@ def aggregate_team_stats(
     total_kills: list[float] = []
     durations: list[float] = []
     duration_weights: list[float] = []
+    dragons_for: list[float] = []
+    dragons_against: list[float] = []
+    dragon_weights: list[float] = []
+    barons_for: list[float] = []
+    barons_against: list[float] = []
+    baron_weights: list[float] = []
+    towers_for: list[float] = []
+    towers_against: list[float] = []
+    tower_weights: list[float] = []
     direct_pre10_total: list[float] = []
     direct_pre10_team: list[float] = []
     fb_hits: list[float] = []
     ft_hits: list[float] = []
+    fd_hits: list[float] = []
+    fbaron_hits: list[float] = []
     surviving_vals: list[float] = []
 
     for g in games:
         is_blue = _matches_alias(g.blue_team, aliases)
         team_side = "blue" if is_blue else "red"
         won = 1.0 if g.winner_side == team_side else 0.0
-        g_patch = _patch_prefix(g.patch)
-        is_old_patch = bool(resolved_patch and g_patch and g_patch != resolved_patch)
-        w = _decay_weight(g.date_utc, ref_now, half_life_days=20.0 if is_old_patch else 45.0)
-        if is_old_patch:
-            w *= 0.65
+        w = compute_patch_decay_weight(g.patch, resolved_patch, g.date_utc, ref_now)
         kf = float(g.blue_kills if is_blue else g.red_kills)
         ka = float(g.red_kills if is_blue else g.blue_kills)
 
@@ -192,6 +233,24 @@ def aggregate_team_stats(
         if g.duration_min > 10.0:
             durations.append(g.duration_min)
             duration_weights.append(w)
+        if (g.blue_dragons + g.red_dragons) > 0:
+            dragons_for.append(float(g.blue_dragons if is_blue else g.red_dragons))
+            dragons_against.append(float(g.red_dragons if is_blue else g.blue_dragons))
+            dragon_weights.append(w)
+        if (g.blue_towers + g.red_towers) > 0:
+            towers_for.append(float(g.blue_towers if is_blue else g.red_towers))
+            towers_against.append(float(g.red_towers if is_blue else g.blue_towers))
+            tower_weights.append(w)
+        bf = float(g.blue_barons if is_blue else g.red_barons)
+        ba = float(g.red_barons if is_blue else g.blue_barons)
+        if (bf + ba) > 0 or (g.duration_min > 10.0 and ((g.blue_towers + g.red_towers) > 0 or (g.blue_dragons + g.red_dragons) > 0)):
+            barons_for.append(bf)
+            barons_against.append(ba)
+            baron_weights.append(w)
+            if bf > 0 and ba == 0:
+                fbaron_hits.append(1.0)
+            elif ba > 0 and bf == 0:
+                fbaron_hits.append(0.0)
         if g.kills_at_10_blue is not None and g.kills_at_10_red is not None:
             direct_pre10_total.append(float(g.kills_at_10_blue + g.kills_at_10_red))
             direct_pre10_team.append(float(g.kills_at_10_blue if is_blue else g.kills_at_10_red))
@@ -199,6 +258,8 @@ def aggregate_team_stats(
             fb_hits.append(1.0 if g.first_blood_side == team_side else 0.0)
         if g.first_tower_side in ("blue", "red"):
             ft_hits.append(1.0 if g.first_tower_side == team_side else 0.0)
+        if g.first_dragon_side in ("blue", "red"):
+            fd_hits.append(1.0 if g.first_dragon_side == team_side else 0.0)
         if won == 1.0:
             dominance = max(-10.0, min(15.0, kf - ka))
             surviving_vals.append(max(1.8, min(4.6, 2.9 + 0.08 * dominance)))
@@ -214,23 +275,44 @@ def aggregate_team_stats(
     ka_mean, ka_std = _weighted_mean_std(kills_against, weights, 13.0, 5.0)
     tot_mean, tot_std = _weighted_mean_std(total_kills, weights, 26.0, 6.8)
     dur_mean, dur_std = _weighted_mean_std(durations, duration_weights, 31.5, 4.5)
+    drag_f_mean, _ = _weighted_mean_std(dragons_for, dragon_weights, 2.3, 1.1)
+    drag_a_mean, _ = _weighted_mean_std(dragons_against, dragon_weights, 2.3, 1.1)
+    baron_f_mean, _ = _weighted_mean_std(barons_for, baron_weights, 0.62, 0.6)
+    baron_a_mean, _ = _weighted_mean_std(barons_against, baron_weights, 0.62, 0.6)
+    tower_f_mean, _ = _weighted_mean_std(towers_for, tower_weights, 6.3, 2.5)
+    tower_a_mean, _ = _weighted_mean_std(towers_against, tower_weights, 6.3, 2.5)
 
-    if gol_summary and gol_summary.games_played > n:
+    if gol_summary and n < 8 and gol_summary.games_played > n:
         alpha = n / (n + gol_summary.games_played)
         kf_mean = alpha * kf_mean + (1 - alpha) * gol_summary.kills_per_game
         ka_mean = alpha * ka_mean + (1 - alpha) * gol_summary.deaths_per_game
         tot_mean = kf_mean + ka_mean
         dur_mean = alpha * dur_mean + (1 - alpha) * gol_summary.avg_duration_min
+        if not dragons_for and gol_summary.dragons_per_game is not None:
+            drag_f_mean = gol_summary.dragons_per_game
+        if not barons_for and gol_summary.barons_per_game is not None:
+            baron_f_mean = gol_summary.barons_per_game
 
+    gol_fallback = gol_summary if n < 8 else None
     fb_rate = (
         float(np.mean(fb_hits))
         if fb_hits
-        else (gol_summary.first_blood_rate if gol_summary and gol_summary.first_blood_rate is not None else max(0.25, min(0.75, 0.35 + 0.30 * shrunk_wr)))
+        else (gol_fallback.first_blood_rate if gol_fallback and gol_fallback.first_blood_rate is not None else max(0.25, min(0.75, 0.35 + 0.30 * shrunk_wr)))
     )
     ft_rate = (
         float(np.mean(ft_hits))
         if ft_hits
-        else (gol_summary.first_tower_rate if gol_summary and gol_summary.first_tower_rate is not None else shrunk_wr)
+        else (gol_fallback.first_tower_rate if gol_fallback and gol_fallback.first_tower_rate is not None else shrunk_wr)
+    )
+    fd_rate = (
+        float(np.mean(fd_hits))
+        if fd_hits
+        else max(0.20, min(0.82, 0.55 * (drag_f_mean / max(0.5, drag_f_mean + drag_a_mean)) + 0.45 * shrunk_wr))
+    )
+    fbaron_rate = (
+        float(np.mean(fbaron_hits))
+        if fbaron_hits
+        else max(0.18, min(0.85, 0.65 * shrunk_wr + 0.35 * (baron_f_mean / max(0.2, baron_f_mean + baron_a_mean))))
     )
 
     if direct_pre10_total:
@@ -252,6 +334,18 @@ def aggregate_team_stats(
         resolution.canonical_name, team_players, kf_mean, ka_mean
     )
     roster_continuity = _compute_roster_continuity(games, team_players, ref_now)
+    champ_metrics = compute_team_champion_metrics(
+        games,
+        team_players,
+        first_blood_rate=fb_rate,
+        first_tower_rate=ft_rate,
+        pre_10m_team_kills=pre10_team,
+        support_avg_kills=sup_avg,
+        now=ref_now,
+    )
+    region_code = infer_region_code(games, tournament_name, is_showmatch=showmatch_flag)
+    region_offset = compute_region_elo_offset(region_code, games, aliases, gol_summary=gol_fallback)
+    rest_hours, maps_72h = compute_schedule_fatigue(games, ref_now)
 
     elo_clamped = max(0.08, min(0.92, shrunk_wr))
     elo = 1500.0 + 400.0 * math.log10(elo_clamped / (1.0 - elo_clamped))
@@ -301,6 +395,24 @@ def aggregate_team_stats(
         role_death_shares=role_death_shares,
         patch_version=resolved_patch,
         patch_games_count=patch_games_count,
+        in_tournament_games=in_tournament_games,
+        region_code=region_code,
+        region_elo_offset=region_offset,
+        champion_pool_depth=champ_metrics["champion_pool_depth"],
+        support_kill_aggression=champ_metrics["support_kill_aggression"],
+        early_agency_score=champ_metrics["early_agency_score"],
+        avg_dragons_for=drag_f_mean,
+        avg_dragons_against=drag_a_mean,
+        first_dragon_rate=fd_rate,
+        avg_barons_for=baron_f_mean,
+        avg_barons_against=baron_a_mean,
+        first_baron_rate=fbaron_rate,
+        avg_towers_for=tower_f_mean,
+        avg_towers_against=tower_a_mean,
+        rest_hours=rest_hours,
+        maps_played_last_72h=maps_72h,
+        is_marquee_brand=marquee,
+        top_champions=champ_metrics["top_champions"],
         roster_continuity=roster_continuity,
         active_roster=roster_profiles,
         recent_game_ids=[g.game_id for g in games[:15]],
@@ -559,12 +671,29 @@ def build_match_historical_context(
     gol_a: GolTeamSummary | None = None,
     gol_b: GolTeamSummary | None = None,
     sources_used: list[str] | None = None,
+    tournament_games: list[GameRecord] | None = None,
+    now: datetime | None = None,
 ) -> MatchHistoricalContext:
     combined_games = _dedupe_games(games_a + games_b)
-    latest_patch = next((_patch_prefix(g.patch) for g in combined_games if _patch_prefix(g.patch)), "")
-    stats_a = aggregate_team_stats(res_a, games_a, players_a, gol_a, latest_patch_prefix=latest_patch)
-    stats_b = aggregate_team_stats(res_b, games_b, players_b, gol_b, latest_patch_prefix=latest_patch)
+    tourn_games = _dedupe_games(tournament_games or [])
+    target_patch, _ = resolve_tournament_patch(tourn_games, combined_games)
+    is_showmatch = res_a.is_showmatch_or_amateur or res_b.is_showmatch_or_amateur
+    stats_a = aggregate_team_stats(
+        res_a, games_a, players_a, gol_a, now=now, latest_patch_prefix=target_patch, tournament_name=tournament, is_showmatch=is_showmatch,
+    )
+    stats_b = aggregate_team_stats(
+        res_b, games_b, players_b, gol_b, now=now, latest_patch_prefix=target_patch, tournament_name=tournament, is_showmatch=is_showmatch,
+    )
     h2h = build_h2h_summary(res_a, res_b, combined_games)
+    tourn_meta = build_tournament_meta_snapshot(
+        tournament_name=tournament,
+        tournament_games=tourn_games,
+        recent_pro_games=combined_games,
+        bo_format=bo_format,
+        patch_games_a=stats_a.patch_games_count,
+        patch_games_b=stats_b.patch_games_count,
+    )
+    champ_meta = build_champion_meta(tourn_games, tourn_meta.stage, patch_prior_games=combined_games)
 
     # Expected combined total kills: average of both teams' attack+defense tempo
     exp_kills_mean = 0.5 * (
@@ -580,37 +709,49 @@ def build_match_historical_context(
 
     kill_dist = build_kill_distribution(combined_games, exp_kills_mean, exp_kills_std)
 
+    is_outright = str(bo_format).strip().upper() == "OUTRIGHT"
     sample_a = stats_a.games_played
     sample_b = stats_b.games_played
-    min_sample = min(sample_a, sample_b)
-    sample_factor = min(1.0, min_sample / 15.0)
-    conf_factor = min(res_a.confidence, res_b.confidence)
-    reliability = round(max(0.05, min(0.98, 0.70 * sample_factor + 0.30 * conf_factor)), 3)
-    if res_a.is_showmatch_or_amateur or res_b.is_showmatch_or_amateur:
-        reliability = min(reliability, 0.58)
-
     warnings: list[str] = []
-    if res_a.is_showmatch_or_amateur or res_b.is_showmatch_or_amateur:
+    if is_showmatch:
         warnings.append("Giải đấu showmatch/caster (Tier-3): biến động draft & tâm lý cao hơn giải chính.")
-    for res_team, team_stats in ((res_a, stats_a), (res_b, stats_b)):
-        if team_stats.roster_continuity < 0.70:
-            mult = max(0.55, 0.55 + 0.45 * (team_stats.roster_continuity / 0.70))
-            reliability = round(max(0.05, reliability * mult), 3)
+
+    if is_outright:
+        eff = tourn_meta.effective_stage_games
+        reliability = round(max(0.05, min(0.95, eff / (eff + 18.0))), 3) if eff > 0 else 0.05
+        if is_showmatch:
+            reliability = min(reliability, 0.58)
+        low_data_warning = eff < 6.0
+        if low_data_warning:
             warnings.append(
-                f"{res_team.raw_name}: Đội hình có biến động lớn gần đây (độ ổn định đội hình {team_stats.roster_continuity:.0%}), giảm độ tin cậy mô hình."
+                f"Dữ liệu lịch sử của giải đấu mỏng ({tourn_meta.games_played} ván) — hệ thống co về xác suất thị trường."
             )
+    else:
+        min_sample = min(sample_a, sample_b)
+        sample_factor = min(1.0, min_sample / 15.0)
+        conf_factor = min(res_a.confidence, res_b.confidence)
+        reliability = round(max(0.05, min(0.98, 0.70 * sample_factor + 0.30 * conf_factor)), 3)
+        if is_showmatch:
+            reliability = min(reliability, 0.58)
+        for res_team, team_stats in ((res_a, stats_a), (res_b, stats_b)):
+            if team_stats.roster_continuity < 0.70:
+                mult = max(0.55, 0.55 + 0.45 * (team_stats.roster_continuity / 0.70))
+                reliability = round(max(0.05, reliability * mult), 3)
+                warnings.append(
+                    f"{res_team.raw_name}: Đội hình có biến động lớn gần đây (độ ổn định đội hình {team_stats.roster_continuity:.0%}), giảm độ tin cậy mô hình."
+                )
+        low_data_warning = reliability < 0.55 or min_sample < 5 or res_a.method == "unresolved" or res_b.method == "unresolved"
+        if sample_a < 5:
+            warnings.append(f"Dữ liệu lịch sử của {res_a.raw_name} mỏng ({sample_a} ván) — hệ thống co về xác suất thị trường.")
+        if sample_b < 5:
+            warnings.append(f"Dữ liệu lịch sử của {res_b.raw_name} mỏng ({sample_b} ván) — hệ thống co về xác suất thị trường.")
+        if res_a.method == "unresolved":
+            warnings.append(f"Chưa khớp chắc chắn đội {res_a.raw_name} trên Leaguepedia/Gol.gg.")
+        if res_b.method == "unresolved":
+            warnings.append(f"Chưa khớp chắc chắn đội {res_b.raw_name} trên Leaguepedia/Gol.gg.")
 
     label: ReliabilityLabel = "high" if reliability >= 0.72 else ("medium" if reliability >= 0.45 else "low")
-    low_data_warning = reliability < 0.55 or min_sample < 5 or res_a.method == "unresolved" or res_b.method == "unresolved"
-
-    if sample_a < 5:
-        warnings.append(f"Dữ liệu lịch sử của {res_a.raw_name} mỏng ({sample_a} ván) — hệ thống co về xác suất thị trường.")
-    if sample_b < 5:
-        warnings.append(f"Dữ liệu lịch sử của {res_b.raw_name} mỏng ({sample_b} ván) — hệ thống co về xác suất thị trường.")
-    if res_a.method == "unresolved":
-        warnings.append(f"Chưa khớp chắc chắn đội {res_a.raw_name} trên Leaguepedia/Gol.gg.")
-    if res_b.method == "unresolved":
-        warnings.append(f"Chưa khớp chắc chắn đội {res_b.raw_name} trên Leaguepedia/Gol.gg.")
+    prop_reliability = round(max(0.02, min(reliability, reliability * tourn_meta.meta_maturity)), 3)
 
     return MatchHistoricalContext(
         match_id=match_id,
@@ -627,10 +768,13 @@ def build_match_historical_context(
         expected_total_kills_std=round(exp_kills_std, 2),
         expected_pre_10m_kills_mean=round(exp_pre10, 2),
         data_reliability=reliability,
+        prop_reliability=prop_reliability,
         data_reliability_label=label,
         sample_games_a=sample_a,
         sample_games_b=sample_b,
         is_low_data_warning=low_data_warning,
+        tournament_meta=tourn_meta,
+        champion_meta=champ_meta,
         sources_used=sources_used or [],
         warnings=warnings,
     )

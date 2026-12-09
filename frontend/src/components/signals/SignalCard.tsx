@@ -44,6 +44,7 @@ export function signalToBetTarget(s: SignalItem): BetTarget {
 
 export function SignalCard({ signal, betMode, onSelectBet, onInspectMatch }: SignalCardProps) {
   const isLive = betMode === 'live';
+  const isOutright = signal.bo_format?.toUpperCase() === 'OUTRIGHT';
 
   return (
     <article className="group flex flex-col justify-between rounded-xl border border-slate-800/90 bg-[#0e1622] p-4 transition hover:border-cyan-500/40 hover:bg-[#111b2a]">
@@ -62,8 +63,14 @@ export function SignalCard({ signal, betMode, onSelectBet, onInspectMatch }: Sig
               <span className="rounded bg-slate-800/80 px-1.5 py-0.5 text-[10px] font-medium text-slate-300">
                 {signal.market_category === 'main' ? 'Kèo Chính' : 'Kèo Phụ / Prop'}
               </span>
-              <span className="rounded bg-slate-800/60 px-1.5 py-0.5 text-[10px] font-mono-num text-slate-400">
-                {signal.bo_format}
+              <span
+                className={`rounded px-1.5 py-0.5 text-[10px] font-mono-num ${
+                  isOutright
+                    ? 'border border-violet-500/45 bg-violet-500/15 font-bold text-violet-300'
+                    : 'bg-slate-800/60 text-slate-400'
+                }`}
+              >
+                {isOutright ? 'CHUNG CUỘC' : signal.bo_format}
               </span>
               {signal.already_placed && (
                 <span className="inline-flex items-center gap-1 rounded-full border border-amber-400/50 bg-amber-500/15 px-2 py-0.5 text-[10px] font-bold text-amber-200">
@@ -78,7 +85,7 @@ export function SignalCard({ signal, betMode, onSelectBet, onInspectMatch }: Sig
               className="mt-2 flex items-center gap-1 text-left text-sm font-bold text-slate-100 hover:text-cyan-300"
             >
               <span className="truncate">
-                {signal.team_a} vs {signal.team_b}
+                {isOutright ? signal.team_a : `${signal.team_a} vs ${signal.team_b}`}
               </span>
               <ArrowUpRight className="h-3.5 w-3.5 shrink-0 opacity-60 group-hover:opacity-100" />
             </button>

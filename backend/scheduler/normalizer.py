@@ -35,12 +35,21 @@ def extract_match_fields(raw_match: Any) -> dict[str, Any]:
         ts = start_time / 1000.0 if start_time > 1e12 else start_time
         start_time = datetime.fromtimestamp(ts, tz=timezone.utc)
 
-    bo_raw = d.get("bo_type") or d.get("bo") or d.get("bo_format") or 3
-    if isinstance(bo_raw, str):
-        digits = "".join(ch for ch in bo_raw if ch.isdigit())
-        bo_int = int(digits) if digits else 3
+    bo_fmt_str = str(d.get("bo_format") or "").strip().upper()
+    bo_val = d.get("bo_type")
+    if bo_fmt_str == "OUTRIGHT" or bo_val == 0 or str(bo_val).strip() == "0":
+        bo_int = 0
     else:
-        bo_int = int(bo_raw)
+        bo_raw = bo_val if bo_val is not None else (d.get("bo") if d.get("bo") is not None else (d.get("bo_format") or 3))
+        if isinstance(bo_raw, str):
+            bo_up = bo_raw.strip().upper()
+            if bo_up == "OUTRIGHT":
+                bo_int = 0
+            else:
+                digits = "".join(ch for ch in bo_up if ch.isdigit())
+                bo_int = int(digits) if digits else 3
+        else:
+            bo_int = int(bo_raw)
 
     return {
         "match_id": match_id,
@@ -62,7 +71,7 @@ def extract_historical_api_payload(hist_ctx: Any) -> tuple[dict[str, Any], float
     if hist_ctx is None:
         return {}, 0.0, True
     if hasattr(hist_ctx, "to_api_historical_stats"):
-        api_stats = hist_ctx.to_api_historical_stats()
+        api_stats = dict(hist_ctx.to_api_historical_stats() or {})
         rel = float(getattr(hist_ctx, "data_reliability", api_stats.get("data_reliability", 0.0)))
         low = bool(getattr(hist_ctx, "is_low_data_warning", rel < 0.4))
         ta = getattr(hist_ctx, "team_a", None)
@@ -71,8 +80,14 @@ def extract_historical_api_payload(hist_ctx: Any) -> tuple[dict[str, Any], float
             api_stats["team_a"] = obj_to_dict(ta)
         if tb is not None:
             api_stats["team_b"] = obj_to_dict(tb)
+        for key in ("prop_reliability", "tournament_meta", "champion_meta"):
+            val = getattr(hist_ctx, key, None)
+            if val is not None and api_stats.get(key) is None:
+                api_stats[key] = (
+                    val if isinstance(val, (int, float, str, bool, list, dict)) else obj_to_dict(val)
+                )
         return api_stats, rel, low
-    d = obj_to_dict(hist_ctx)
+    d = dict(obj_to_dict(hist_ctx))
     rel = float(d.get("data_reliability", 0.0))
     return d, rel, bool(d.get("is_low_data_warning", rel < 0.4))
 

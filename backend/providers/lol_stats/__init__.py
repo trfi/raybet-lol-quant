@@ -5,6 +5,7 @@ from .aggregator import (
     build_match_historical_context,
 )
 from .cache import DiskCache, RateLimitedHttpClient
+from .champion_meta import build_champion_meta, compute_team_champion_metrics
 from .entity_resolver import (
     CURATED_ALIASES,
     LLMDisambiguator,
@@ -15,6 +16,8 @@ from .entity_resolver import (
     score_candidate,
 )
 from .models import (
+    ChampionMetaSummary,
+    ChampionPresenceEntry,
     EntityResolutionResult,
     GameRecord,
     GolTeamSummary,
@@ -25,11 +28,27 @@ from .models import (
     PlayerGameStat,
     PlayerPropProfile,
     TeamAggregateStats,
+    TournamentMetaSnapshot,
+)
+from .region_priors import (
+    compute_region_elo_offset,
+    compute_schedule_fatigue,
+    infer_region_code,
+    is_marquee_brand,
 )
 from .service import LolStatsService
+from .tournament_meta import (
+    build_tournament_meta_snapshot,
+    classify_tournament_stage,
+    compute_meta_maturity,
+    compute_patch_decay_weight,
+    resolve_tournament_patch,
+)
 
 __all__ = [
     "CURATED_ALIASES",
+    "ChampionMetaSummary",
+    "ChampionPresenceEntry",
     "DiskCache",
     "EntityResolutionResult",
     "GameRecord",
@@ -45,12 +64,24 @@ __all__ = [
     "RateLimitedHttpClient",
     "TeamAggregateStats",
     "TeamEntityResolver",
+    "TournamentMetaSnapshot",
     "aggregate_team_stats",
+    "build_champion_meta",
     "build_h2h_summary",
     "build_kill_distribution",
     "build_match_historical_context",
+    "build_tournament_meta_snapshot",
+    "classify_tournament_stage",
+    "compute_meta_maturity",
+    "compute_patch_decay_weight",
+    "compute_region_elo_offset",
+    "compute_schedule_fatigue",
+    "compute_team_champion_metrics",
+    "infer_region_code",
+    "is_marquee_brand",
     "is_showmatch_tournament",
     "make_acronym",
     "normalize_name",
+    "resolve_tournament_patch",
     "score_candidate",
 ]

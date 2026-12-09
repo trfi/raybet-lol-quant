@@ -262,7 +262,62 @@ class RaybetClient:
             raw_odds, i18n_vi=i18n, exrate=exrate, include_props=include_props, include_settled=include_settled
         )
 
-    async def get_prematch_lol_matches(self, include_props: bool = True) -> list[RaybetMatchDetail]:
+    async def get_outright_lol_matches(self) -> list[RaybetMatchDetail]:
+        try:
+            raw_list = await self.get_matches(RaybetMatchListType.OUTRIGHT, game_id=LOL_GAME_ID)
+        except Exception:
+            return []
+
+        candidates: list[dict[str, Any]] = []
+        seen: set[int] = set()
+        for item in raw_list:
+            if not isinstance(item, dict):
+                continue
+            mid = int(item.get("id") or 0)
+            st = int(item.get("status") if item.get("status") is not None else 0)
+            if mid and mid not in seen and st == int(RaybetMatchStatus.PRE_MATCH):
+                seen.add(mid)
+                candidates.append(item)
+
+        if not candidates:
+            return []
+
+        i18n, exrate = await asyncio.gather(self.get_i18n(), self.get_vnd_exrate())
+        sem = asyncio.Semaphore(4)
+
+        async def _fetch_one(summary_item: dict[str, Any]) -> RaybetMatchDetail | None:
+            mid = int(summary_item.get("id") or 0)
+            async with sem:
+                try:
+                    raw_odds = await self.get_raw_match_odds(mid)
+                    merged = {**summary_item, **raw_odds, "match_type": int(RaybetMatchListType.OUTRIGHT)}
+                    return normalize_match_detail(
+                        merged, i18n_vi=i18n, exrate=exrate, include_props=True, include_settled=False
+                    )
+                except Exception:
+                    if summary_item.get("odds"):
+                        try:
+                            fallback = {**summary_item, "match_type": int(RaybetMatchListType.OUTRIGHT)}
+                            return normalize_match_detail(
+                                fallback, i18n_vi=i18n, exrate=exrate, include_props=True, include_settled=False
+                            )
+                        except Exception:
+                            return None
+                    return None
+
+        details = await asyncio.gather(*(_fetch_one(item) for item in candidates))
+        valid = [
+            d for d in details
+            if d is not None and d.raw_status == int(RaybetMatchStatus.PRE_MATCH) and d.markets
+        ]
+        valid.sort(key=lambda x: x.start_time.timestamp() if x.start_time else float("inf"))
+        return valid
+
+    async def get_prematch_lol_matches(
+        self,
+        include_props: bool = True,
+        include_outrights: bool = True,
+    ) -> list[RaybetMatchDetail]:
         today_str = datetime.now(_VN_TZ).strftime("%Y-%m-%d")
         today_list, pending_live, upcoming_p1 = await asyncio.gather(
             self.get_matches(RaybetMatchListType.TODAY, date_str=today_str, game_id=LOL_GAME_ID),
@@ -300,6 +355,11 @@ class RaybetClient:
         details = await asyncio.gather(*(_fetch_one(mid) for mid in dedup_ids))
         valid = [d for d in details if d is not None and d.raw_status == int(RaybetMatchStatus.PRE_MATCH)]
         valid.sort(key=lambda x: x.start_time.timestamp() if x.start_time else float("inf"))
+
+        if include_outrights:
+            outrights = await self.get_outright_lol_matches()
+            existing_ids = {m.match_id for m in valid}
+            valid.extend(o for o in outrights if o.match_id and o.match_id not in existing_ids)
         return valid
 
     list_prematch_lol_matches = get_prematch_lol_matches
@@ -363,8 +423,20 @@ class RaybetClient:
 
 async def fetch_prematch_lol_matches(
     include_props: bool = True,
+    include_outrights: bool = True,
     proxy_url: str | None = None,
     data_dir: Path = DEFAULT_DATA_DIR,
 ) -> list[RaybetMatchDetail]:
     async with RaybetClient(proxy_url=proxy_url, data_dir=data_dir) as client:
-        return await client.get_prematch_lol_matches(include_props=include_props)
+        return await client.get_prematch_lol_matches(
+            include_props=include_props,
+            include_outrights=include_outrights,
+        )
+
+
+async def fetch_outright_lol_matches(
+    proxy_url: str | None = None,
+    data_dir: Path = DEFAULT_DATA_DIR,
+) -> list[RaybetMatchDetail]:
+    async with RaybetClient(proxy_url=proxy_url, data_dir=data_dir) as client:
+        return await client.get_outright_lol_matches()

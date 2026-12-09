@@ -1,10 +1,17 @@
-"""Domain schemas and flexible provider adapters for the pre-match LOL prediction engine."""
+"""Input and quantitative context domain schemas for the pre-match LOL prediction engine."""
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import datetime
 from typing import Any
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
+
+from backend.engine.schemas_report import (
+    MarketEvaluation,
+    MatchPredictionReport,
+    ProviderHealthResult,
+    SelectionPrediction,
+)
 
 
 class EngineSelectionInput(BaseModel):
@@ -31,12 +38,19 @@ class EngineMatchInput(BaseModel):
     match_id: str
     tournament: str = ""
     bo_format: int = 3
+    is_outright: bool = False
     start_time: datetime | None = None
     team_a: str
     team_b: str
     team_a_side_map1: str = "blue"
     status: str = "pre_match"
     markets: list[EngineMarketInput] = Field(default_factory=list)
+
+    @model_validator(mode="after")
+    def _sync_outright(self) -> "EngineMatchInput":
+        if self.bo_format == 0:
+            self.is_outright = True
+        return self
 
 
 class PlayerRoleStats(BaseModel):
@@ -80,6 +94,27 @@ class TeamQuantitativeStats(BaseModel):
     role_kill_shares: list[float] = Field(default_factory=lambda: [0.21, 0.22, 0.27, 0.25, 0.05])
     role_death_shares: list[float] = Field(default_factory=lambda: [0.21, 0.21, 0.18, 0.17, 0.23])
     players: list[PlayerRoleStats] = Field(default_factory=list)
+    patch_version: str = ""
+    patch_games_count: int = 0
+    in_tournament_games: int = 0
+    region_code: str = ""
+    region_elo_offset: float = 0.0
+    champion_pool_depth: float = 0.55
+    support_kill_aggression: float = 1.0
+    early_agency_score: float = 0.50
+    avg_dragons_for: float = 2.15
+    avg_dragons_against: float = 2.15
+    first_dragon_rate: float = 0.50
+    avg_barons_for: float = 0.65
+    avg_barons_against: float = 0.65
+    first_baron_rate: float = 0.50
+    avg_towers_for: float = 6.2
+    avg_towers_against: float = 6.2
+    first_tower_rate: float = 0.50
+    rest_hours: float | None = None
+    maps_played_last_72h: int = 0
+    is_marquee_brand: bool = False
+    top_champions: list[str] = Field(default_factory=list)
 
 
 class H2HSummary(BaseModel):
@@ -97,83 +132,25 @@ class MatchQuantitativeContext(BaseModel):
     league_var_total_kills: float = 56.0
     league_pre_10m_kills: float = 3.4
     league_blue_win_rate: float = 0.525
+    league_avg_duration_min: float = 31.5
+    league_avg_dragons: float = 4.3
+    league_avg_barons: float = 1.3
+    league_avg_towers: float = 12.4
     data_reliability: float | None = None
+    prop_reliability: float | None = None
+    tournament_patch: str = ""
+    tournament_stage: str = ""
+    is_fearless_draft: bool = False
+    tournament_games_played: int = 0
+    meta_maturity: float = 1.0
+    tournament_meta: dict[str, Any] = Field(default_factory=dict)
+    champion_meta: dict[str, Any] = Field(default_factory=dict)
     is_showmatch: bool = False
     warnings: list[str] = Field(default_factory=list)
 
 
-class SelectionPrediction(BaseModel):
-    signal_id: str
-    match_id: str
-    tournament: str
-    bo_format: str
-    team_a: str
-    team_b: str
-    start_time: datetime | None = None
-    round_label: str
-    market_id: str
-    selection_id: str
-    market_type: str
-    market_category: str
-    market_name_vi: str
-    selection_name_vi: str
-    line: float | None = None
-    decimal_odds: float
-    implied_prob_raw: float
-    implied_prob_devig: float
-    overround_pct: float
-    stat_prob: float | None = None
-    jev_prob: float | None = None
-    llm_prob: float | None = None
-    win_prob: float
-    edge_pct: float
-    ev_pct: float
-    confidence: float
-    data_reliability: float
-    data_reliability_label: str
-    tier: str
-    kelly_stake_k: float
-    min_stake_k: float = 10.0
-    max_stake_k: float = 3333.0
-    composite_score: float = 0.0
-    reasoning_vi: str = ""
-    warnings: list[str] = Field(default_factory=list)
-
-
-class MarketEvaluation(BaseModel):
-    market_id: str
-    round_key: str
-    round_label: str
-    market_type: str
-    market_category: str
-    market_name_vi: str
-    is_suspended: bool = False
-    is_modelable: bool = True
-    overround_pct: float
-    shin_z: float = 0.0
-    selections: list[SelectionPrediction] = Field(default_factory=list)
-
-
-class MatchPredictionReport(BaseModel):
-    match_id: str
-    tournament: str
-    bo_format: str
-    team_a: str
-    team_b: str
-    generated_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
-    data_reliability: float
-    data_reliability_label: str
-    is_low_data_warning: bool
-    series_summary: dict[str, float] = Field(default_factory=dict)
-    kill_distribution: list[dict[str, float | str]] = Field(default_factory=list)
-    markets: list[MarketEvaluation] = Field(default_factory=list)
-    top_signals: list[SelectionPrediction] = Field(default_factory=list)
-    warnings: list[str] = Field(default_factory=list)
-
-
-class ProviderHealthResult(BaseModel):
-    provider: str
-    status: str
-    latency_ms: int
-    model: str = ""
-    message: str = ""
+__all__ = [
+    "EngineMarketInput", "EngineMatchInput", "EngineSelectionInput", "H2HSummary",
+    "MarketEvaluation", "MatchPredictionReport", "MatchQuantitativeContext",
+    "PlayerRoleStats", "ProviderHealthResult", "SelectionPrediction", "TeamQuantitativeStats",
+]

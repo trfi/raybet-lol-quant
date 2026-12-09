@@ -202,9 +202,24 @@ class AutoBetEngine:
         raw_stake = max(effective_min, float(pred.kelly_stake_k or 0.0))
         stake_k = float(math.floor(min(raw_stake, hard_cap))) if hard_cap >= effective_min else float(math.floor(min(raw_stake, float(cfg.max_single_stake_k))))
 
+        if (
+            str(pred.bo_format or "").strip().upper() == "OUTRIGHT"
+            or (pred.round_label or "").strip() == "Chung cuộc"
+            or str(pred.market_type or "").strip().lower().startswith("outright")
+            or (match_rec is not None and match_rec.bo_type == 0)
+        ):
+            await self._record(
+                session, match_id=pred.match_id, match_name=match_name, selection_label=sel_label,
+                tier=pred.tier, odds=pred.decimal_odds, stake_k=stake_k, mode=mode,
+                outcome="skipped",
+                reason_vi="Bỏ qua kèo Chung cuộc/Đặc biệt giải đấu trong Auto-Bet để bảo toàn vòng quay vốn ngày",
+                correlation_group=corr_group,
+            )
+            return
+
         # Lock 3: Tier whitelist + Winrate/EV + Low-Reliability exclusion
         is_low_warn = bool(match_rec.is_showmatch_or_thin) if match_rec else (pred.data_reliability < cfg.auto_bet_min_reliability)
-        rel = float(match_rec.data_reliability if match_rec else pred.data_reliability)
+        rel = min(float(match_rec.data_reliability), float(pred.data_reliability)) if match_rec else float(pred.data_reliability)
         ok_qual, reason_qual = check_quality_lock(
             tier=pred.tier,
             win_prob=pred.win_prob,

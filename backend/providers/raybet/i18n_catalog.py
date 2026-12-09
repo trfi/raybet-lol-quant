@@ -43,6 +43,17 @@ FALLBACK_VI_NAMES: dict[str, str] = {
     "Tower Destroyed Handicap": "Điểm chấp phá hủy trụ",
     "Total Towers Destroyed": "Tổng số trụ bị phá hủy",
     "Total Inhibitors Destroy": "Tổng số nhà lính bị phá hủy",
+    "Most Picked Champion": "Tướng được chọn nhiều nhất",
+    "Most Banned Champion": "Tướng bị cấm nhiều nhất",
+    "Champion Picks": "Tổng số lần tướng được chọn",
+    "Champion Total Picks": "Tổng số lần tướng được chọn",
+    "Champion Bans": "Tổng số lần tướng bị cấm",
+    "Champion Total Bans": "Tổng số lần tướng bị cấm",
+    "Unique Champions Picked": "Tổng số tướng độc nhất được chọn",
+    "Total Unique Champions": "Tổng số tướng độc nhất được chọn",
+    "Tournament Winner": "Đội vô địch giải đấu",
+    "Outright Winner": "Đội vô địch chung cuộc",
+    "Champion": "Đội vô địch",
 }
 
 _PROP_MARKET_TYPES: dict[str, str] = {
@@ -64,6 +75,35 @@ _PROP_MARKET_TYPES: dict[str, str] = {
     "Individual Highest Total Deaths": "max_player_deaths_ou",
     "Champions Survived When Nexus Destroyed": "surviving_champions_ou",
     "Total Kills Odd/Even": "kills_odd_even",
+    "Slain the First Dragon": "first_dragon",
+    "Total Dragons Slain": "total_dragons_ou",
+    "Obtain Dragon Soul": "dragon_soul",
+    "Slain the First Baron": "first_baron",
+    "Total Barons Slain": "total_barons_ou",
+    "Tower Destroyed Handicap": "tower_handicap",
+    "Total Towers Destroyed": "total_towers_ou",
+    "Total Inhibitors Destroy": "total_inhibitors_ou",
+    "Duration (Minutes)": "game_duration_ou",
+    "Draw First Blood": "first_blood",
+    "Most Picked Champion": "most_picked_champion",
+    "Tướng được chọn nhiều nhất": "most_picked_champion",
+    "Most Banned Champion": "most_banned_champion",
+    "Tướng bị cấm nhiều nhất": "most_banned_champion",
+    "Champion Picks": "champion_pick_ou",
+    "Champion Total Picks": "champion_pick_ou",
+    "Tổng số lần tướng được chọn": "champion_pick_ou",
+    "Champion Bans": "champion_ban_ou",
+    "Champion Total Bans": "champion_ban_ou",
+    "Tổng số lần tướng bị cấm": "champion_ban_ou",
+    "Unique Champions Picked": "unique_champions_ou",
+    "Total Unique Champions": "unique_champions_ou",
+    "Tổng số tướng độc nhất được chọn": "unique_champions_ou",
+    "Tournament Winner": "outright_winner",
+    "Outright Winner": "outright_winner",
+    "Champion": "outright_winner",
+    "Đội vô địch": "outright_winner",
+    "Đội vô địch giải đấu": "outright_winner",
+    "Đội vô địch chung cuộc": "outright_winner",
 }
 
 
@@ -92,14 +132,18 @@ def format_logo_url(raw_path: str | None) -> str:
 
 
 def parse_bo_format(round_raw: Any) -> tuple[int, str]:
-    s = str(round_raw or "bo3").strip().upper()
+    s = str(round_raw if round_raw is not None else "bo3").strip().upper()
+    if s in {"0", "OUTRIGHT"}:
+        return 0, "OUTRIGHT"
     m = re.search(r"([12357])", s)
     bo = int(m.group(1)) if m else 3
     return bo, f"BO{bo}"
 
 
-def map_stage_to_round(stage: str | None) -> tuple[str, str]:
+def map_stage_to_round(stage: str | None, *, is_outright: bool = False) -> tuple[str, str]:
     st = str(stage or "final").strip().lower()
+    if is_outright or st in {"outright", "champion", "tournament", "special", "chung cuộc"}:
+        return "outright", "Chung cuộc"
     if st in {"", "final", "full", "match"}:
         return "full", "Toàn trận"
     if re.fullmatch(r"r[1-7]", st):
@@ -136,14 +180,40 @@ def _calc_live_risk_cap(max_k: int, odds: float) -> int:
 
 def resolve_market_type_and_category(en_template: str, round_key: str, tag: str) -> tuple[str, str]:
     en = (en_template or "").strip()
+    tag_low = (tag or "").strip().lower()
     is_full = round_key == "full"
-    if en == "Winner" and tag == "win":
-        return ("match_winner" if is_full else "map_winner"), "main"
-    if en == "Correct Map Score" or tag == "crs":
-        return "exact_map_score", "main"
-    if en == "Match Handicap":
-        return "map_handicap", "main"
-    if en == "Total Maps":
-        return "total_maps_ou", "main"
-    slug = _PROP_MARKET_TYPES.get(en) or re.sub(r"[^a-z0-9]+", "_", en.lower()).strip("_") or "other_prop"
+    is_outright = round_key == "outright" or tag_low in {"o.select", "o.mselect"}
+
+    if not is_outright:
+        if en == "Winner" and tag_low == "win":
+            return ("match_winner" if is_full else "map_winner"), "main"
+        if en == "Correct Map Score" or tag_low == "crs":
+            return "exact_map_score", "main"
+        if en == "Match Handicap":
+            return "map_handicap", "main"
+        if en == "Total Maps":
+            return "total_maps_ou", "main"
+
+    if en in _PROP_MARKET_TYPES:
+        return _PROP_MARKET_TYPES[en], "prop"
+
+    low = en.lower()
+    if ("most picked" in low and "champion" in low) or ("tướng" in low and "chọn nhiều nhất" in low):
+        return "most_picked_champion", "prop"
+    if ("most banned" in low and "champion" in low) or ("tướng" in low and "cấm nhiều nhất" in low):
+        return "most_banned_champion", "prop"
+    if "unique champion" in low or "tướng độc nhất" in low or "tướng khác nhau" in low:
+        return "unique_champions_ou", "prop"
+    if (("champion" in low and "pick" in low) or ("tướng" in low and "chọn" in low)) and (
+        tag_low == "ou" or "total" in low or "tổng" in low or "picks" in low
+    ):
+        return "champion_pick_ou", "prop"
+    if (("champion" in low and "ban" in low) or ("tướng" in low and "cấm" in low)) and (
+        tag_low == "ou" or "total" in low or "tổng" in low or "bans" in low
+    ):
+        return "champion_ban_ou", "prop"
+    if is_outright or "outright" in low or "tournament winner" in low or "vô địch" in low or "chung cuộc" in low:
+        return "outright_winner", "prop"
+
+    slug = re.sub(r"[^a-z0-9]+", "_", low).strip("_") or "other_prop"
     return slug, "prop"

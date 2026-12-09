@@ -144,7 +144,7 @@ class RaybetMatchDetail(BaseModel):
     markets: list[RaybetMarket] = Field(default_factory=list)
 
     def group_by_round(self) -> list[RaybetRoundMarkets]:
-        order = ["full", "r1", "r2", "r3", "r4", "r5"]
+        order = ["outright", "full", "r1", "r2", "r3", "r4", "r5"]
         grouped: dict[str, list[RaybetMarket]] = {}
         labels: dict[str, str] = {}
         for m in self.markets:

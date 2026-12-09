@@ -94,13 +94,18 @@ def assemble_match_report(
     bankroll_k: float,
     kelly_fraction: float,
     max_stake_k: float,
+    *,
+    prop_rel: float | None = None,
 ) -> MatchPredictionReport:
-    rel_lbl = reliability_label(rel)
-    bo_str = f"BO{match.bo_format}"
+    eff_prop_rel = prop_rel if prop_rel is not None else rel
+    bo_str = "OUTRIGHT" if (match.is_outright or match.bo_format == 0) else f"BO{match.bo_format}"
     market_evals: list[MarketEvaluation] = []
     all_sels: list[SelectionPrediction] = []
 
     for im in interims:
+        mkt_rel = rel if (im.spec.market_category == "main" and not match.is_outright) else eff_prop_rel
+        mkt_rel_lbl = reliability_label(mkt_rel)
+        mkt_modelable = im.spec.is_modelable and all(p is not None for p in im.stat_probs)
         sel_preds: list[SelectionPrediction] = []
         for idx, (sel, s_spec, out) in enumerate(zip(im.raw.selections, im.sel_specs, im.outcomes or [])):
             sizing = evaluate_bet_sizing(
@@ -108,101 +113,65 @@ def assemble_match_report(
                 implied_prob_devig=im.devig.true_probs[idx],
                 decimal_odds=sel.decimal_odds,
                 confidence=out.confidence,
-                data_reliability=rel,
+                data_reliability=mkt_rel,
                 bankroll_k=bankroll_k,
                 kelly_fraction=kelly_fraction,
                 max_stake_k=max_stake_k,
                 min_stake_k=sel.min_stake_k,
                 market_max_stake_k=sel.max_stake_k,
-                is_modelable=im.spec.is_modelable,
+                is_modelable=mkt_modelable,
                 is_suspended=im.raw.is_suspended or sel.is_suspended,
+                overround_pct=im.devig.overround_pct,
+                bo_format=match.bo_format,
+                market_type=im.spec.market_type,
             )
             note = llm_eval.market_notes.get(sel.selection_id)
             jev_p = im.jev_probs[idx] if im.jev_probs and idx < len(im.jev_probs) else None
             reason = (note.reasoning_vi if note and note.reasoning_vi else "") or build_default_reasoning_vi(
-                market_name_vi=im.raw.market_name,
-                selection_name_vi=sel.name,
-                round_label=im.spec.round_label,
-                win_prob=out.win_prob,
-                devig_prob=im.devig.true_probs[idx],
-                ev_pct=sizing.ev_pct,
-                stat_prob=im.stat_probs[idx],
-                jev_prob=jev_p,
-                data_reliability=rel,
-                is_modelable=im.spec.is_modelable,
-                market_type=im.spec.market_type,
+                market_name_vi=im.raw.market_name, selection_name_vi=sel.name, round_label=im.spec.round_label,
+                win_prob=out.win_prob, devig_prob=im.devig.true_probs[idx], ev_pct=sizing.ev_pct,
+                stat_prob=im.stat_probs[idx], jev_prob=jev_p, data_reliability=mkt_rel,
+                is_modelable=mkt_modelable, market_type=im.spec.market_type,
             )
-            sel_warns = list(warnings) + ([] if im.spec.is_modelable else ["NO_EDGE: Kèo nhiễu ngẫu nhiên không có lợi thế thống kê."])
+            sel_warns = list(warnings) + ([] if mkt_modelable else ["NO_EDGE: Kèo nhiễu hoặc thiếu dữ liệu định lượng chuyên biệt."])
             sp = SelectionPrediction(
                 signal_id=f"sig_{match.match_id}_{im.raw.market_id}_{sel.selection_id}",
-                match_id=match.match_id,
-                tournament=match.tournament,
-                bo_format=bo_str,
-                team_a=match.team_a,
-                team_b=match.team_b,
-                start_time=match.start_time,
-                round_label=im.spec.round_label,
-                market_id=im.raw.market_id,
-                selection_id=sel.selection_id,
-                market_type=im.spec.market_type,
-                market_category=im.spec.market_category,
-                market_name_vi=im.raw.market_name,
-                selection_name_vi=sel.name,
-                line=s_spec.line,
-                decimal_odds=sel.decimal_odds,
-                implied_prob_raw=round(im.devig.raw_implied[idx], 6),
-                implied_prob_devig=round(im.devig.true_probs[idx], 6),
-                overround_pct=im.devig.overround_pct,
+                match_id=match.match_id, tournament=match.tournament, bo_format=bo_str,
+                team_a=match.team_a, team_b=match.team_b, start_time=match.start_time,
+                round_label=im.spec.round_label, market_id=im.raw.market_id, selection_id=sel.selection_id,
+                market_type=im.spec.market_type, market_category=im.spec.market_category,
+                market_name_vi=im.raw.market_name, selection_name_vi=sel.name, line=s_spec.line,
+                decimal_odds=sel.decimal_odds, implied_prob_raw=round(im.devig.raw_implied[idx], 6),
+                implied_prob_devig=round(im.devig.true_probs[idx], 6), overround_pct=im.devig.overround_pct,
                 stat_prob=round(float(im.stat_probs[idx]), 6) if im.stat_probs[idx] is not None else None,
                 jev_prob=round(float(jev_p), 6) if jev_p is not None else None,
                 llm_prob=round(float(out.llm_prob), 6) if out.llm_prob is not None else None,
-                win_prob=round(out.win_prob, 6),
-                edge_pct=sizing.edge_pct,
-                ev_pct=sizing.ev_pct,
-                confidence=out.confidence,
-                data_reliability=rel,
-                data_reliability_label=rel_lbl,
-                tier=sizing.tier,
-                kelly_stake_k=sizing.recommended_stake_k,
-                min_stake_k=sel.min_stake_k,
-                max_stake_k=sel.max_stake_k,
-                composite_score=sizing.composite_score,
-                reasoning_vi=reason,
-                warnings=sel_warns,
+                win_prob=round(out.win_prob, 6), edge_pct=sizing.edge_pct, ev_pct=sizing.ev_pct,
+                confidence=out.confidence, data_reliability=mkt_rel, data_reliability_label=mkt_rel_lbl,
+                tier=sizing.tier, kelly_stake_k=sizing.recommended_stake_k,
+                min_stake_k=sel.min_stake_k, max_stake_k=sel.max_stake_k,
+                composite_score=sizing.composite_score, reasoning_vi=reason, warnings=sel_warns,
             )
             sel_preds.append(sp)
             all_sels.append(sp)
 
         market_evals.append(
             MarketEvaluation(
-                market_id=im.raw.market_id,
-                round_key=im.spec.round_key,
-                round_label=im.spec.round_label,
-                market_type=im.spec.market_type,
-                market_category=im.spec.market_category,
-                market_name_vi=im.raw.market_name,
-                is_suspended=im.raw.is_suspended,
-                is_modelable=im.spec.is_modelable,
-                overround_pct=im.devig.overround_pct,
-                shin_z=im.devig.shin_z,
-                selections=sel_preds,
+                market_id=im.raw.market_id, round_key=im.spec.round_key, round_label=im.spec.round_label,
+                market_type=im.spec.market_type, market_category=im.spec.market_category,
+                market_name_vi=im.raw.market_name, is_suspended=im.raw.is_suspended, is_modelable=mkt_modelable,
+                overround_pct=im.devig.overround_pct, shin_z=im.devig.shin_z, selections=sel_preds,
             )
         )
 
     top_signals = sorted([s for s in all_sels if s.tier in {"S", "A", "B"}], key=lambda x: x.composite_score, reverse=True)
-    hist = bundle.map_kills[1].ui_histogram() if 1 in bundle.map_kills else []
+    hist = [] if match.is_outright else (bundle.map_kills[1].ui_histogram() if 1 in bundle.map_kills else [])
+    series_sum = {} if match.is_outright else {"match_win_a": bundle.series.match_win_prob_a, "match_win_b": bundle.series.match_win_prob_b, **bundle.series.exact_scores}
     return MatchPredictionReport(
-        match_id=match.match_id,
-        tournament=match.tournament,
-        bo_format=bo_str,
-        team_a=match.team_a,
-        team_b=match.team_b,
-        data_reliability=rel,
-        data_reliability_label=rel_lbl,
-        is_low_data_warning=ctx.is_showmatch or rel < 0.40,
-        series_summary={"match_win_a": bundle.series.match_win_prob_a, "match_win_b": bundle.series.match_win_prob_b, **bundle.series.exact_scores},
-        kill_distribution=hist,
-        markets=market_evals,
-        top_signals=top_signals,
-        warnings=warnings,
+        match_id=match.match_id, tournament=match.tournament, bo_format=bo_str,
+        team_a=match.team_a, team_b=match.team_b, data_reliability=rel, prop_reliability=eff_prop_rel,
+        data_reliability_label=reliability_label(rel), tournament_patch=ctx.tournament_patch,
+        tournament_stage=ctx.tournament_stage, is_low_data_warning=ctx.is_showmatch or rel < 0.40,
+        series_summary=series_sum, kill_distribution=hist, markets=market_evals,
+        top_signals=top_signals, warnings=warnings,
     )

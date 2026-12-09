@@ -1,0 +1,186 @@
+from __future__ import annotations
+
+from collections import Counter, defaultdict
+from datetime import datetime, timezone
+from typing import Any
+
+from .models import (
+    ChampionMetaSummary,
+    ChampionPresenceEntry,
+    GameRecord,
+    PlayerGameStat,
+    RoleType,
+    TournamentStage,
+)
+from .tournament_meta import parse_utc, stage_game_weight
+
+ROLE_POOL_WEIGHTS: dict[RoleType, float] = {
+    "TOP": 0.30, "BOT": 0.25, "MID": 0.20, "JUNGLE": 0.15, "SUPPORT": 0.10,
+}
+_HIGH_KILL_SUPPORTS = frozenset({
+    "pyke", "senna", "camille", "neeko", "lux", "zyra", "brand",
+    "pantheon", "elise", "ashe", "sylas", "xerath", "velkoz", "heimerdinger",
+})
+_ENGAGE_SUPPORTS = frozenset({
+    "nautilus", "leona", "rell", "alistar", "blitzcrank", "thresh",
+    "rakan", "poppy", "maokai", "bard", "sett", "amumu",
+})
+_ENCHANTER_SUPPORTS = frozenset({
+    "lulu", "milio", "janna", "soraka", "yuumi", "sona", "nami",
+    "braum", "tahmkench", "taric", "renataglasc", "karma",
+})
+
+
+def _champ_key(name: str) -> str:
+    return "".join(ch for ch in (name or "").lower() if ch.isalnum())
+
+
+def _extract_draft(game: GameRecord) -> tuple[list[tuple[str, bool]], list[str]]:
+    if game.blue_picks or game.red_picks:
+        picks = [(c.strip(), game.winner_side == "blue") for c in game.blue_picks if c.strip()]
+        picks += [(c.strip(), game.winner_side == "red") for c in game.red_picks if c.strip()]
+    else:
+        picks = [(p.champion.strip(), p.won) for p in game.players if p.champion.strip()]
+    bans = [b.strip() for b in (*game.blue_bans, *game.red_bans) if b.strip()]
+    return picks, bans
+
+
+def _prior_rates(games: list[GameRecord]) -> tuple[dict[str, float], dict[str, float]]:
+    pick_cnt: Counter[str] = Counter()
+    ban_cnt: Counter[str] = Counter()
+    total = 0
+    for g in games:
+        picks, bans = _extract_draft(g)
+        if not picks and not bans:
+            continue
+        total += 1
+        for ch, _ in picks:
+            pick_cnt[_champ_key(ch)] += 1
+        for ch in bans:
+            ban_cnt[_champ_key(ch)] += 1
+    if total == 0:
+        return {}, {}
+    return {k: v / total for k, v in pick_cnt.items()}, {k: v / total for k, v in ban_cnt.items()}
+
+
+def build_champion_meta(
+    tournament_games: list[GameRecord],
+    current_stage: TournamentStage = "early_swiss_group",
+    *,
+    patch_prior_games: list[GameRecord] | None = None,
+    prior_alpha: float = 8.0,
+    top_n: int = 8,
+) -> ChampionMetaSummary:
+    prior_pick_map, prior_ban_map = _prior_rates(patch_prior_games or [])
+    labels: dict[str, str] = {}
+    raw_p, raw_b, raw_w = Counter(), Counter(), Counter()
+    wp, wb, ww = defaultdict(float), defaultdict(float), defaultdict(float)
+    sample_games, n_eff = 0, 0.0
+
+    for g in tournament_games:
+        picks, bans = _extract_draft(g)
+        if not picks and not bans:
+            continue
+        w = stage_game_weight(g.tournament, current_stage)
+        sample_games += 1
+        n_eff += w
+        for ch, won in picks:
+            if k := _champ_key(ch):
+                labels.setdefault(k, ch)
+                raw_p[k] += 1
+                wp[k] += w
+                if won:
+                    raw_w[k] += 1
+                    ww[k] += w
+        for ch in bans:
+            if k := _champ_key(ch):
+                labels.setdefault(k, ch)
+                raw_b[k] += 1
+                wb[k] += w
+
+    if sample_games == 0 or n_eff <= 0.0:
+        return ChampionMetaSummary()
+
+    entries = [
+        ChampionPresenceEntry(
+            champion=label,
+            picks=raw_p[k],
+            bans=raw_b[k],
+            wins=raw_w[k],
+            pick_rate=round(min(1.0, wp[k] / n_eff), 3),
+            ban_rate=round(min(1.0, wb[k] / n_eff), 3),
+            presence_rate=round(min(1.0, (wp[k] + wb[k]) / n_eff), 3),
+            win_rate=round((ww[k] + 1.0) / (wp[k] + 2.0) if wp[k] > 0.0 else 0.5, 3),
+            posterior_pick_prob=round(min(1.0, (wp[k] + prior_alpha * prior_pick_map.get(k, 0.06)) / (n_eff + prior_alpha)), 3),
+            posterior_ban_prob=round(min(1.0, (wb[k] + prior_alpha * prior_ban_map.get(k, 0.06)) / (n_eff + prior_alpha)), 3),
+        )
+        for k, label in labels.items()
+    ]
+    top_picks = sorted(entries, key=lambda e: (e.posterior_pick_prob, e.pick_rate, e.picks), reverse=True)[:top_n]
+    top_bans = sorted(entries, key=lambda e: (e.posterior_ban_prob, e.ban_rate, e.bans), reverse=True)[:top_n]
+    return ChampionMetaSummary(
+        sample_games=sample_games,
+        top_picks=top_picks,
+        top_bans=top_bans,
+        unique_champions_picked=sum(1 for cnt in raw_p.values() if cnt > 0),
+    )
+
+
+def compute_team_champion_metrics(
+    games: list[GameRecord],
+    team_players: list[PlayerGameStat],
+    *,
+    first_blood_rate: float = 0.5,
+    first_tower_rate: float = 0.5,
+    pre_10m_team_kills: float = 1.6,
+    support_avg_kills: float = 0.9,
+    now: datetime | None = None,
+) -> dict[str, Any]:
+    ref_now = now or datetime.now(timezone.utc)
+    game_dates = {g.game_id: parse_utc(g.date_utc) for g in games}
+    anchor = next((dt for dt in game_dates.values() if dt is not None), ref_now)
+
+    role_champs: dict[RoleType, dict[str, list[bool]]] = {r: defaultdict(list) for r in ROLE_POOL_WEIGHTS}
+    champ_freq, champ_wins = Counter(), Counter()
+    champ_labels: dict[str, str] = {}
+    sup_scores: list[float] = []
+
+    for p in team_players:
+        ch = (p.champion or "").strip()
+        k = _champ_key(ch)
+        if not k:
+            continue
+        dt = game_dates.get(p.game_id)
+        if dt is not None and (anchor - dt).total_seconds() > 45.0 * 86400.0:
+            continue
+        champ_labels.setdefault(k, ch)
+        champ_freq[k] += 1
+        champ_wins[k] += int(p.won)
+        if p.role in role_champs:
+            role_champs[p.role][k].append(p.won)
+        if p.role == "SUPPORT":
+            sup_scores.append(1.45 if k in _HIGH_KILL_SUPPORTS else (1.08 if k in _ENGAGE_SUPPORTS else (0.72 if k in _ENCHANTER_SUPPORTS else 1.0)))
+
+    if champ_freq:
+        depth = sum(
+            weight * (0.50 if not role_champs[role] else max(0.2, min(1.0, sum(1.0 if (any(ws) or len(ws) >= 2) else 0.65 for ws in role_champs[role].values()) / 5.0)))
+            for role, weight in ROLE_POOL_WEIGHTS.items()
+        )
+        pool_depth = round(max(0.2, min(1.0, depth)), 3)
+    else:
+        pool_depth = 0.5
+
+    kill_ratio = max(0.5, min(1.8, support_avg_kills / 0.90))
+    if sup_scores:
+        w_champ = min(0.55, len(sup_scores) / (len(sup_scores) + 5.0))
+        sup_aggr = (1.0 - w_champ) * kill_ratio + w_champ * (sum(sup_scores) / len(sup_scores))
+    else:
+        sup_aggr = 0.65 * kill_ratio + 0.35
+    pre10_norm = max(0.0, min(1.0, (pre_10m_team_kills - 0.6) / 2.2))
+    top_keys = sorted(champ_freq, key=lambda k: (-champ_freq[k], -champ_wins[k], champ_labels[k]))[:5]
+    return {
+        "champion_pool_depth": pool_depth,
+        "support_kill_aggression": round(max(0.5, min(1.8, sup_aggr)), 3),
+        "early_agency_score": round(max(0.0, min(1.0, 0.35 * first_blood_rate + 0.35 * first_tower_rate + 0.30 * pre10_norm)), 3),
+        "top_champions": [champ_labels[k] for k in top_keys],
+    }

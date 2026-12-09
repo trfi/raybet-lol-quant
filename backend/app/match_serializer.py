@@ -46,10 +46,11 @@ def serialize_match_summary(rec: MatchRecord, preds: list[PredictionRecord]) -> 
 
     team_a_info = hist.get("team_a", {}) if isinstance(hist, dict) else {}
     team_b_info = hist.get("team_b", {}) if isinstance(hist, dict) else {}
-    return {
+    tourn_meta = hist.get("tournament_meta") if isinstance(hist, dict) and isinstance(hist.get("tournament_meta"), dict) else {}
+    summary: dict[str, Any] = {
         "match_id": rec.match_id,
         "tournament": rec.tournament_name,
-        "bo_format": f"BO{rec.bo_type}",
+        "bo_format": "OUTRIGHT" if rec.bo_type == 0 else f"BO{rec.bo_type}",
         "status": rec.status,
         "start_time": _iso(rec.start_time),
         "team_a": {
@@ -75,6 +76,11 @@ def serialize_match_summary(rec: MatchRecord, preds: list[PredictionRecord]) -> 
         "data_reliability": round(rec.data_reliability, 3),
         "is_low_data_warning": bool(rec.is_showmatch_or_thin or rec.data_reliability < 0.4),
     }
+    if tourn_meta.get("patch_version"):
+        summary["tournament_patch"] = str(tourn_meta["patch_version"])
+    if tourn_meta.get("stage"):
+        summary["tournament_stage"] = str(tourn_meta["stage"])
+    return summary
 
 
 def serialize_match_detail(
@@ -119,10 +125,11 @@ def serialize_match_detail(
             "selections": sels_out,
         })
 
-    order = ["Toàn trận", "R1", "R2", "R3", "R4", "R5"]
+    order = ["Toàn trận", "Chung cuộc", "R1", "R2", "R3", "R4", "R5"]
     ordered_keys = [r for r in order if r in grouped] + [r for r in grouped if r not in order]
+    round_key_map = {"Toàn trận": "full", "Chung cuộc": "outright"}
     rounds = [
-        {"round_key": "full" if r == "Toàn trận" else r.lower(), "round_label": r, "markets": grouped[r]}
+        {"round_key": round_key_map.get(r, r.lower()), "round_label": r, "markets": grouped[r]}
         for r in ordered_keys
     ]
     return {
@@ -161,11 +168,18 @@ def _normalize_historical_stats(hist: dict[str, Any], reliability: float) -> dic
     team_b = hist.get("team_b") if isinstance(hist.get("team_b"), dict) else {}
     team_comp = hist.get("team_comparison") or {"team_a": team_a, "team_b": team_b}
     authoritative_rel = reliability if reliability > 0 else float(hist.get("data_reliability", reliability))
+    raw_prop_rel = hist.get("prop_reliability")
+    prop_rel = round(float(raw_prop_rel), 3) if raw_prop_rel is not None else None
+    tourn_meta = hist.get("tournament_meta") if isinstance(hist.get("tournament_meta"), dict) else None
+    champ_meta = hist.get("champion_meta") if isinstance(hist.get("champion_meta"), dict) else None
     return {
         "data_reliability": round(authoritative_rel, 3),
+        "prop_reliability": prop_rel,
         "sample_games_a": int(hist.get("sample_games_a", team_a.get("sample_games", 0))),
         "sample_games_b": int(hist.get("sample_games_b", team_b.get("sample_games", 0))),
         "warnings": list(hist.get("warnings") or []),
+        "tournament_meta": tourn_meta,
+        "champion_meta": champ_meta,
         "h2h": hist.get("h2h") or {"total_matches": 0, "team_a_wins": 0, "team_b_wins": 0, "avg_total_kills": None, "recent_results": []},
         "team_comparison": team_comp,
         "kill_distribution": hist.get("kill_distribution") or [],

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 import time
 from typing import Any
 
@@ -12,8 +13,22 @@ from ..models import GameRecord, PlayerGameStat, RoleType, SideType
 LEAGUEPEDIA_API = "https://lol.fandom.com/api.php"
 HOST_KEY = "lol.fandom.com"
 TTL_MATCH_STATS_SEC = 6 * 3600
+TTL_TOURNAMENT_GAMES_SEC = 2 * 3600
 TTL_TOURNAMENT_TEAMS_SEC = 12 * 3600
 TTL_TEAM_ALIAS_SEC = 3 * 86400
+
+_BO_SUFFIX_RE = re.compile(r"/\s*(BO\d|OUTRIGHT)\b.*$", re.I)
+_STAGE_SUFFIX_RE = re.compile(
+    r"\s+(main\s+event|play[\s\-]?ins?|swiss(\s+stage)?|group(\s+stage)?s?|knockout(\s+stage)?|playoffs?|bracket(\s+stage)?|finals?)$",
+    re.I,
+)
+_SCOREBOARD_GAME_FIELDS = (
+    "GameId,Tournament,DateTime_UTC,Team1,Team2,WinTeam,"
+    "Team1Kills,Team2Kills,Team1Gold,Team2Gold,"
+    "Team1Dragons,Team2Dragons,Team1Barons,Team2Barons,"
+    "Team1Towers,Team2Towers,Team1Picks,Team2Picks,Team1Bans,Team2Bans,"
+    "Gamelength_Number,Patch,RiotPlatformGameId"
+)
 
 
 def _safe_int(val: Any, default: int = 0) -> int:
@@ -58,6 +73,65 @@ def _infer_tier(tournament: str) -> int:
 
 def _sql_escape(value: str) -> str:
     return value.replace("\\", "\\\\").replace('"', '\\"')
+
+
+def _parse_champ_list(raw: Any) -> list[str]:
+    if isinstance(raw, list):
+        items = [str(x).strip() for x in raw]
+    else:
+        items = [part.strip() for part in str(raw or "").split(",")]
+    return [c for c in items if c and c.lower() != "none"]
+
+
+def _parse_side_value(raw: Any, t1: str, t2: str) -> SideType:
+    val = str(raw or "").strip()
+    if not val:
+        return "unknown"
+    low = val.lower()
+    if low in ("1", "blue") or (t1 and val == t1):
+        return "blue"
+    if low in ("2", "red") or (t2 and val == t2):
+        return "red"
+    return "unknown"
+
+
+def _row_to_game_record(r: dict[str, Any]) -> GameRecord:
+    t1 = r.get("Team1", "")
+    t2 = r.get("Team2", "")
+    win = r.get("WinTeam", "")
+    winner_side: SideType = "blue" if win == t1 else ("red" if win == t2 else "unknown")
+    tournament = r.get("Tournament", "")
+    return GameRecord(
+        game_id=r.get("GameId") or f"{t1}_{t2}_{r.get('DateTime UTC', '')}",
+        source="leaguepedia",
+        tournament=tournament,
+        league=tournament.split(" 20")[0] if " 20" in tournament else tournament,
+        tier=_infer_tier(tournament),
+        date_utc=r.get("DateTime UTC", ""),
+        patch=r.get("Patch", ""),
+        blue_team=t1,
+        red_team=t2,
+        winner_side=winner_side,
+        blue_kills=_safe_int(r.get("Team1Kills")),
+        red_kills=_safe_int(r.get("Team2Kills")),
+        duration_min=_safe_float(r.get("Gamelength Number")),
+        blue_gold=_safe_int(r.get("Team1Gold")),
+        red_gold=_safe_int(r.get("Team2Gold")),
+        blue_dragons=_safe_int(r.get("Team1Dragons")),
+        red_dragons=_safe_int(r.get("Team2Dragons")),
+        blue_barons=_safe_int(r.get("Team1Barons")),
+        red_barons=_safe_int(r.get("Team2Barons")),
+        blue_towers=_safe_int(r.get("Team1Towers")),
+        red_towers=_safe_int(r.get("Team2Towers")),
+        first_blood_side=_parse_side_value(r.get("FirstBlood"), t1, t2),
+        first_tower_side=_parse_side_value(r.get("FirstTower"), t1, t2),
+        first_dragon_side=_parse_side_value(r.get("FirstDragon"), t1, t2),
+        blue_picks=_parse_champ_list(r.get("Team1Picks")),
+        red_picks=_parse_champ_list(r.get("Team2Picks")),
+        blue_bans=_parse_champ_list(r.get("Team1Bans")),
+        red_bans=_parse_champ_list(r.get("Team2Bans")),
+        riot_platform_game_id=r.get("RiotPlatformGameId") or None,
+    )
 
 
 class LeaguepediaClient:
@@ -183,88 +257,53 @@ class LeaguepediaClient:
 
         rows = await self.cargo_query(
             tables="ScoreboardGames",
-            fields=(
-                "GameId,Tournament,DateTime_UTC,Team1,Team2,WinTeam,"
-                "Team1Kills,Team2Kills,Team1Gold,Team2Gold,"
-                "Team1Dragons,Team2Dragons,Team1Barons,Team2Barons,"
-                "Team1Towers,Team2Towers,Gamelength_Number,Patch,RiotPlatformGameId"
-            ),
+            fields=_SCOREBOARD_GAME_FIELDS,
             where=" OR ".join(clauses),
             order_by="DateTime_UTC DESC",
             limit=limit,
             ttl_sec=TTL_MATCH_STATS_SEC,
             force_refresh=force_refresh,
         )
-        games: list[GameRecord] = []
-        for r in rows:
-            t1 = r.get("Team1", "")
-            t2 = r.get("Team2", "")
-            win = r.get("WinTeam", "")
-            winner_side: SideType = "blue" if win == t1 else ("red" if win == t2 else "unknown")
-            tournament = r.get("Tournament", "")
-            games.append(
-                GameRecord(
-                    game_id=r.get("GameId") or f"{t1}_{t2}_{r.get('DateTime UTC', '')}",
-                    source="leaguepedia",
-                    tournament=tournament,
-                    league=tournament.split(" 20")[0] if " 20" in tournament else tournament,
-                    tier=_infer_tier(tournament),
-                    date_utc=r.get("DateTime UTC", ""),
-                    patch=r.get("Patch", ""),
-                    blue_team=t1,
-                    red_team=t2,
-                    winner_side=winner_side,
-                    blue_kills=_safe_int(r.get("Team1Kills")),
-                    red_kills=_safe_int(r.get("Team2Kills")),
-                    duration_min=_safe_float(r.get("Gamelength Number")),
-                    blue_gold=_safe_int(r.get("Team1Gold")),
-                    red_gold=_safe_int(r.get("Team2Gold")),
-                    blue_dragons=_safe_int(r.get("Team1Dragons")),
-                    red_dragons=_safe_int(r.get("Team2Dragons")),
-                    blue_barons=_safe_int(r.get("Team1Barons")),
-                    red_barons=_safe_int(r.get("Team2Barons")),
-                    blue_towers=_safe_int(r.get("Team1Towers")),
-                    red_towers=_safe_int(r.get("Team2Towers")),
-                    riot_platform_game_id=r.get("RiotPlatformGameId") or None,
-                )
-            )
-        return games
+        return [_row_to_game_record(r) for r in rows]
+
+    async def fetch_tournament_games(
+        self,
+        tournament_name: str,
+        *,
+        limit: int = 160,
+        force_refresh: bool = False,
+    ) -> list[GameRecord]:
+        cleaned = _BO_SUFFIX_RE.sub("", (tournament_name or "").strip()).strip(" /-")
+        if not cleaned:
+            return []
+        base = _STAGE_SUFFIX_RE.sub("", cleaned).strip(" /-")
+        esc_full = _sql_escape(cleaned)
+        if base and len(base) >= 4 and base.lower() != cleaned.lower():
+            esc_base = _sql_escape(base)
+            where = f'Tournament="{esc_full}" OR Tournament LIKE "{esc_base}%"'
+        else:
+            where = f'Tournament="{esc_full}" OR Tournament LIKE "{esc_full}%"'
+        rows = await self.cargo_query(
+            tables="ScoreboardGames",
+            fields=_SCOREBOARD_GAME_FIELDS,
+            where=where,
+            order_by="DateTime_UTC DESC",
+            limit=limit,
+            ttl_sec=TTL_TOURNAMENT_GAMES_SEC,
+            force_refresh=force_refresh,
+        )
+        return [_row_to_game_record(r) for r in rows]
 
     async def fetch_recent_games(self, limit: int = 80) -> list[GameRecord]:
         rows = await self.cargo_query(
             tables="ScoreboardGames",
-            fields=(
-                "GameId,Tournament,DateTime_UTC,Team1,Team2,WinTeam,"
-                "Team1Kills,Team2Kills,Gamelength_Number,Patch,RiotPlatformGameId"
-            ),
+            fields=_SCOREBOARD_GAME_FIELDS,
             where='Team1Kills IS NOT NULL AND Gamelength_Number IS NOT NULL',
             order_by="DateTime_UTC DESC",
             limit=limit,
             ttl_sec=TTL_MATCH_STATS_SEC,
         )
-        games: list[GameRecord] = []
-        for r in rows:
-            t1, t2, win = r.get("Team1", ""), r.get("Team2", ""), r.get("WinTeam", "")
-            winner_side: SideType = "blue" if win == t1 else ("red" if win == t2 else "unknown")
-            tournament = r.get("Tournament", "")
-            games.append(
-                GameRecord(
-                    game_id=r.get("GameId") or f"{t1}_{t2}_{r.get('DateTime UTC', '')}",
-                    source="leaguepedia",
-                    tournament=tournament,
-                    tier=_infer_tier(tournament),
-                    date_utc=r.get("DateTime UTC", ""),
-                    patch=r.get("Patch", ""),
-                    blue_team=t1,
-                    red_team=t2,
-                    winner_side=winner_side,
-                    blue_kills=_safe_int(r.get("Team1Kills")),
-                    red_kills=_safe_int(r.get("Team2Kills")),
-                    duration_min=_safe_float(r.get("Gamelength Number")),
-                    riot_platform_game_id=r.get("RiotPlatformGameId") or None,
-                )
-            )
-        return games
+        return [_row_to_game_record(r) for r in rows]
 
     async def fetch_players_for_teams(
         self,

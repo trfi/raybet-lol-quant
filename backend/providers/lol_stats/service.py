@@ -8,7 +8,7 @@ from typing import Any
 
 from .aggregator import build_match_historical_context
 from .cache import DiskCache, RateLimitedHttpClient
-from .entity_resolver import LLMDisambiguator, TeamEntityResolver
+from .entity_resolver import LLMDisambiguator, TeamEntityResolver, is_showmatch_tournament
 from .models import (
     EntityResolutionResult,
     GameRecord,
@@ -65,6 +65,50 @@ class LolStatsService:
         match_id: str = "",
         force_refresh: bool = False,
     ) -> MatchHistoricalContext:
+        if str(bo_format).strip().upper() == "OUTRIGHT":
+            tourn_query = tournament or team_a
+            showmatch = is_showmatch_tournament(tourn_query)
+            sources_used: list[str] = []
+            tourn_games: list[GameRecord] = []
+            if tourn_query:
+                try:
+                    tourn_games = await self.leaguepedia.fetch_tournament_games(
+                        tourn_query, limit=160, force_refresh=force_refresh
+                    )
+                    if tourn_games:
+                        sources_used.append("leaguepedia")
+                except Exception:
+                    tourn_games = []
+            res_a = EntityResolutionResult(
+                raw_name=team_a or tourn_query,
+                canonical_name=team_a or tourn_query,
+                confidence=1.0,
+                method="exact_alias",
+                is_low_data=len(tourn_games) < 6,
+                is_showmatch_or_amateur=showmatch,
+            )
+            res_b = EntityResolutionResult(
+                raw_name=team_b or "Chung cuộc",
+                canonical_name=team_b or "Chung cuộc",
+                confidence=1.0,
+                method="exact_alias",
+                is_low_data=len(tourn_games) < 6,
+                is_showmatch_or_amateur=showmatch,
+            )
+            return build_match_historical_context(
+                match_id=match_id,
+                tournament=tourn_query,
+                bo_format="OUTRIGHT",
+                res_a=res_a,
+                res_b=res_b,
+                games_a=[],
+                games_b=[],
+                players_a=[],
+                players_b=[],
+                sources_used=sources_used,
+                tournament_games=tourn_games,
+            )
+
         tourn_hint: list[str] = []
         if tournament:
             keyword = tournament.split("/")[0].strip()
@@ -101,6 +145,7 @@ class LolStatsService:
         sources_used: list[str] = []
         lp_games: list[GameRecord] = []
         lp_players: list[PlayerGameStat] = []
+        tourn_games: list[GameRecord] = []
 
         try:
             lp_games = await self.leaguepedia.fetch_games_for_teams(
@@ -117,6 +162,16 @@ class LolStatsService:
             )
         except Exception:
             lp_players = []
+
+        if tournament:
+            try:
+                tourn_games = await self.leaguepedia.fetch_tournament_games(
+                    tournament, limit=160, force_refresh=force_refresh
+                )
+                if tourn_games and "leaguepedia" not in sources_used:
+                    sources_used.append("leaguepedia")
+            except Exception:
+                tourn_games = []
 
         oe_games_a = self.oe_source.get_games_for_team(res_a.canonical_name) or self.oe_source.get_games_for_team(res_a.raw_name)
         oe_games_b = self.oe_source.get_games_for_team(res_b.canonical_name) or self.oe_source.get_games_for_team(res_b.raw_name)
@@ -146,6 +201,7 @@ class LolStatsService:
             gol_a=gol_a,
             gol_b=gol_b,
             sources_used=sources_used,
+            tournament_games=tourn_games,
         )
 
     async def _fetch_gol_safe(self, res: EntityResolutionResult) -> GolTeamSummary | None:

@@ -17,7 +17,11 @@ from backend.providers.raybet.bettor import (
     get_selection_preview,
     preview_bet_selection,
 )
-from backend.providers.raybet.client import RaybetClient, fetch_prematch_lol_matches
+from backend.providers.raybet.client import (
+    RaybetClient,
+    fetch_outright_lol_matches,
+    fetch_prematch_lol_matches,
+)
 from backend.providers.raybet.credentials import persist_session_to_disk
 from backend.providers.raybet.market_normalizer import normalize_match_detail
 from backend.providers.raybet.models import (
@@ -77,6 +81,7 @@ __all__ = [
     "decode_jwt_claims",
     "estimate_token_ttl_sec",
     "fetch_bet_settlements",
+    "fetch_outright_lol_matches",
     "fetch_prematch_lol_matches",
     "get_selection_preview",
     "load_session_from_disk",

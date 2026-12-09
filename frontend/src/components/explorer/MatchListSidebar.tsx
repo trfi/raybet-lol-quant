@@ -25,6 +25,7 @@ export function MatchListSidebar({ matches, selectedMatchId, onSelectMatch }: Ma
         <div className="space-y-2">
           {matches.map((m) => {
             const active = m.match_id === selectedMatchId;
+            const isOutright = m.bo_format?.toUpperCase() === 'OUTRIGHT';
             return (
               <button
                 key={m.match_id}
@@ -38,21 +39,34 @@ export function MatchListSidebar({ matches, selectedMatchId, onSelectMatch }: Ma
               >
                 <div className="flex items-center justify-between gap-2 text-[11px] text-slate-400">
                   <span className="truncate font-medium text-slate-300">{m.tournament}</span>
-                  <span className="shrink-0 rounded bg-slate-800 px-1.5 py-0.5 font-mono-num text-[10px] text-cyan-300">
-                    {m.bo_format}
+                  <span
+                    className={`shrink-0 rounded px-1.5 py-0.5 font-mono-num text-[10px] ${
+                      isOutright
+                        ? 'border border-violet-500/45 bg-violet-500/15 font-bold text-violet-300'
+                        : 'bg-slate-800 text-cyan-300'
+                    }`}
+                  >
+                    {isOutright ? 'CHUNG CUỘC' : m.bo_format}
                   </span>
                 </div>
 
-                <div className="mt-2 space-y-1.5">
-                  <div className="flex items-center justify-between gap-2 text-xs">
-                    <span className="truncate font-bold text-slate-100">{m.team_a.name}</span>
-                    <span className="font-mono-num font-bold text-cyan-300">{formatOdds(m.team_a.match_odds)}</span>
+                {isOutright ? (
+                  <div className="mt-2 space-y-0.5">
+                    <div className="truncate text-xs font-bold text-slate-100">{m.team_a.name}</div>
+                    <div className="text-[10.5px] text-violet-300/80">Kèo Chung cuộc / Đặc biệt giải đấu</div>
                   </div>
-                  <div className="flex items-center justify-between gap-2 text-xs">
-                    <span className="truncate font-bold text-slate-100">{m.team_b.name}</span>
-                    <span className="font-mono-num font-bold text-cyan-300">{formatOdds(m.team_b.match_odds)}</span>
+                ) : (
+                  <div className="mt-2 space-y-1.5">
+                    <div className="flex items-center justify-between gap-2 text-xs">
+                      <span className="truncate font-bold text-slate-100">{m.team_a.name}</span>
+                      <span className="font-mono-num font-bold text-cyan-300">{formatOdds(m.team_a.match_odds)}</span>
+                    </div>
+                    <div className="flex items-center justify-between gap-2 text-xs">
+                      <span className="truncate font-bold text-slate-100">{m.team_b.name}</span>
+                      <span className="font-mono-num font-bold text-cyan-300">{formatOdds(m.team_b.match_odds)}</span>
+                    </div>
                   </div>
-                </div>
+                )}
 
                 <div className="mt-2.5 flex flex-wrap items-center justify-between gap-1.5 border-t border-slate-800/80 pt-2 text-[11px]">
                   <span className="inline-flex items-center gap-1 font-mono-num text-slate-400">

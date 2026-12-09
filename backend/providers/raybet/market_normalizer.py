@@ -26,6 +26,23 @@ _NUM_RE = re.compile(r"([+-]?\d+(?:\.\d+)?)")
 _STATUS_MAP = {0: "unopened", 1: "pre_match", 2: "live", 3: "finished", 4: "delayed", 5: "cancelled"}
 
 
+def _is_outright_event(raw: dict[str, Any], teams: list[RaybetTeam]) -> bool:
+    try:
+        if int(raw.get("match_type") or 0) == 5:
+            return True
+    except (TypeError, ValueError):
+        pass
+    if str(raw.get("round") or "").strip().upper() == "OUTRIGHT":
+        return True
+    raw_odds = raw.get("odds") or []
+    if any(
+        isinstance(o, dict) and str(o.get("tag") or "").strip().lower() in {"o.select", "o.mselect"}
+        for o in raw_odds
+    ):
+        return True
+    return len(teams) != 2
+
+
 def normalize_match_detail(
     raw: dict[str, Any],
     i18n_vi: dict[str, str] | None = None,
@@ -35,14 +52,49 @@ def normalize_match_detail(
 ) -> RaybetMatchDetail:
     i18n = i18n_vi or {}
     teams = parse_teams(raw.get("team") or [])
-    team_a = next((t for t in teams if t.pos == 1), teams[0] if teams else RaybetTeam(team_id=0, pos=1, name="Team A"))
-    team_b = next((t for t in teams if t.pos == 2), teams[1] if len(teams) > 1 else RaybetTeam(team_id=0, pos=2, name="Team B"))
-    bo_int, bo_str = parse_bo_format(raw.get("round"))
+    is_outright = _is_outright_event(raw, teams)
     raw_status = int(raw.get("status") if raw.get("status") is not None else 1)
     t_name = str(raw.get("tournament_short_name") or raw.get("tournament_name") or "").strip()
 
+    if is_outright:
+        event_title = str(
+            t_name
+            or raw.get("match_short_name")
+            or raw.get("match_name")
+            or (teams[0].name if teams else "")
+            or "Giải đấu LOL"
+        ).strip()
+        logo = (
+            teams[0].logo_url
+            if teams and teams[0].logo_url
+            else format_logo_url(raw.get("tournament_logo") or raw.get("logo"))
+        )
+        team_a = RaybetTeam(team_id=0, pos=1, name=event_title, raw_name=event_title, logo_url=logo)
+        team_b = RaybetTeam(team_id=0, pos=2, name="Chung cuộc", raw_name="Chung cuộc")
+        bo_int, bo_str = 0, "OUTRIGHT"
+    else:
+        team_a = next((t for t in teams if t.pos == 1), teams[0])
+        team_b = next((t for t in teams if t.pos == 2), teams[1])
+        bo_int, bo_str = parse_bo_format(raw.get("round"))
+
+    team_by_id = {t.team_id: t for t in teams if t.team_id}
+    if not is_outright:
+        if team_a.team_id:
+            team_by_id[team_a.team_id] = team_a
+        if team_b.team_id:
+            team_by_id[team_b.team_id] = team_b
+
     markets = _normalize_markets(
-        raw.get("odds") or [], team_a, team_b, i18n, exrate, raw_status == 2, include_props, include_settled
+        raw.get("odds") or [],
+        team_a,
+        team_b,
+        team_by_id,
+        i18n,
+        exrate,
+        raw_status == 2,
+        include_props,
+        include_settled,
+        is_outright=is_outright,
     )
     return RaybetMatchDetail(
         match_id=str(raw.get("id") or raw.get("match_id") or ""),
@@ -96,11 +148,14 @@ def _normalize_markets(
     raw_odds: list[dict[str, Any]],
     team_a: RaybetTeam,
     team_b: RaybetTeam,
+    team_by_id: dict[int, RaybetTeam],
     i18n: dict[str, str],
     exrate: float,
     is_live: bool,
     include_props: bool,
     include_settled: bool,
+    *,
+    is_outright: bool = False,
 ) -> list[RaybetMarket]:
     allowed_statuses = {1, 2, 5} if include_settled else {1, 2}
     grouped: dict[tuple[str, int], list[dict[str, Any]]] = defaultdict(list)
@@ -109,12 +164,12 @@ def _normalize_markets(
             grouped[(str(o.get("match_stage") or "final"), int(o.get("odds_group_id") or o.get("group_id") or 0))].append(o)
 
     markets: list[RaybetMarket] = []
-    team_by_id = {team_a.team_id: team_a, team_b.team_id: team_b}
     for (stage, ogid), items in grouped.items():
         first = items[0]
-        r_key, r_label = map_stage_to_round(stage)
-        en_tpl = str(first.get("group_short_name") or first.get("group_name") or "").strip()
         tag = str(first.get("tag") or "").strip()
+        market_is_outright = is_outright or tag.lower() in {"o.select", "o.mselect"}
+        r_key, r_label = map_stage_to_round(stage, is_outright=market_is_outright)
+        en_tpl = str(first.get("group_short_name") or first.get("group_name") or "").strip()
         mtype, mcat = resolve_market_type_and_category(en_tpl, r_key, tag)
         if not include_props and mcat != "main":
             continue
@@ -148,7 +203,7 @@ def _normalize_markets(
                     selections=sels,
                 )
             )
-    round_rank = {"full": 0, "r1": 1, "r2": 2, "r3": 3, "r4": 4, "r5": 5}
+    round_rank = {"outright": 0, "full": 0, "r1": 1, "r2": 2, "r3": 3, "r4": 4, "r5": 5}
     markets.sort(key=lambda m: (round_rank.get(m.round_key, 9), -m.sort_index, m.odds_group_id))
     return markets
 
@@ -239,5 +294,5 @@ def format_selection_label(
     if tag == "oe":
         return val or raw_name, None, ("odd" if val.lower() == "odd" else "even")
     if tag in {"ab", "abn", "select", "mselect", "o.select", "o.mselect"}:
-        return val or raw_name, None, ""
+        return (t_obj.name if t_obj else (val or raw_name)), None, ""
     return (t_obj.name if t_obj else (val or raw_name)), None, t_side
