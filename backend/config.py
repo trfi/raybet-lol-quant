@@ -75,6 +75,16 @@ class Settings(BaseSettings):
     auto_bet_min_reliability: float = Field(default=0.40, alias="AUTO_BET_MIN_RELIABILITY")
     auto_bet_min_win_prob: float = Field(default=0.62, alias="AUTO_BET_MIN_WIN_PROB")
     auto_bet_min_ev_pct: float = Field(default=3.0, alias="AUTO_BET_MIN_EV_PCT")
+    correlation_haircut_enabled: bool = Field(default=True, alias="CORRELATION_HAIRCUT_ENABLED")
+    correlation_haircut_factor: float = Field(default=0.7, alias="CORRELATION_HAIRCUT_FACTOR")
+    auto_bet_min_mins_before_start: int = Field(default=0, alias="AUTO_BET_MIN_MINS_BEFORE_START")
+    auto_bet_max_hours_before_start: float = Field(default=0.0, alias="AUTO_BET_MAX_HOURS_BEFORE_START")
+    auto_sync_bankroll: bool = Field(default=False, alias="AUTO_SYNC_BANKROLL")
+    bankroll_min_floor_k: float = Field(default=50.0, alias="BANKROLL_MIN_FLOOR_K")
+    bankroll_max_cap_k: float = Field(default=2000.0, alias="BANKROLL_MAX_CAP_K")
+    steam_move_threshold_pct: float = Field(default=5.0, alias="STEAM_MOVE_THRESHOLD_PCT")
+    steam_move_window_min: int = Field(default=30, alias="STEAM_MOVE_WINDOW_MIN")
+    steam_block_adverse_autobet: bool = Field(default=True, alias="STEAM_BLOCK_ADVERSE_AUTOBET")
 
     # Telegram Bot Notifications
     telegram_enabled: bool = Field(default=False, alias="TELEGRAM_ENABLED")
@@ -83,6 +93,11 @@ class Settings(BaseSettings):
     telegram_notify_on_bet: bool = Field(default=True, alias="TELEGRAM_NOTIFY_ON_BET")
     telegram_notify_on_expiry: bool = Field(default=True, alias="TELEGRAM_NOTIFY_ON_EXPIRY")
     telegram_notify_on_risk: bool = Field(default=True, alias="TELEGRAM_NOTIFY_ON_RISK")
+    telegram_daily_digest_enabled: bool = Field(default=True, alias="TELEGRAM_DAILY_DIGEST_ENABLED")
+    telegram_commands_enabled: bool = Field(default=False, alias="TELEGRAM_COMMANDS_ENABLED")
+
+    socketcluster_enabled: bool = Field(default=False, alias="SOCKETCLUSTER_ENABLED")
+    snapshot_retention_days: int = Field(default=21, alias="SNAPSHOT_RETENTION_DAYS")
 
     llm_model: str = Field(default="", alias="LLM_MODEL")
     jev_base_url: str = Field(default="https://api.typesafe.ai", alias="JEV_BASE_URL")
@@ -134,12 +149,26 @@ PERSISTED_SETTING_KEYS: tuple[str, ...] = (
     "auto_bet_min_reliability",
     "auto_bet_min_win_prob",
     "auto_bet_min_ev_pct",
+    "correlation_haircut_enabled",
+    "correlation_haircut_factor",
+    "auto_bet_min_mins_before_start",
+    "auto_bet_max_hours_before_start",
+    "auto_sync_bankroll",
+    "bankroll_min_floor_k",
+    "bankroll_max_cap_k",
+    "steam_move_threshold_pct",
+    "steam_move_window_min",
+    "steam_block_adverse_autobet",
     "telegram_enabled",
     "telegram_bot_token",
     "telegram_chat_id",
     "telegram_notify_on_bet",
     "telegram_notify_on_expiry",
     "telegram_notify_on_risk",
+    "telegram_daily_digest_enabled",
+    "telegram_commands_enabled",
+    "socketcluster_enabled",
+    "snapshot_retention_days",
 )
 
 
@@ -177,12 +206,26 @@ class RuntimeConfigStore:
             "auto_bet_min_reliability": s.auto_bet_min_reliability,
             "auto_bet_min_win_prob": s.auto_bet_min_win_prob,
             "auto_bet_min_ev_pct": s.auto_bet_min_ev_pct,
+            "correlation_haircut_enabled": s.correlation_haircut_enabled,
+            "correlation_haircut_factor": s.correlation_haircut_factor,
+            "auto_bet_min_mins_before_start": s.auto_bet_min_mins_before_start,
+            "auto_bet_max_hours_before_start": s.auto_bet_max_hours_before_start,
+            "auto_sync_bankroll": s.auto_sync_bankroll,
+            "bankroll_min_floor_k": s.bankroll_min_floor_k,
+            "bankroll_max_cap_k": s.bankroll_max_cap_k,
+            "steam_move_threshold_pct": s.steam_move_threshold_pct,
+            "steam_move_window_min": s.steam_move_window_min,
+            "steam_block_adverse_autobet": s.steam_block_adverse_autobet,
             "telegram_enabled": s.telegram_enabled,
             "telegram_bot_token": mask_secret_token(s.telegram_bot_token),
             "telegram_chat_id": s.telegram_chat_id,
             "telegram_notify_on_bet": s.telegram_notify_on_bet,
             "telegram_notify_on_expiry": s.telegram_notify_on_expiry,
             "telegram_notify_on_risk": s.telegram_notify_on_risk,
+            "telegram_daily_digest_enabled": s.telegram_daily_digest_enabled,
+            "telegram_commands_enabled": s.telegram_commands_enabled,
+            "socketcluster_enabled": s.socketcluster_enabled,
+            "snapshot_retention_days": s.snapshot_retention_days,
         }
 
 

@@ -11,6 +11,7 @@ import type {
 import { AiUsagePanel } from './AiUsagePanel';
 import { AutoBetPanel } from './AutoBetPanel';
 import { ProviderDiagnostics } from './ProviderDiagnostics';
+import { SystemOpsPanel } from './SystemOpsPanel';
 import { TelegramAndSessionPanel } from './TelegramAndSessionPanel';
 
 interface SettingsTabProps {
@@ -263,6 +264,13 @@ export function SettingsTab({
 
         <ProviderDiagnostics status={status} testingAuth={testingAuth} onRefreshAuth={handleRefreshAuth} />
       </div>
+
+      <SystemOpsPanel
+        config={config}
+        saving={saving}
+        onConfigPatch={patchLocalConfig}
+        onSaveOps={() => persistConfig()}
+      />
 
       <div id="ai-usage-panel">
         <AiUsagePanel usage={usage} loading={loadingUsage} onRefresh={loadUsage} />

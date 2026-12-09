@@ -2,15 +2,16 @@
 from __future__ import annotations
 
 import json
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any
 
-from sqlalchemy import delete, desc, select
+from sqlalchemy import delete, desc, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.db.models import (
     AiUsageLogRecord,
     AppSettingRecord,
+    AutoBetDecisionRecord,
     BacktestRunRecord,
     BetLedgerRecord,
     MarketSnapshotRecord,
@@ -18,6 +19,17 @@ from backend.db.models import (
     PipelineRunRecord,
     PredictionRecord,
 )
+
+
+def _as_utc(dt: datetime | str | None) -> datetime | None:
+    if dt is None:
+        return None
+    if isinstance(dt, str):
+        try:
+            dt = datetime.fromisoformat(dt.replace("Z", "+00:00"))
+        except ValueError:
+            return None
+    return dt if dt.tzinfo is not None else dt.replace(tzinfo=timezone.utc)
 
 
 async def upsert_match(session: AsyncSession, data: dict[str, Any]) -> MatchRecord:
@@ -41,9 +53,168 @@ async def upsert_match(session: AsyncSession, data: dict[str, Any]) -> MatchReco
 
 
 async def add_market_snapshots(session: AsyncSession, snapshots: list[dict[str, Any]]) -> int:
-    rows = [MarketSnapshotRecord(**snap) for snap in snapshots]
-    session.add_all(rows)
+    if not snapshots:
+        return 0
+    match_ids = {str(s.get("match_id", "")) for s in snapshots if s.get("match_id")}
+    latest: dict[tuple[str, str], tuple[float, datetime]] = {}
+    if match_ids:
+        rn = (
+            func.row_number()
+            .over(
+                partition_by=(MarketSnapshotRecord.match_id, MarketSnapshotRecord.selection_id),
+                order_by=(desc(MarketSnapshotRecord.captured_at), desc(MarketSnapshotRecord.id)),
+            )
+            .label("rn")
+        )
+        subq = (
+            select(
+                MarketSnapshotRecord.match_id,
+                MarketSnapshotRecord.selection_id,
+                MarketSnapshotRecord.decimal_odds,
+                MarketSnapshotRecord.captured_at,
+                rn,
+            )
+            .where(MarketSnapshotRecord.match_id.in_(match_ids))
+            .subquery()
+        )
+        res = await session.execute(
+            select(subq.c.match_id, subq.c.selection_id, subq.c.decimal_odds, subq.c.captured_at).where(subq.c.rn == 1)
+        )
+        for mid, sid, odds_val, cap_at in res.all():
+            ts = _as_utc(cap_at) or datetime.now(timezone.utc)
+            latest[(str(mid), str(sid))] = (float(odds_val), ts)
+
+    rows: list[MarketSnapshotRecord] = []
+    now = datetime.now(timezone.utc)
+    for snap in snapshots:
+        snap_data = dict(snap)
+        key = (str(snap_data.get("match_id", "")), str(snap_data.get("selection_id", "")))
+        new_odds = float(snap_data.get("decimal_odds", 1.0))
+        captured_at = _as_utc(snap_data.get("captured_at")) or now
+        snap_data["captured_at"] = captured_at
+
+        prev = latest.get(key)
+        if prev is None:
+            snap_data["is_opening"] = True
+            snap_data.setdefault("is_closing", False)
+            rows.append(MarketSnapshotRecord(**snap_data))
+            latest[key] = (new_odds, captured_at)
+            continue
+
+        prev_odds, prev_ts = prev
+        elapsed_sec = (captured_at - prev_ts).total_seconds()
+        if abs(new_odds - prev_odds) < 1e-4 and elapsed_sec < 3600.0:
+            continue
+
+        snap_data.setdefault("is_opening", False)
+        snap_data.setdefault("is_closing", False)
+        rows.append(MarketSnapshotRecord(**snap_data))
+        latest[key] = (new_odds, captured_at)
+
+    if rows:
+        session.add_all(rows)
     return len(rows)
+
+
+def compute_clv_pct(
+    bet_devig_prob: float | None, closing_devig_prob: float | None
+) -> float | None:
+    if bet_devig_prob is None or closing_devig_prob is None:
+        return None
+    if bet_devig_prob <= 0.0 or closing_devig_prob <= 0.0:
+        return None
+    return round((float(closing_devig_prob) - float(bet_devig_prob)) * 100.0, 2)
+
+
+async def _get_latest_snapshots_for_match(
+    session: AsyncSession, match_id: str, *, mark_closing: bool = False
+) -> dict[str, MarketSnapshotRecord]:
+    stmt = (
+        select(MarketSnapshotRecord)
+        .where(MarketSnapshotRecord.match_id == match_id)
+        .order_by(desc(MarketSnapshotRecord.captured_at), desc(MarketSnapshotRecord.id))
+    )
+    snaps = list((await session.execute(stmt)).scalars().all())
+    by_sel: dict[str, MarketSnapshotRecord] = {}
+    for snap in snaps:
+        if snap.selection_id not in by_sel:
+            by_sel[snap.selection_id] = snap
+            if mark_closing and not snap.is_closing:
+                snap.is_closing = True
+    return by_sel
+
+
+async def stamp_closing_lines_for_match(session: AsyncSession, match_id: str) -> int:
+    stmt_closing = (
+        select(MarketSnapshotRecord)
+        .where(MarketSnapshotRecord.match_id == match_id, MarketSnapshotRecord.is_closing.is_(True))
+        .order_by(desc(MarketSnapshotRecord.captured_at), desc(MarketSnapshotRecord.id))
+    )
+    closing_snaps = list((await session.execute(stmt_closing)).scalars().all())
+    by_sel: dict[str, MarketSnapshotRecord] = {}
+    for snap in closing_snaps:
+        by_sel.setdefault(snap.selection_id, snap)
+
+    if not by_sel:
+        by_sel = await _get_latest_snapshots_for_match(session, match_id, mark_closing=True)
+    if not by_sel:
+        return 0
+
+    bets_stmt = select(BetLedgerRecord).where(
+        BetLedgerRecord.match_id == match_id,
+        BetLedgerRecord.status != "cancelled",
+    )
+    bets = list((await session.execute(bets_stmt)).scalars().all())
+    updated = 0
+    for bet in bets:
+        if bet.closing_odds is not None:
+            continue
+        snap = by_sel.get(bet.selection_id)
+        if snap is None:
+            continue
+        bet.closing_odds = round(float(snap.decimal_odds), 4)
+        bet.closing_devig_prob = round(float(snap.implied_prob_devig), 4)
+        bet_devig = (
+            bet.implied_prob_devig_at_bet
+            if bet.implied_prob_devig_at_bet is not None
+            else (1.0 / bet.executed_odds if bet.executed_odds > 1.0 else None)
+        )
+        bet.clv_pct = compute_clv_pct(bet_devig, bet.closing_devig_prob)
+        updated += 1
+    if updated:
+        await session.flush()
+    return updated
+
+
+async def archive_stale_matches(session: AsyncSession, active_match_ids: set[str]) -> int:
+    stmt = select(MatchRecord).where(MatchRecord.status == "pre_match")
+    rows = list((await session.execute(stmt)).scalars().all())
+    stale = [m for m in rows if m.match_id not in active_match_ids]
+    if not stale:
+        return 0
+
+    now = datetime.now(timezone.utc)
+    for m in stale:
+        m.status = "started"
+        m.updated_at = now
+        await session.execute(delete(PredictionRecord).where(PredictionRecord.match_id == m.match_id))
+        await _get_latest_snapshots_for_match(session, m.match_id, mark_closing=True)
+        await stamp_closing_lines_for_match(session, m.match_id)
+
+    await session.flush()
+    return len(stale)
+
+
+async def prune_old_snapshots(session: AsyncSession, retention_days: int = 21) -> int:
+    cutoff = datetime.now(timezone.utc) - timedelta(days=max(1, int(retention_days)))
+    res = await session.execute(
+        delete(MarketSnapshotRecord).where(
+            MarketSnapshotRecord.captured_at < cutoff,
+            MarketSnapshotRecord.is_opening.is_(False),
+            MarketSnapshotRecord.is_closing.is_(False),
+        )
+    )
+    return int(res.rowcount or 0)
 
 
 async def replace_match_predictions(
@@ -204,4 +375,33 @@ async def insert_ai_usage_log(session: AsyncSession, data: dict[str, Any]) -> Ai
 
 async def list_ai_usage_logs(session: AsyncSession, limit: int = 5000) -> list[AiUsageLogRecord]:
     stmt = select(AiUsageLogRecord).order_by(desc(AiUsageLogRecord.created_at), desc(AiUsageLogRecord.id)).limit(limit)
+    return list((await session.execute(stmt)).scalars().all())
+
+
+async def insert_auto_bet_decision(session: AsyncSession, data: dict[str, Any]) -> AutoBetDecisionRecord:
+    ts = _as_utc(data.get("timestamp")) or datetime.now(timezone.utc)
+    rec = AutoBetDecisionRecord(
+        timestamp=ts,
+        match_id=str(data.get("match_id", "")),
+        match_name=str(data.get("match_name", "")),
+        selection_label=str(data.get("selection_label", "")),
+        tier=str(data.get("tier", "")),
+        odds=round(float(data.get("odds") or 1.0), 3),
+        stake_k=round(float(data.get("stake_k") or 0.0), 1),
+        mode=str(data.get("mode", "dry_run")),
+        outcome=str(data.get("outcome", "skipped")),
+        reason_vi=str(data.get("reason_vi", "")),
+        correlation_group=str(data.get("correlation_group", "")),
+    )
+    session.add(rec)
+    await session.flush()
+    return rec
+
+
+async def list_auto_bet_decisions(session: AsyncSession, limit: int = 50) -> list[AutoBetDecisionRecord]:
+    stmt = (
+        select(AutoBetDecisionRecord)
+        .order_by(desc(AutoBetDecisionRecord.timestamp), desc(AutoBetDecisionRecord.id))
+        .limit(limit)
+    )
     return list((await session.execute(stmt)).scalars().all())

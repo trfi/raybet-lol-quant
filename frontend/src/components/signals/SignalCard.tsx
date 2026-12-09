@@ -1,9 +1,10 @@
-import { AlertTriangle, ArrowUpRight, Clock, ShieldCheck, Sparkles } from 'lucide-react';
+import { AlertTriangle, ArrowUpRight, CheckCircle2, Clock, ShieldCheck, Sparkles } from 'lucide-react';
 import type { BetMode, BetTarget, SignalItem } from '../../types/api';
 import {
   formatK,
   formatOdds,
   formatPct,
+  formatPlacedModesLabel,
   formatSignedPct,
   formatTimeVi,
   reliabilityBadgeClass,
@@ -64,6 +65,12 @@ export function SignalCard({ signal, betMode, onSelectBet, onInspectMatch }: Sig
               <span className="rounded bg-slate-800/60 px-1.5 py-0.5 text-[10px] font-mono-num text-slate-400">
                 {signal.bo_format}
               </span>
+              {signal.already_placed && (
+                <span className="inline-flex items-center gap-1 rounded-full border border-amber-400/50 bg-amber-500/15 px-2 py-0.5 text-[10px] font-bold text-amber-200">
+                  <CheckCircle2 className="h-3 w-3 text-amber-300" />
+                  <span>{formatPlacedModesLabel(signal.placed_modes)}</span>
+                </span>
+              )}
             </div>
             <button
               type="button"

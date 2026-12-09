@@ -25,23 +25,44 @@ export function AutoBetLocksGrid({ config, status, onChange }: AutoBetLocksGridP
     onChange({ auto_bet_allowed_tiers: next });
   };
 
+  const haircutEnabled = locks?.correlation_haircut_enabled ?? config.correlation_haircut_enabled ?? true;
+  const haircutFactor = locks?.correlation_haircut_factor ?? config.correlation_haircut_factor ?? 0.7;
+  const minMins = locks?.time_window_min_mins ?? config.auto_bet_min_mins_before_start ?? 0;
+  const maxHours = locks?.time_window_max_hours ?? config.auto_bet_max_hours_before_start ?? 0;
+
   return (
     <div className="grid grid-cols-1 gap-3 lg:grid-cols-3">
       <div className="rounded-xl border border-cyan-500/30 bg-[#0a1019] p-3.5">
         <div className="flex items-center justify-between">
           <div className="flex items-center gap-1.5 text-xs font-bold text-cyan-300">
             <Lock className="h-3.5 w-3.5" />
-            <span>Khóa 1: Chống Vào Trùng Kèo</span>
+            <span>Khóa 1: Chống Trùng &amp; Co Kelly</span>
           </div>
           <span className="rounded bg-emerald-500/15 px-1.5 py-0.5 text-[10px] font-bold text-emerald-300">
             LUÔN BẬT
           </span>
         </div>
         <p className="mt-2 text-[11px] leading-relaxed text-slate-300">
-          Chặn tuyệt đối việc vào trùng cùng <strong>kèo/lựa chọn</strong> trong ngày (không tính đơn đã hủy). Cho phép
-          vào nhiều <strong>kèo khác nhau</strong> trong cùng 1 trận đấu nếu đều đạt tiêu chuẩn.
+          Chặn tuyệt đối vào trùng cùng <strong>kèo/lựa chọn</strong> trong ngày. Không giới hạn số đơn/trận — vào hết
+          kèo phụ thơm, chỉ co nhẹ Kelly khi trùng nhóm thắng/thua cùng trận.
         </p>
-        <div className="mt-3 rounded-lg border border-slate-800 bg-slate-950/70 px-2.5 py-2 text-[11px] text-slate-400">
+        <div className="mt-2.5 flex flex-wrap items-center gap-1.5 text-[10.5px]">
+          <span
+            className={`rounded border px-2 py-0.5 font-mono-num font-bold ${
+              haircutEnabled
+                ? 'border-cyan-500/40 bg-cyan-500/15 text-cyan-200'
+                : 'border-slate-700 bg-slate-900 text-slate-400'
+            }`}
+          >
+            Co Kelly nhóm trùng: {haircutEnabled ? `BẬT (×${haircutFactor.toFixed(2)})` : 'TẮT'}
+          </span>
+          {(minMins > 0 || maxHours > 0) && (
+            <span className="rounded border border-indigo-500/40 bg-indigo-500/15 px-2 py-0.5 font-mono-num font-semibold text-indigo-200">
+              Cửa sổ: {minMins > 0 ? `≥${minMins}p` : '0p'} – {maxHours > 0 ? `≤${maxHours}h` : '∞'}
+            </span>
+          )}
+        </div>
+        <div className="mt-2.5 rounded-lg border border-slate-800 bg-slate-950/70 px-2.5 py-2 text-[11px] text-slate-400">
           Hôm nay ({status?.today_date_vn ?? 'UTC+7'}):{' '}
           <strong className="font-mono-num text-white">{status?.today_auto_bets_count ?? 0}</strong> đơn Auto-Bet đã
           vào.

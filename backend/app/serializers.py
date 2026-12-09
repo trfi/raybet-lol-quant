@@ -28,7 +28,8 @@ def _parse_json(raw: str, default: Any) -> Any:
         return default
 
 
-def serialize_signal(rec: PredictionRecord) -> dict[str, Any]:
+def serialize_signal(rec: PredictionRecord, placed_modes: list[str] | None = None) -> dict[str, Any]:
+    modes = sorted(set(placed_modes or []))
     return {
         "signal_id": rec.signal_id,
         "match_id": rec.match_id,
@@ -64,6 +65,8 @@ def serialize_signal(rec: PredictionRecord) -> dict[str, Any]:
         "data_reliability_label": rec.data_reliability_label,
         "reasoning_vi": rec.reasoning_vi,
         "warnings": _parse_json(rec.warnings_json, []),
+        "already_placed": bool(modes),
+        "placed_modes": modes,
     }
 
 
@@ -77,10 +80,16 @@ def serialize_bet(rec: BetLedgerRecord) -> dict[str, Any]:
         "match_label": rec.match_label,
         "tournament": rec.tournament,
         "round_label": rec.round_label,
+        "market_type": rec.market_type or "",
+        "market_category": rec.market_category or "main",
+        "source": rec.source or "manual",
         "market_name_vi": rec.market_name_vi,
         "selection_name_vi": rec.selection_name_vi,
         "stake_k": round(rec.stake_k, 2),
         "executed_odds": round(rec.executed_odds, 4),
+        "closing_odds": round(rec.closing_odds, 4) if rec.closing_odds is not None else None,
+        "closing_devig_prob": round(rec.closing_devig_prob, 4) if rec.closing_devig_prob is not None else None,
+        "clv_pct": round(rec.clv_pct, 2) if rec.clv_pct is not None else None,
         "potential_payout_k": round(rec.potential_payout_k, 2),
         "profit_k": round(rec.profit_k, 2),
         "win_prob_at_bet": round(rec.win_prob_at_bet, 4),
@@ -93,9 +102,12 @@ def serialize_bet(rec: BetLedgerRecord) -> dict[str, Any]:
 
 def serialize_backtest(rec: BacktestRunRecord) -> dict[str, Any]:
     metrics = _parse_json(rec.metrics_json, {})
+    cal = metrics.get("suggested_calibration")
+    cal_dict = cal if isinstance(cal, dict) else {}
     return {
         "run_id": rec.run_id,
         "created_at": _iso(rec.created_at),
+        "mode": metrics.get("mode", "walk_forward"),
         "sample_matches": rec.sample_matches,
         "sample_bets": rec.sample_bets,
         "brier_score": round(rec.brier_score, 4),
@@ -103,6 +115,11 @@ def serialize_backtest(rec: BacktestRunRecord) -> dict[str, Any]:
         "overall_hit_rate": round(rec.overall_hit_rate, 4),
         "overall_roi_pct": round(rec.overall_roi_pct, 2),
         "max_drawdown_pct": round(rec.max_drawdown_pct, 2),
+        "avg_clv_pct": metrics.get("avg_clv_pct"),
+        "clv_sample_count": int(metrics.get("clv_sample_count") or 0),
+        "suggested_temperature": cal_dict.get("temperature"),
+        "suggested_weights": cal_dict.get("weights"),
+        "suggested_calibration": cal,
         "tier_breakdown": metrics.get("tier_breakdown", []),
         "calibration_bins": metrics.get("calibration_bins", []),
     }

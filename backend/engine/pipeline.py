@@ -18,8 +18,8 @@ class PredictionEngine:
         self.jev = jev_client or JevClient()
         self.llm = llm_client or LlmClient()
 
-    async def check_health(self) -> dict[str, ProviderHealthResult]:
-        return {"jev": await self.jev.check_health(), "llm": await self.llm.check_health()}
+    async def check_health(self, force_ai_ping: bool = False) -> dict[str, ProviderHealthResult]:
+        return {"jev": await self.jev.check_health(force_ping=force_ai_ping), "llm": await self.llm.check_health()}
 
     async def analyze_match_report(
         self,
@@ -64,6 +64,7 @@ class PredictionEngine:
             rel = round(0.75 * rel + 0.25 * jev_eval.reliability_score, 4)
 
         llm_candidates: list[dict[str, Any]] = []
+        has_actionable_candidate = False
         for im in interims:
             im.jev_probs = jev_eval.market_probs.get(im.raw.market_id)
             pre_ens = combine_market_probabilities(im.devig.true_probs, im.stat_probs, im.jev_probs, None, rel, im.spec.is_modelable)
@@ -71,6 +72,8 @@ class PredictionEngine:
             if im.spec.is_modelable:
                 for idx, sel in enumerate(im.raw.selections):
                     ev_est = pre_ens[idx].win_prob * sel.decimal_odds - 1.0
+                    if ev_est > 0.005 and pre_ens[idx].win_prob >= 0.54:
+                        has_actionable_candidate = True
                     if ev_est > 0.005 or im.spec.market_type == "match_winner":
                         llm_candidates.append({
                             "selection_id": sel.selection_id,
@@ -83,7 +86,8 @@ class PredictionEngine:
                         })
 
         llm_candidates.sort(key=lambda x: x["pre_ensemble_prob"] * x["odds"], reverse=True)
-        llm_eval = await self.llm.evaluate_match_context(match, ctx, llm_candidates) if (use_ai and llm_candidates) else LlmBatchEvaluation()
+        should_call_llm = use_ai and bool(llm_candidates) and rel >= 0.25 and has_actionable_candidate
+        llm_eval = await self.llm.evaluate_match_context(match, ctx, llm_candidates) if should_call_llm else LlmBatchEvaluation()
 
         warnings = list(ctx.warnings)
         if llm_eval.is_anomaly and llm_eval.anomaly_warning_vi and llm_eval.anomaly_warning_vi not in warnings:

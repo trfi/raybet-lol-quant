@@ -1,4 +1,4 @@
-"""Background pre-match pipeline and APScheduler lifecycle manager."""
+"""Background pre-match pipeline, steam move checks, bankroll sync, and APScheduler lifecycle manager."""
 from __future__ import annotations
 
 import asyncio
@@ -6,16 +6,22 @@ from datetime import datetime, timezone
 from typing import Any
 
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
+from apscheduler.triggers.cron import CronTrigger
 
 from backend.config import get_config_store
-from backend.db.engine import get_session
+from backend.db.engine import backup_sqlite_db, get_session
 from backend.db.models import PipelineRunRecord
 from backend.db.repository import (
     add_market_snapshots,
+    archive_stale_matches,
+    list_bets,
+    prune_old_snapshots,
     replace_match_predictions,
+    save_runtime_settings,
     upsert_match,
 )
-from backend.notifications.telegram import get_telegram_notifier
+from backend.notifications.telegram import get_telegram_command_poller, get_telegram_notifier
+from backend.providers.raybet.socket_listener import get_socket_listener
 from backend.scheduler.adapters import (
     check_all_providers_health,
     enrich_match_historical_stats,
@@ -28,6 +34,10 @@ from backend.scheduler.normalizer import (
     extract_historical_api_payload,
     extract_match_fields,
 )
+from backend.scheduler.steam_detector import detect_steam_moves, should_notify_steam
+
+VN_TIMEZONE_NAME = "Asia/Ho_Chi_Minh"
+MAX_CONCURRENT_MATCH_ANALYSIS = 3
 
 
 class PreMatchPipeline:
@@ -60,6 +70,22 @@ class PreMatchPipeline:
             "signals_generated": signals,
         })
 
+    async def _sync_bankroll_if_enabled(self) -> None:
+        store = get_config_store()
+        cfg = store.settings
+        if not bool(getattr(cfg, "auto_sync_bankroll", False)):
+            return
+        bal = self.bus.state.account_balance_k
+        if bal is None or bal <= 0.0:
+            return
+        floor_k = float(getattr(cfg, "bankroll_min_floor_k", 50.0))
+        cap_k = max(floor_k, float(getattr(cfg, "bankroll_max_cap_k", 2000.0)))
+        clamped = round(min(max(float(bal), floor_k), cap_k), 2)
+        if abs(float(cfg.bankroll_k) - clamped) >= 0.01:
+            cfg.bankroll_k = clamped
+            async with get_session() as session:
+                await save_runtime_settings(session, store.persist_dict())
+
     async def _execute(self, trigger: str, force_refresh_stats: bool, include_props: bool) -> dict[str, Any]:
         run_id = f"run_{datetime.now(timezone.utc).strftime('%Y%m%d_%H%M%S')}"
         started_iso = iso_now()
@@ -75,40 +101,57 @@ class PreMatchPipeline:
         try:
             raw_matches, rb_health = await fetch_raybet_prematch_matches(include_props=include_props)
             self.bus.state.providers["raybet"] = rb_health
-            if rb_health.status != "healthy" and ("auth" in rb_health.message.lower() or "captcha" in rb_health.message.lower() or "401" in rb_health.message or "token" in rb_health.message.lower()):
+            if rb_health.status != "healthy" and (
+                "auth" in rb_health.message.lower()
+                or "captcha" in rb_health.message.lower()
+                or "401" in rb_health.message
+                or "token" in rb_health.message.lower()
+            ):
                 self.bus.state.account_session_valid = False
                 await get_telegram_notifier().notify_session_expired(rb_health.message)
-            matches_count = len(raw_matches)
+
+            extracted: list[tuple[Any, dict[str, Any]]] = []
+            for raw_m in raw_matches:
+                mdata = extract_match_fields(raw_m)
+                if mdata["match_id"]:
+                    extracted.append((raw_m, mdata))
+
+            if rb_health.status == "healthy":
+                active_ids = {mdata["match_id"] for _, mdata in extracted}
+                async with get_session() as session:
+                    await archive_stale_matches(session, active_ids)
+
+            matches_count = len(extracted)
             self.bus.state.matches_found = matches_count
+            total_markets = sum(mdata["market_count"] for _, mdata in extracted)
             cfg = get_config_store().settings
 
-            for idx, raw_m in enumerate(raw_matches):
-                mdata = extract_match_fields(raw_m)
-                if not mdata["match_id"]:
-                    continue
-                total_markets += mdata["market_count"]
-                pct = 20 + int((idx / max(matches_count, 1)) * 65)
+            sem = asyncio.Semaphore(MAX_CONCURRENT_MATCH_ANALYSIS)
+            db_lock = asyncio.Lock()
+            completed = 0
+            notifier = get_telegram_notifier()
 
-                self._emit(run_id, "fetching_lol_stats", pct, f"Đang tải lịch sử LOL: {mdata['team_home']} vs {mdata['team_away']}", matches_count, total_signals)
-                hist_ctx, stats_health = await enrich_match_historical_stats(
-                    mdata["team_home"],
-                    mdata["team_away"],
-                    tournament=mdata["tournament_name"],
-                    bo_format=f"BO{mdata['bo_type']}",
-                    match_id=mdata["match_id"],
-                    force_refresh=force_refresh_stats,
-                )
-                self.bus.state.providers["lol_stats"] = stats_health
-                hist_payload, rel, low_warn = extract_historical_api_payload(hist_ctx)
-                mdata["historical_context"] = hist_payload
-                mdata["data_reliability"] = rel
-                mdata["is_showmatch_or_thin"] = low_warn
+            async def _analyze_and_persist(raw_m: Any, mdata: dict[str, Any]) -> int:
+                nonlocal completed, total_signals
+                match_label = f"{mdata['team_home']} vs {mdata['team_away']}".strip() or mdata["match_id"]
+                async with sem:
+                    hist_ctx, stats_health = await enrich_match_historical_stats(
+                        mdata["team_home"],
+                        mdata["team_away"],
+                        tournament=mdata["tournament_name"],
+                        bo_format=f"BO{mdata['bo_type']}",
+                        match_id=mdata["match_id"],
+                        force_refresh=force_refresh_stats,
+                    )
+                    hist_payload, rel, low_warn = extract_historical_api_payload(hist_ctx)
+                    mdata["historical_context"] = hist_payload
+                    mdata["data_reliability"] = rel
+                    mdata["is_showmatch_or_thin"] = low_warn
 
-                self._emit(run_id, "running_quant_jev_llm", min(90, pct + 15), f"Đang đánh giá Quant/Jev/LLM: {mdata['team_home']} vs {mdata['team_away']}", matches_count, total_signals)
-                preds, extra, ai_health = await run_engine_predictions(
-                    raw_m, hist_ctx, cfg.bankroll_k, cfg.kelly_fraction, cfg.max_single_stake_k
-                )
-                self.bus.state.providers.update(ai_health)
+                    preds, extra, ai_health = await run_engine_predictions(
+                        raw_m, hist_ctx, cfg.bankroll_k, cfg.kelly_fraction, cfg.max_single_stake_k
+                    )
+
                 if extra.get("kill_distribution") and not mdata["historical_context"].get("kill_distribution"):
                     mdata["historical_context"]["kill_distribution"] = extra["kill_distribution"]
                 if extra.get("data_reliability") is not None:
@@ -118,39 +161,94 @@ class PreMatchPipeline:
                     mdata["is_showmatch_or_thin"] = bool(extra["is_low_data_warning"])
                     mdata["historical_context"]["is_low_data_warning"] = mdata["is_showmatch_or_thin"]
                 if extra.get("warnings"):
-                    existing = list(mdata["historical_context"].get("warnings") or [])
+                    existing_w = list(mdata["historical_context"].get("warnings") or [])
                     for w in extra["warnings"]:
-                        if w not in existing:
-                            existing.append(w)
-                    mdata["historical_context"]["warnings"] = existing
+                        if w not in existing_w:
+                            existing_w.append(w)
+                    mdata["historical_context"]["warnings"] = existing_w
 
-                self.bus.state.current_stage = "saving_signals"
-                async with get_session() as session:
-                    await upsert_match(session, mdata)
-                    snaps = build_snapshots(mdata["match_id"], mdata["raw_markets"])
-                    if snaps:
-                        await add_market_snapshots(session, snaps)
-                    if preds:
-                        await replace_match_predictions(session, mdata["match_id"], preds)
-                        total_signals += sum(1 for p in preds if p.get("tier") in {"S", "A", "B"})
+                steam_alerts = []
+                sig_count = 0
+                async with db_lock:
+                    self.bus.state.providers["lol_stats"] = stats_health
+                    self.bus.state.providers.update(ai_health)
+                    self.bus.state.current_stage = "saving_signals"
+                    async with get_session() as session:
+                        await upsert_match(session, mdata)
+                        snaps = build_snapshots(mdata["match_id"], mdata["raw_markets"])
+                        if snaps:
+                            await add_market_snapshots(session, snaps)
+                            await session.flush()
+                        steam_alerts = await detect_steam_moves(
+                            session,
+                            mdata["match_id"],
+                            threshold_pct=float(getattr(cfg, "steam_move_threshold_pct", 5.0)),
+                            window_min=int(getattr(cfg, "steam_move_window_min", 30)),
+                            match_label=match_label,
+                        )
+                        if preds:
+                            await replace_match_predictions(session, mdata["match_id"], preds)
+                            sig_count = sum(1 for p in preds if p.get("tier") in {"S", "A", "B"})
 
-            # Auto-settle finished pending bets first so daily stop-loss uses exact realized P&L
+                    completed += 1
+                    total_signals += sig_count
+                    pct = 20 + int((completed / max(matches_count, 1)) * 70)
+                    self._emit(
+                        run_id,
+                        "running_quant_jev_llm",
+                        min(92, pct),
+                        f"Đã phân tích ({completed}/{matches_count}): {match_label}",
+                        matches_count,
+                        total_signals,
+                    )
+
+                for alert in steam_alerts:
+                    if should_notify_steam(alert.match_id, alert.selection_id):
+                        await notifier.notify_steam_move(
+                            match_id=alert.match_id,
+                            selection_id=alert.selection_id,
+                            match_label=alert.match_label,
+                            round_label=alert.round_label,
+                            market_name=alert.market_name,
+                            selection_name=alert.selection_name,
+                            old_odds=alert.old_odds,
+                            new_odds=alert.new_odds,
+                            delta_prob_pct=alert.delta_prob_pct,
+                            direction=alert.direction,
+                            window_min=alert.window_min,
+                        )
+                return sig_count
+
+            if extracted:
+                self._emit(
+                    run_id,
+                    "fetching_lol_stats",
+                    20,
+                    f"Đang tải lịch sử LOL & phân tích Quant/Jev/LLM cho {matches_count} trận",
+                    matches_count,
+                    0,
+                )
+                await asyncio.gather(*(_analyze_and_persist(raw_m, mdata) for raw_m, mdata in extracted))
+
             from backend.autobet.engine import get_autobet_engine
             from backend.autobet.settlement import auto_settle_pending_bets
 
             async with get_session() as session:
                 await auto_settle_pending_bets(session)
 
-            # Verify live Raybet session during scheduled scans to fire Telegram expiry alert promptly
             try:
-                account, provs = await check_all_providers_health()
+                account, provs = await check_all_providers_health(force_ai_ping=False)
                 self.bus.state.account_balance_k = float(account.get("balance_k") or 0.0)
                 self.bus.state.account_session_valid = bool(account.get("session_valid", False))
                 self.bus.state.token_expires_in_sec = account.get("token_expires_in_sec")
                 self.bus.state.account_last_synced_at = account.get("last_synced_at") or iso_now()
+                if "raybet" in provs:
+                    self.bus.state.providers["raybet"] = provs["raybet"]
                 if not self.bus.state.account_session_valid:
                     rb_msg = provs["raybet"].message if "raybet" in provs else "Phiên Raybet hết hạn"
-                    await get_telegram_notifier().notify_session_expired(rb_msg)
+                    await notifier.notify_session_expired(rb_msg)
+                else:
+                    await self._sync_bankroll_if_enabled()
             except Exception:
                 pass
 
@@ -186,11 +284,88 @@ class PreMatchPipeline:
         }
 
 
+async def run_daily_db_maintenance() -> dict[str, Any]:
+    """Prune non-opening/non-closing snapshots past retention and take online SQLite backup."""
+    cfg = get_config_store().settings
+    retention_days = int(getattr(cfg, "snapshot_retention_days", 21))
+    async with get_session() as session:
+        pruned = await prune_old_snapshots(session, retention_days=retention_days)
+    backup_info: dict[str, Any] = {}
+    try:
+        backup_info = await asyncio.to_thread(backup_sqlite_db, cfg.db_path, None, 7)
+    except Exception as exc:
+        backup_info = {"ok": False, "error": str(exc)}
+    return {"pruned_snapshots": pruned, "backup": backup_info}
+
+
+async def build_daily_digest_summary() -> dict[str, Any]:
+    """Compile UTC+7 daily stats for the 23:55 Telegram Daily Digest."""
+    from backend.app.services.usage_service import get_ai_usage_summary
+    from backend.autobet.locks import _as_utc, vn_day_bounds_utc
+
+    cfg = get_config_store().settings
+    mode = (cfg.auto_bet_mode or "dry_run").strip().lower()
+    today_vn, start_utc, end_utc = vn_day_bounds_utc()
+
+    async with get_session() as session:
+        rows = await list_bets(session, mode=mode, status="all", limit=500)
+        usage = await get_ai_usage_summary(session)
+
+    today_bets = []
+    today_settled = []
+    for r in rows:
+        if r.status == "cancelled":
+            continue
+        placed = _as_utc(r.placed_at)
+        if placed is not None and start_utc <= placed < end_utc:
+            today_bets.append(r)
+        if r.status in {"won", "lost", "void"}:
+            ref_dt = _as_utc(r.settled_at) or placed
+            if ref_dt is not None and start_utc <= ref_dt < end_utc:
+                today_settled.append(r)
+
+    won = sum(1 for r in today_settled if r.status == "won")
+    lost = sum(1 for r in today_settled if r.status == "lost")
+    pending = sum(1 for r in today_bets if r.status == "pending")
+    decided = won + lost
+    staked_k = round(sum(float(r.stake_k or 0.0) for r in today_bets), 2)
+    pnl_k = round(sum(float(r.profit_k or 0.0) for r in today_settled), 2)
+    clv_vals = [float(r.clv_pct) for r in today_bets if getattr(r, "clv_pct", None) is not None]
+    avg_clv = round(sum(clv_vals) / len(clv_vals), 2) if clv_vals else None
+
+    state = get_event_bus().state
+    return {
+        "date_vn": today_vn,
+        "mode": mode,
+        "bets_count": len(today_bets),
+        "won_bets": won,
+        "lost_bets": lost,
+        "pending_bets": pending,
+        "hit_rate": round(won / decided, 4) if decided > 0 else 0.0,
+        "staked_k": staked_k,
+        "pnl_k": pnl_k,
+        "avg_clv_pct": avg_clv,
+        "ai_cost_usd": float(usage.get("last_24h_cost_usd") or 0.0),
+        "session_valid": bool(state.account_session_valid),
+        "balance_k": float(state.account_balance_k if state.account_balance_k is not None else cfg.bankroll_k),
+    }
+
+
+async def run_daily_telegram_digest() -> bool:
+    cfg = get_config_store().settings
+    if not (cfg.telegram_enabled and bool(getattr(cfg, "telegram_daily_digest_enabled", True))):
+        return False
+    summary = await build_daily_digest_summary()
+    return await get_telegram_notifier().send_daily_digest(summary)
+
+
 class SchedulerManager:
     def __init__(self) -> None:
         self.pipeline = PreMatchPipeline()
         self._scheduler: AsyncIOScheduler | None = None
         self._job_id = "prematch_lol_scan"
+        self._maintenance_job_id = "daily_db_maintenance"
+        self._digest_job_id = "daily_telegram_digest"
 
     def start(self) -> None:
         if self._scheduler is not None and self._scheduler.running:
@@ -198,6 +373,42 @@ class SchedulerManager:
         self._scheduler = AsyncIOScheduler(timezone="UTC")
         self._scheduler.start()
         self.reschedule()
+
+    def _ensure_daily_jobs(self) -> None:
+        if self._scheduler is None:
+            return
+        self._scheduler.add_job(
+            run_daily_db_maintenance,
+            CronTrigger(hour=3, minute=30, timezone=VN_TIMEZONE_NAME),
+            id=self._maintenance_job_id,
+            max_instances=1,
+            coalesce=True,
+            replace_existing=True,
+        )
+        self._scheduler.add_job(
+            run_daily_telegram_digest,
+            CronTrigger(hour=23, minute=55, timezone=VN_TIMEZONE_NAME),
+            id=self._digest_job_id,
+            max_instances=1,
+            coalesce=True,
+            replace_existing=True,
+        )
+
+    def _reconcile_opt_in_services(self) -> None:
+        if self._scheduler is None or not self._scheduler.running:
+            return
+        cfg = get_config_store().settings
+        poller = get_telegram_command_poller()
+        if cfg.telegram_enabled and bool(getattr(cfg, "telegram_commands_enabled", False)):
+            poller.start()
+        elif poller.is_running:
+            asyncio.create_task(poller.stop())
+
+        listener = get_socket_listener()
+        if bool(getattr(cfg, "socketcluster_enabled", False)):
+            listener.start()
+        elif listener.is_running:
+            asyncio.create_task(listener.stop())
 
     def reschedule(self) -> None:
         if self._scheduler is None:
@@ -219,6 +430,9 @@ class SchedulerManager:
             self.pipeline.bus.state.next_run_at = nxt.isoformat().replace("+00:00", "Z") if nxt else None
         else:
             self.pipeline.bus.state.next_run_at = None
+
+        self._ensure_daily_jobs()
+        self._reconcile_opt_in_services()
 
     def trigger_background(self, force_refresh_stats: bool = False, include_props: bool = True) -> dict[str, Any]:
         run_id = f"run_{datetime.now(timezone.utc).strftime('%Y%m%d_%H%M%S')}"

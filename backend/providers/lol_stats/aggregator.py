@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import math
+import re
 from collections import defaultdict
 from datetime import datetime, timezone
 
@@ -31,6 +32,21 @@ ROLE_ORDER: dict[RoleType, int] = {
     "SUPPORT": 4,
     "UNKNOWN": 5,
 }
+CANONICAL_ROLES: tuple[RoleType, ...] = ("TOP", "JUNGLE", "MID", "BOT", "SUPPORT")
+ROLE_KILL_PRIORS: tuple[float, ...] = (0.21, 0.22, 0.27, 0.25, 0.05)
+ROLE_DEATH_PRIORS: tuple[float, ...] = (0.21, 0.21, 0.18, 0.17, 0.23)
+_PATCH_RE = re.compile(r"(\d+\.\d+)")
+
+
+def _patch_prefix(patch: str) -> str:
+    raw = (patch or "").strip()
+    if not raw:
+        return ""
+    m = _PATCH_RE.search(raw)
+    if m:
+        return m.group(1)
+    parts = [p for p in raw.split(".") if p]
+    return ".".join(parts[:2]) if len(parts) >= 2 else raw
 
 
 def _parse_utc(date_str: str) -> datetime | None:
@@ -94,6 +110,7 @@ def aggregate_team_stats(
     raw_players: list[PlayerGameStat],
     gol_summary: GolTeamSummary | None = None,
     now: datetime | None = None,
+    latest_patch_prefix: str = "",
 ) -> TeamAggregateStats:
     ref_now = now or datetime.now(timezone.utc)
     aliases = list(dict.fromkeys([resolution.canonical_name, resolution.raw_name, *resolution.leaguepedia_aliases]))
@@ -107,6 +124,7 @@ def aggregate_team_stats(
         ft = gol_summary.first_tower_rate if gol_summary.first_tower_rate is not None else 0.5
         pre10 = max(1.6, min(6.0, avg_total * 0.13 * (0.9 + 0.2 * fb)))
         p = gol_summary.win_rate
+        base_rd = round(max(65.0, 200.0 / math.sqrt(1.0 + 0.25 * gol_summary.games_played)), 1)
         return TeamAggregateStats(
             team_name=resolution.raw_name,
             resolved_name=resolution.canonical_name,
@@ -116,6 +134,7 @@ def aggregate_team_stats(
             blue_side_wr=min(0.95, p + 0.03),
             red_side_wr=max(0.05, p - 0.03),
             elo_rating=1500.0 + 400.0 * math.log10(max(0.05, p) / max(0.05, 1.0 - min(0.95, p))),
+            glicko_rd=base_rd,
             avg_kills_for=gol_summary.kills_per_game,
             avg_kills_against=gol_summary.deaths_per_game,
             avg_total_kills=avg_total,
@@ -131,6 +150,9 @@ def aggregate_team_stats(
             bo5_win_rate=_bo5_win_prob(p),
         )
 
+    resolved_patch = latest_patch_prefix or next((_patch_prefix(g.patch) for g in games if _patch_prefix(g.patch)), "")
+    patch_games_count = sum(1 for g in games if resolved_patch and _patch_prefix(g.patch) == resolved_patch)
+
     wins: list[float] = []
     weights: list[float] = []
     blue_wins: list[float] = []
@@ -139,6 +161,7 @@ def aggregate_team_stats(
     kills_against: list[float] = []
     total_kills: list[float] = []
     durations: list[float] = []
+    duration_weights: list[float] = []
     direct_pre10_total: list[float] = []
     direct_pre10_team: list[float] = []
     fb_hits: list[float] = []
@@ -149,7 +172,11 @@ def aggregate_team_stats(
         is_blue = _matches_alias(g.blue_team, aliases)
         team_side = "blue" if is_blue else "red"
         won = 1.0 if g.winner_side == team_side else 0.0
-        w = _decay_weight(g.date_utc, ref_now)
+        g_patch = _patch_prefix(g.patch)
+        is_old_patch = bool(resolved_patch and g_patch and g_patch != resolved_patch)
+        w = _decay_weight(g.date_utc, ref_now, half_life_days=20.0 if is_old_patch else 45.0)
+        if is_old_patch:
+            w *= 0.65
         kf = float(g.blue_kills if is_blue else g.red_kills)
         ka = float(g.red_kills if is_blue else g.blue_kills)
 
@@ -164,6 +191,7 @@ def aggregate_team_stats(
         total_kills.append(kf + ka)
         if g.duration_min > 10.0:
             durations.append(g.duration_min)
+            duration_weights.append(w)
         if g.kills_at_10_blue is not None and g.kills_at_10_red is not None:
             direct_pre10_total.append(float(g.kills_at_10_blue + g.kills_at_10_red))
             direct_pre10_team.append(float(g.kills_at_10_blue if is_blue else g.kills_at_10_red))
@@ -171,13 +199,11 @@ def aggregate_team_stats(
             fb_hits.append(1.0 if g.first_blood_side == team_side else 0.0)
         if g.first_tower_side in ("blue", "red"):
             ft_hits.append(1.0 if g.first_tower_side == team_side else 0.0)
-        # Surviving champions at nexus destruction proxy: winning fights leave 2.4–4.2 alive
         if won == 1.0:
             dominance = max(-10.0, min(15.0, kf - ka))
             surviving_vals.append(max(1.8, min(4.6, 2.9 + 0.08 * dominance)))
 
     decayed_wr, _ = _weighted_mean_std(wins, weights, 0.5, 0.2)
-    # Empirical Bayes shrinkage for thin samples toward 0.50 prior (n0=6)
     n = len(games)
     shrunk_wr = (decayed_wr * n + 0.5 * 6.0) / (n + 6.0) if n > 0 else 0.5
     last10 = float(np.mean(wins[:10])) if wins else 0.5
@@ -187,9 +213,8 @@ def aggregate_team_stats(
     kf_mean, kf_std = _weighted_mean_std(kills_for, weights, 13.0, 5.0)
     ka_mean, ka_std = _weighted_mean_std(kills_against, weights, 13.0, 5.0)
     tot_mean, tot_std = _weighted_mean_std(total_kills, weights, 26.0, 6.8)
-    dur_mean, dur_std = _weighted_mean_std(durations, weights[: len(durations)], 31.5, 4.5)
+    dur_mean, dur_std = _weighted_mean_std(durations, duration_weights, 31.5, 4.5)
 
-    # Blend Gol.gg summary if Leaguepedia sample is small
     if gol_summary and gol_summary.games_played > n:
         alpha = n / (n + gol_summary.games_played)
         kf_mean = alpha * kf_mean + (1 - alpha) * gol_summary.kills_per_game
@@ -213,7 +238,6 @@ def aggregate_team_stats(
         pre10_team = float(np.mean(direct_pre10_team))
         early_source = "direct" if len(direct_pre10_total) >= 5 else "hybrid"
     else:
-        # Calibrated LoL early-game kill rate: ~13.2% of total game kills occur before 10:00
         pace_factor = 31.0 / max(22.0, dur_mean)
         pre10_total = max(1.6, min(6.2, tot_mean * 0.132 * pace_factor))
         pre10_team = pre10_total * (kf_mean / max(1.0, tot_mean))
@@ -223,14 +247,19 @@ def aggregate_team_stats(
     first_5_rate = max(0.15, min(0.88, 0.55 * kill_share + 0.25 * fb_rate + 0.20 * shrunk_wr))
     first_10_rate = max(0.15, min(0.90, 0.50 * kill_share + 0.35 * shrunk_wr + 0.15 * ft_rate))
 
-    # Player-level prop stats (Support kills, Max individual kills/deaths)
     team_players = [p for p in raw_players if _matches_alias(p.team, aliases)]
-    roster_profiles, sup_avg, sup_std, max_k_avg, max_k_std, max_d_avg, max_d_std = _aggregate_players(
-        resolution.canonical_name, team_players, kf_mean
+    roster_profiles, sup_avg, sup_std, max_k_avg, max_k_std, max_d_avg, max_d_std, role_kill_shares, role_death_shares = _aggregate_players(
+        resolution.canonical_name, team_players, kf_mean, ka_mean
     )
+    roster_continuity = _compute_roster_continuity(games, team_players, ref_now)
 
     elo_clamped = max(0.08, min(0.92, shrunk_wr))
     elo = 1500.0 + 400.0 * math.log10(elo_clamped / (1.0 - elo_clamped))
+    base_rd = max(65.0, 200.0 / math.sqrt(1.0 + 0.25 * n))
+    if roster_continuity < 0.70:
+        glicko_rd = round(min(260.0, base_rd * (1.0 + (0.70 - roster_continuity) * 1.5)), 1)
+    else:
+        glicko_rd = round(base_rd, 1)
 
     return TeamAggregateStats(
         team_name=resolution.raw_name,
@@ -243,6 +272,7 @@ def aggregate_team_stats(
         blue_games=len(blue_wins),
         red_games=len(red_wins),
         elo_rating=round(elo, 1),
+        glicko_rd=glicko_rd,
         avg_kills_for=kf_mean,
         std_kills_for=kf_std,
         avg_kills_against=ka_mean,
@@ -267,18 +297,105 @@ def aggregate_team_stats(
         surviving_champions_est=float(np.mean(surviving_vals)) if surviving_vals else 3.2,
         bo3_win_rate=_bo3_win_prob(shrunk_wr),
         bo5_win_rate=_bo5_win_prob(shrunk_wr),
+        role_kill_shares=role_kill_shares,
+        role_death_shares=role_death_shares,
+        patch_version=resolved_patch,
+        patch_games_count=patch_games_count,
+        roster_continuity=roster_continuity,
         active_roster=roster_profiles,
         recent_game_ids=[g.game_id for g in games[:15]],
     )
+
+
+def _compute_role_shares(
+    by_game: dict[str, list[PlayerGameStat]],
+    team_avg_kills: float,
+    team_avg_deaths: float,
+) -> tuple[list[float], list[float]]:
+    kill_obs: dict[RoleType, list[float]] = {r: [] for r in CANONICAL_ROLES}
+    death_obs: dict[RoleType, list[float]] = {r: [] for r in CANONICAL_ROLES}
+
+    complete_games = 0
+    for glist in by_game.values():
+        known = [p for p in glist if p.role in kill_obs]
+        if len(known) >= 4:
+            complete_games += 1
+            tk = sum(p.kills for p in known)
+            td = sum(p.deaths for p in known)
+            if tk > 0:
+                for p in known:
+                    kill_obs[p.role].append(p.kills / tk)
+            if td > 0:
+                for p in known:
+                    death_obs[p.role].append(p.deaths / td)
+
+    if complete_games == 0:
+        for glist in by_game.values():
+            for p in glist:
+                if p.role in kill_obs:
+                    kill_obs[p.role].append(max(0.01, min(0.65, p.kills / max(1.0, team_avg_kills))))
+                    death_obs[p.role].append(max(0.01, min(0.65, p.deaths / max(1.0, team_avg_deaths))))
+
+    prior_strength = 12.0
+    raw_k: list[float] = []
+    raw_d: list[float] = []
+    for role, pk, pd in zip(CANONICAL_ROLES, ROLE_KILL_PRIORS, ROLE_DEATH_PRIORS):
+        ko = kill_obs[role]
+        do = death_obs[role]
+        nk = len(ko)
+        nd = len(do)
+        raw_k.append((sum(ko) + prior_strength * pk) / (nk + prior_strength))
+        raw_d.append((sum(do) + prior_strength * pd) / (nd + prior_strength))
+
+    sum_k = sum(raw_k) or 1.0
+    sum_d = sum(raw_d) or 1.0
+    norm_k = [round(v / sum_k, 4) for v in raw_k]
+    norm_d = [round(v / sum_d, 4) for v in raw_d]
+    norm_k[max(range(5), key=lambda i: norm_k[i])] = round(norm_k[max(range(5), key=lambda i: norm_k[i])] + (1.0 - sum(norm_k)), 4)
+    norm_d[max(range(5), key=lambda i: norm_d[i])] = round(norm_d[max(range(5), key=lambda i: norm_d[i])] + (1.0 - sum(norm_d)), 4)
+    return norm_k, norm_d
+
+
+def _compute_roster_continuity(
+    games: list[GameRecord],
+    team_players: list[PlayerGameStat],
+    ref_now: datetime,
+) -> float:
+    if not games or not team_players:
+        return 1.0
+    players_by_game: dict[str, set[str]] = defaultdict(set)
+    for p in team_players:
+        pname = (p.player_name or "").strip().lower()
+        if pname and p.game_id:
+            players_by_game[p.game_id].add(pname)
+
+    anchor_dt = next((dt for g in games if (dt := _parse_utc(g.date_utc)) is not None), ref_now)
+    window_rosters: list[set[str]] = []
+    for g in games:
+        rset = players_by_game.get(g.game_id)
+        if not rset or len(rset) < 3:
+            continue
+        dt = _parse_utc(g.date_utc)
+        if dt is not None and (anchor_dt - dt).total_seconds() > 45.0 * 86400.0:
+            continue
+        window_rosters.append(rset)
+
+    if len(window_rosters) < 2:
+        return 1.0
+
+    latest = window_rosters[0]
+    overlaps = [len(latest & prev) / max(len(latest), len(prev), 1) for prev in window_rosters[1:]]
+    return round(max(0.2, min(1.0, sum(overlaps) / len(overlaps))), 3)
 
 
 def _aggregate_players(
     team_label: str,
     players: list[PlayerGameStat],
     team_avg_kills: float,
-) -> tuple[list[PlayerPropProfile], float, float, float, float, float, float]:
+    team_avg_deaths: float = 13.0,
+) -> tuple[list[PlayerPropProfile], float, float, float, float, float, float, list[float], list[float]]:
     if not players:
-        return [], 0.9, 0.9, 6.5, 2.5, 5.0, 1.8
+        return [], 0.9, 0.9, 6.5, 2.5, 5.0, 1.8, list(ROLE_KILL_PRIORS), list(ROLE_DEATH_PRIORS)
 
     by_game: dict[str, list[PlayerGameStat]] = defaultdict(list)
     by_player: dict[tuple[str, RoleType], list[PlayerGameStat]] = defaultdict(list)
@@ -295,6 +412,8 @@ def _aggregate_players(
     for glist in by_game.values():
         max_kills_per_game.append(float(max(p.kills for p in glist)))
         max_deaths_per_game.append(float(max(p.deaths for p in glist)))
+
+    role_kill_shares, role_death_shares = _compute_role_shares(by_game, team_avg_kills, team_avg_deaths)
 
     profiles: list[PlayerPropProfile] = []
     for (pname, role), plist in by_player.items():
@@ -321,7 +440,6 @@ def _aggregate_players(
         )
 
     profiles.sort(key=lambda x: (ROLE_ORDER.get(x.role, 5), -x.games))
-    # Keep active core roster (most recent / highest games per role)
     top_profiles = profiles[:6]
 
     sup_avg = float(np.mean(support_kills)) if support_kills else 0.9
@@ -330,7 +448,7 @@ def _aggregate_players(
     mk_std = float(np.std(max_kills_per_game)) if len(max_kills_per_game) > 1 else 2.5
     md_avg = float(np.mean(max_deaths_per_game)) if max_deaths_per_game else 5.0
     md_std = float(np.std(max_deaths_per_game)) if len(max_deaths_per_game) > 1 else 1.8
-    return top_profiles, sup_avg, sup_std, mk_avg, mk_std, md_avg, md_std
+    return top_profiles, sup_avg, sup_std, mk_avg, mk_std, md_avg, md_std, role_kill_shares, role_death_shares
 
 
 def build_h2h_summary(
@@ -442,9 +560,10 @@ def build_match_historical_context(
     gol_b: GolTeamSummary | None = None,
     sources_used: list[str] | None = None,
 ) -> MatchHistoricalContext:
-    stats_a = aggregate_team_stats(res_a, games_a, players_a, gol_a)
-    stats_b = aggregate_team_stats(res_b, games_b, players_b, gol_b)
     combined_games = _dedupe_games(games_a + games_b)
+    latest_patch = next((_patch_prefix(g.patch) for g in combined_games if _patch_prefix(g.patch)), "")
+    stats_a = aggregate_team_stats(res_a, games_a, players_a, gol_a, latest_patch_prefix=latest_patch)
+    stats_b = aggregate_team_stats(res_b, games_b, players_b, gol_b, latest_patch_prefix=latest_patch)
     h2h = build_h2h_summary(res_a, res_b, combined_games)
 
     # Expected combined total kills: average of both teams' attack+defense tempo
@@ -470,12 +589,20 @@ def build_match_historical_context(
     if res_a.is_showmatch_or_amateur or res_b.is_showmatch_or_amateur:
         reliability = min(reliability, 0.58)
 
-    label: ReliabilityLabel = "high" if reliability >= 0.72 else ("medium" if reliability >= 0.45 else "low")
-    low_data_warning = reliability < 0.55 or min_sample < 5 or res_a.method == "unresolved" or res_b.method == "unresolved"
-
     warnings: list[str] = []
     if res_a.is_showmatch_or_amateur or res_b.is_showmatch_or_amateur:
         warnings.append("Giải đấu showmatch/caster (Tier-3): biến động draft & tâm lý cao hơn giải chính.")
+    for res_team, team_stats in ((res_a, stats_a), (res_b, stats_b)):
+        if team_stats.roster_continuity < 0.70:
+            mult = max(0.55, 0.55 + 0.45 * (team_stats.roster_continuity / 0.70))
+            reliability = round(max(0.05, reliability * mult), 3)
+            warnings.append(
+                f"{res_team.raw_name}: Đội hình có biến động lớn gần đây (độ ổn định đội hình {team_stats.roster_continuity:.0%}), giảm độ tin cậy mô hình."
+            )
+
+    label: ReliabilityLabel = "high" if reliability >= 0.72 else ("medium" if reliability >= 0.45 else "low")
+    low_data_warning = reliability < 0.55 or min_sample < 5 or res_a.method == "unresolved" or res_b.method == "unresolved"
+
     if sample_a < 5:
         warnings.append(f"Dữ liệu lịch sử của {res_a.raw_name} mỏng ({sample_a} ván) — hệ thống co về xác suất thị trường.")
     if sample_b < 5:

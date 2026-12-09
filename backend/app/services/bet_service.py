@@ -4,6 +4,7 @@ from __future__ import annotations
 import importlib
 import inspect
 import json
+import math
 from datetime import datetime, timezone
 from typing import Any
 
@@ -65,9 +66,12 @@ async def _find_context(
                     if sid == selection_id:
                         sel_info = {
                             "market_name_vi": m.get("market_name_vi") or m.get("name") or "",
+                            "market_type": m.get("market_type") or "",
+                            "market_category": m.get("market_category") or "main",
                             "round_label": m.get("round_label") or m.get("round") or "Toàn trận",
                             "selection_name_vi": s.get("name_vi") or s.get("name") or "",
                             "decimal_odds": float(s.get("decimal_odds") or s.get("odds") or 1.0),
+                            "implied_prob_devig": float(s["implied_prob_devig"]) if s.get("implied_prob_devig") is not None else None,
                             "is_suspended": bool(m.get("is_suspended", False) or s.get("is_suspended", False)),
                             "min_stake_k": float(s.get("min_stake_k", 10.0)),
                             "max_stake_k": float(s.get("max_stake_k", 1000.0)),
@@ -137,46 +141,67 @@ async def preview_bet(session: AsyncSession, req: BetPreviewRequest) -> dict[str
     }
 
 
-async def place_bet(session: AsyncSession, req: BetPlaceRequest, *, notify_live_telegram: bool = False) -> dict[str, Any]:
+async def place_bet(
+    session: AsyncSession,
+    req: BetPlaceRequest,
+    *,
+    notify_live_telegram: bool = False,
+    source: str = "manual",
+) -> Any:
     cfg = get_config_store().settings
     is_live = req.mode == "live" or not req.dry_run
     if is_live and (req.mode != "live" or req.dry_run or not req.confirm_live or not cfg.allow_live_execution):
         raise HTTPException(status_code=403, detail="Chế độ ĐẶT CƯỢC THẬT (LIVE) chưa được bật hoặc thiếu confirm_live.")
 
+    enforce_int_stake = is_live or source == "auto_bet"
+    effective_stake_k = float(math.floor(req.stake_k)) if enforce_int_stake else round(float(req.stake_k), 2)
+    if effective_stake_k <= 0:
+        raise HTTPException(status_code=400, detail="Tiền cược phải lớn hơn 0 K.")
+
     prev = await preview_bet(
         session,
         BetPreviewRequest(
             match_id=req.match_id, market_id=req.market_id, selection_id=req.selection_id,
-            expected_odds=req.expected_odds, stake_k=req.stake_k, signal_id=req.signal_id,
+            expected_odds=req.expected_odds, stake_k=effective_stake_k, signal_id=req.signal_id,
         ),
     )
     if prev["is_suspended"]:
         return JSONResponse(status_code=409, content={"detail": "Kèo đang bị tạm khóa trên Raybet", "live_odds": prev["live_odds"]})
     if abs(prev["odds_drift_pct"]) > req.max_odds_drift_pct:
         return JSONResponse(status_code=409, content={"detail": f"Odds thay đổi {prev['odds_drift_pct']:+.2f}% vượt ngưỡng {req.max_odds_drift_pct:.1f}%", "live_odds": prev["live_odds"]})
+    min_stake_floor = max(float(prev["min_stake_k"]), 34.0) if enforce_int_stake else float(prev["min_stake_k"])
     safe_cap = min(prev["max_stake_k"], cfg.max_single_stake_k)
-    if req.stake_k < prev["min_stake_k"] or req.stake_k > safe_cap:
-        raise HTTPException(status_code=400, detail=f"Tiền cược {req.stake_k} K ngoài phạm vi [{prev['min_stake_k']}, {safe_cap}] K")
-    if is_live and prev["account_balance_k"] > 0 and req.stake_k > prev["account_balance_k"]:
+    if effective_stake_k < min_stake_floor or effective_stake_k > safe_cap:
+        raise HTTPException(status_code=400, detail=f"Tiền cược {effective_stake_k:g} K ngoài phạm vi [{min_stake_floor:g}, {safe_cap:g}] K")
+    if is_live and prev["account_balance_k"] > 0 and effective_stake_k > prev["account_balance_k"]:
         raise HTTPException(status_code=400, detail=f"Số dư không đủ ({prev['account_balance_k']} K)")
 
-    match, pred, _ = await _find_context(session, req.match_id, req.market_id, req.selection_id, req.signal_id)
+    match, pred, sel_info = await _find_context(session, req.match_id, req.market_id, req.selection_id, req.signal_id)
     now = datetime.now(timezone.utc)
     bet_id = f"{'bet_live' if is_live else 'bet_dry'}_{now.strftime('%Y%m%d_%H%M%S_%f')[:21]}"
-    raybet_order_id, raw_resp = await _execute_live_if_armed(is_live, req, float(prev["live_odds"]))
+    raybet_order_id, raw_resp = await _execute_live_if_armed(is_live, req, float(prev["live_odds"]), effective_stake_k)
 
     exec_odds = float(prev["live_odds"])
-    payout_k = round(req.stake_k * exec_odds, 2)
+    payout_k = round(effective_stake_k * exec_odds, 2)
     match_label = f"{match.team_home} vs {match.team_away}" if match else (f"{pred.team_a} vs {pred.team_b}" if pred else req.match_id)
+    market_type = pred.market_type if pred else str(sel_info.get("market_type") or "")
+    market_category = pred.market_category if pred else str(sel_info.get("market_category") or "main")
+    devig_at_bet = (
+        round(float(pred.implied_prob_devig), 4)
+        if pred is not None
+        else (round(float(sel_info["implied_prob_devig"]), 4) if sel_info.get("implied_prob_devig") is not None else None)
+    )
     rec = BetLedgerRecord(
         bet_id=bet_id, signal_id=req.signal_id or "", match_id=req.match_id, market_id=req.market_id,
         selection_id=req.selection_id, match_label=match_label,
         tournament=match.tournament_name if match else (pred.tournament_name if pred else ""),
         round_label=prev["round_label"], market_name_vi=prev["market_name_vi"],
-        selection_name_vi=prev["selection_name_vi"], mode="live" if is_live else "dry_run",
-        stake_k=req.stake_k, expected_odds=req.expected_odds, executed_odds=exec_odds,
+        selection_name_vi=prev["selection_name_vi"], market_type=market_type,
+        market_category=market_category, source=source, mode="live" if is_live else "dry_run",
+        stake_k=effective_stake_k, expected_odds=req.expected_odds, executed_odds=exec_odds,
         potential_payout_k=payout_k, win_prob_at_bet=pred.win_prob if pred else round(1.0 / exec_odds, 4),
-        ev_pct_at_bet=prev["updated_ev_pct"], tier=pred.tier if pred else "B", status="pending",
+        ev_pct_at_bet=prev["updated_ev_pct"], implied_prob_devig_at_bet=devig_at_bet,
+        tier=pred.tier if pred else "B", status="pending",
         profit_k=0.0, raybet_order_id=raybet_order_id,
         raw_response_json=json.dumps(raw_resp, ensure_ascii=False, default=str), placed_at=now,
     )
@@ -201,13 +226,14 @@ async def place_bet(session: AsyncSession, req: BetPlaceRequest, *, notify_live_
                 tier=rec.tier,
                 today_staked_k=risk.today_staked_k,
                 daily_max_stake_k=risk.daily_max_stake_k,
-                source="1-CLICK",
+                source="AUTO-BET" if source == "auto_bet" else "1-CLICK",
             )
         except Exception:
             pass
-    msg = f"Đã đặt cược LIVE {req.stake_k:g} K @ {exec_odds:.2f}" if is_live else f"Đã ghi nhận đơn Dry-Run {req.stake_k:g} K @ {exec_odds:.2f} (Không trừ tiền thật)"
+    msg = f"Đã đặt cược LIVE {effective_stake_k:g} K @ {exec_odds:.2f}" if is_live else f"Đã ghi nhận đơn Dry-Run {effective_stake_k:g} K @ {exec_odds:.2f} (Không trừ tiền thật)"
     return {
         "bet_id": rec.bet_id, "raybet_order_id": rec.raybet_order_id, "mode": rec.mode,
+        "source": rec.source,
         "status": "placed_live" if is_live else "placed_dry_run", "match_label": rec.match_label,
         "round_label": rec.round_label, "market_name_vi": rec.market_name_vi,
         "selection_name_vi": rec.selection_name_vi, "stake_k": round(rec.stake_k, 2),
@@ -218,7 +244,7 @@ async def place_bet(session: AsyncSession, req: BetPlaceRequest, *, notify_live_
 
 
 async def _execute_live_if_armed(
-    is_live: bool, req: BetPlaceRequest, live_odds: float
+    is_live: bool, req: BetPlaceRequest, live_odds: float, stake_k: float
 ) -> tuple[str | None, dict[str, Any]]:
     if not is_live:
         return None, {"simulated": True}
@@ -231,7 +257,7 @@ async def _execute_live_if_armed(
         live_res = await _maybe_await(
             bettor.place_bet(
                 match_id=req.match_id, market_id=req.market_id, selection_id=req.selection_id,
-                stake_k=req.stake_k, expected_odds=live_odds, dry_run=False, allow_live_execution=True,
+                stake_k=stake_k, expected_odds=live_odds, dry_run=False, allow_live_execution=True,
             )
         )
         raw = live_res.model_dump() if hasattr(live_res, "model_dump") else (live_res if isinstance(live_res, dict) else {"result": str(live_res)})

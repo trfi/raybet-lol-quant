@@ -145,22 +145,34 @@ def race_to_k_joint(ctx: MatchQuantitativeContext, k_target: int, kill_dist: Map
     return {k: v / tot for k, v in outcomes.items()}
 
 
+def _normalized_role_shares(raw: list[float] | tuple[float, ...] | None, fallback: tuple[float, ...]) -> tuple[float, ...]:
+    if raw and len(raw) == 5:
+        vals = [max(0.005, float(v)) for v in raw]
+        tot = sum(vals)
+        if tot > 0:
+            return tuple(v / tot for v in vals)
+    return fallback
+
+
 def max_player_stat_over_prob(ctx: MatchQuantitativeContext, kill_dist: MapKillDistribution, line: float, stat: str = "kills", scale: float = 1.0) -> float:
     k_floor = math.floor(line)
     if k_floor < 0:
         return 0.995
-    shares = _ROLE_KILL_SHARES if stat == "kills" else _ROLE_DEATH_SHARES
-    team_means = (
-        (kill_dist.mean_kills_a * scale, kill_dist.mean_kills_b * scale)
-        if stat == "kills"
-        else (kill_dist.mean_kills_b * scale, kill_dist.mean_kills_a * scale)
-    )
+    if stat == "kills":
+        shares_a = _normalized_role_shares(ctx.team_a.role_kill_shares, _ROLE_KILL_SHARES)
+        shares_b = _normalized_role_shares(ctx.team_b.role_kill_shares, _ROLE_KILL_SHARES)
+        team_specs = ((kill_dist.mean_kills_a * scale, shares_a), (kill_dist.mean_kills_b * scale, shares_b))
+    else:
+        shares_a = _normalized_role_shares(ctx.team_a.role_death_shares, _ROLE_DEATH_SHARES)
+        shares_b = _normalized_role_shares(ctx.team_b.role_death_shares, _ROLE_DEATH_SHARES)
+        team_specs = ((kill_dist.mean_kills_b * scale, shares_a), (kill_dist.mean_kills_a * scale, shares_b))
+
     quantiles = np.linspace(0.15, 0.85, 5)
     g_factors = gamma_dist.ppf(quantiles, a=8.0, scale=1.0 / 8.0)
     cdf_all_below = 0.0
     for g in g_factors:
         prod_cdf = 1.0
-        for t_mu in team_means:
+        for t_mu, shares in team_specs:
             for sh in shares:
                 mu_p = max(0.15, t_mu * sh * g)
                 r_p = 4.8 if stat == "kills" else 5.5

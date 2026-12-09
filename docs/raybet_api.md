@@ -14,10 +14,10 @@ Raybet's Vietnamese portal (`https://www.rbvn6.com`) separates account/wallet op
    - Public market endpoints require only header `lang: vi_VN`. Authenticated endpoints (`/user`, `/order`, `/detail`) add `Authorization: Bearer <userToken.JWT>` and `Pragma: no-cache`.
    - Returns JSON envelopes with `code == 200` and payload in `result`.
 
-3. **Real-Time SocketCluster Push** (`wss://vncfsocket.365raylines.com:443/socketcluster/`):
-   - Public channels `match.list` and `match.<match_id>` stream incremental odds deltas (`last_update` epoch comparisons).
-   - Private channel `R.<user_id>` (authenticated by emitting `user.login` with `JWT`) pushes settlement notifications (`guess.win`, `guess.refund`).
-   - Why HTTP polling + pre-bet live verification was chosen for our backend pipeline: pre-match analysis runs on scheduled 5-minute intervals and re-verifies live `/v2/odds` immediately prior to every slip preview or placement, eliminating persistent WebSocket state drift while supporting rotating HTTP/SOCKS proxies cleanly.
+3. **Opt-In Real-Time SocketCluster Push** (wss://vncfsocket.365raylines.com:443/socketcluster/):
+   - Public channels match.list and match.<match_id> stream incremental odds deltas (last_update epoch comparisons).
+   - Private channel R.<user_id> (authenticated via #handshake and user.login with JWT) pushes settlement notifications (guess.win, guess.refund).
+   - Pre-match scanning still relies on scheduled HTTP polling plus pre-bet live /v2/odds verification to avoid persistent WebSocket odds drift across rotating proxies. When socketcluster_enabled is turned on in runtime settings and websockets is installed, RaybetSocketListener (backend/providers/raybet/socket_listener.py) maintains a resilient private R.<user_id> listener with #1/#2 keepalive and exponential backoff to trigger immediate settlement via settle_single_bet_by_order_id / auto_settle_pending_bets.
 
 ## Authentication Lifecycle, Dokploy Env Fallback & Hot Token Updater
 

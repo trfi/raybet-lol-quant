@@ -48,7 +48,7 @@ class PipelineState:
         }
     )
     account_balance_k: float | None = None
-    account_session_valid: bool = False
+    account_session_valid: bool | None = None
     token_expires_in_sec: int | None = None
     account_last_synced_at: str | None = None
 

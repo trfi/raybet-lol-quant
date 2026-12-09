@@ -99,6 +99,32 @@ export interface AppConfig {
   telegram_notify_on_bet: boolean;
   telegram_notify_on_expiry: boolean;
   telegram_notify_on_risk: boolean;
+  telegram_daily_digest_enabled: boolean;
+  telegram_commands_enabled: boolean;
+  correlation_haircut_enabled: boolean;
+  correlation_haircut_factor: number;
+  auto_bet_min_mins_before_start: number;
+  auto_bet_max_hours_before_start: number;
+  auto_sync_bankroll: boolean;
+  bankroll_min_floor_k: number;
+  bankroll_max_cap_k: number;
+  steam_move_threshold_pct: number;
+  steam_move_window_min: number;
+  steam_block_adverse_autobet: boolean;
+  socketcluster_enabled: boolean;
+  snapshot_retention_days: number;
+}
+
+export type RuntimeConfig = AppConfig;
+export type ConfigPatch = Partial<AppConfig>;
+
+export interface DbBackupResponse {
+  ok?: boolean;
+  backup_path?: string;
+  filename?: string;
+  size_bytes?: number;
+  pruned_count?: number;
+  message?: string;
 }
 
 export interface AuthStatusResponse {
@@ -121,6 +147,7 @@ export interface AutoBetDecision {
   mode: BetMode;
   outcome: 'placed' | 'skipped' | 'blocked';
   reason_vi: string;
+  correlation_group?: string;
 }
 
 export interface AutoBetStatusResponse {
@@ -138,6 +165,10 @@ export interface AutoBetStatusResponse {
     allowed_tiers: ('S' | 'A' | 'B')[];
     skip_low_reliability: boolean;
     min_reliability: number;
+    correlation_haircut_enabled?: boolean;
+    correlation_haircut_factor?: number;
+    time_window_min_mins?: number;
+    time_window_max_hours?: number;
   };
   paused_reason: string | null;
   today_date_vn: string;
@@ -227,12 +258,19 @@ export interface AiUsageResponse {
   recent_logs: AiUsageLogItem[];
 }
 
+export type SignalSortBy = 'score' | 'win_prob' | 'ev_pct' | 'start_time';
+export type BacktestMode = 'walk_forward' | 'replay';
+
 export interface SignalsFilterState {
   minWinProb: number;
   minEvPct: number;
   category: 'all' | 'main' | 'prop';
   tiers: string[];
   viewMode: 'cards' | 'table';
+  sortBy: SignalSortBy;
+  search: string;
+  tournament: string;
+  hideLowData: boolean;
 }
 
 export interface SignalItem {
@@ -270,6 +308,8 @@ export interface SignalItem {
   data_reliability_label: ReliabilityLabel;
   reasoning_vi: string;
   warnings: string[];
+  already_placed?: boolean;
+  placed_modes?: string[];
 }
 
 export interface SignalsResponse {
@@ -512,6 +552,33 @@ export interface BetLedgerItem {
   tier: SignalTier;
   placed_at: string;
   settled_at: string | null;
+  closing_odds?: number | null;
+  closing_devig_prob?: number | null;
+  clv_pct?: number | null;
+  market_type?: string;
+  market_category?: string;
+  source?: string;
+}
+
+export interface LedgerBreakdownRow {
+  key: string;
+  label: string;
+  bets: number;
+  won: number;
+  lost: number;
+  hit_rate: number;
+  staked_k: number;
+  profit_k: number;
+  roi_pct: number;
+  avg_clv_pct: number | null;
+}
+
+export interface BetLedgerBreakdowns {
+  by_tier: LedgerBreakdownRow[];
+  by_category: LedgerBreakdownRow[];
+  by_market_type: LedgerBreakdownRow[];
+  by_tournament: LedgerBreakdownRow[];
+  by_source: LedgerBreakdownRow[];
 }
 
 export interface BetLedgerResponse {
@@ -526,6 +593,8 @@ export interface BetLedgerResponse {
     net_profit_k: number;
     roi_pct: number;
     avg_odds: number;
+    avg_clv_pct?: number | null;
+    clv_sample_count?: number;
   };
   equity_curve: {
     date: string;
@@ -533,11 +602,13 @@ export interface BetLedgerResponse {
     cumulative_roi_pct: number;
     bets_count: number;
   }[];
+  breakdowns?: BetLedgerBreakdowns;
   items: BetLedgerItem[];
 }
 
 export interface BacktestResponse {
   run_id: string;
+  mode?: BacktestMode | string;
   created_at: string;
   sample_matches: number;
   sample_bets: number;
@@ -546,6 +617,9 @@ export interface BacktestResponse {
   overall_hit_rate: number;
   overall_roi_pct: number;
   max_drawdown_pct: number;
+  avg_clv_pct?: number | null;
+  suggested_temperature?: number | null;
+  suggested_weights?: Record<string, number> | null;
   tier_breakdown: {
     tier: SignalTier;
     bets: number;

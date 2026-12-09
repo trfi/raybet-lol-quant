@@ -1,6 +1,7 @@
 """TypeSafe AI System One (Jev jev-latest) calibrated probabilistic evaluation client."""
 from __future__ import annotations
 
+from collections import OrderedDict
 from dataclasses import dataclass, field
 import hashlib
 import json
@@ -13,8 +14,49 @@ from backend.config import load_jev_credentials
 from backend.engine.schemas import EngineMatchInput, MatchQuantitativeContext, ProviderHealthResult
 from backend.engine.usage_tracker import AiUsageEvent, emit_usage_event, estimate_usage_cost, extract_api_reported_cost
 
-_CACHE: dict[str, tuple[float, "JevBatchEvaluation"]] = {}
+_CACHE: OrderedDict[str, tuple[float, "JevBatchEvaluation"]] = OrderedDict()
 _CACHE_TTL_SEC = 600.0
+_CACHE_MAXSIZE = 512
+
+_LAST_SUCCESS_AT: float = 0.0
+_LAST_SUCCESS_MODEL: str = ""
+_LAST_SUCCESS_LATENCY_MS: int = 0
+_LAST_SUCCESS_FINGERPRINT: str = ""
+_HEALTH_REUSE_TTL_SEC = 1800.0
+
+
+def _quantize(val: float, step: float) -> float:
+    return round(round(float(val) / step) * step, 4)
+
+
+def _cache_get(key: str) -> "JevBatchEvaluation | None":
+    entry = _CACHE.get(key)
+    if entry is None:
+        return None
+    if (time.time() - entry[0]) >= _CACHE_TTL_SEC:
+        _CACHE.pop(key, None)
+        return None
+    _CACHE.move_to_end(key)
+    return entry[1]
+
+
+def _cache_set(key: str, val: "JevBatchEvaluation") -> None:
+    now = time.time()
+    expired = [k for k, (ts, _) in _CACHE.items() if (now - ts) >= _CACHE_TTL_SEC]
+    for k in expired:
+        _CACHE.pop(k, None)
+    _CACHE[key] = (now, val)
+    _CACHE.move_to_end(key)
+    while len(_CACHE) > _CACHE_MAXSIZE:
+        _CACHE.popitem(last=False)
+
+
+def _mark_jev_success(model: str, latency_ms: int, fingerprint: str) -> None:
+    global _LAST_SUCCESS_AT, _LAST_SUCCESS_MODEL, _LAST_SUCCESS_LATENCY_MS, _LAST_SUCCESS_FINGERPRINT
+    _LAST_SUCCESS_AT = time.time()
+    _LAST_SUCCESS_MODEL = model
+    _LAST_SUCCESS_LATENCY_MS = latency_ms
+    _LAST_SUCCESS_FINGERPRINT = fingerprint
 
 
 @dataclass
@@ -45,9 +87,29 @@ class JevClient:
     def is_configured(self) -> bool:
         return bool(self.api_key)
 
-    async def check_health(self) -> ProviderHealthResult:
+    def _client_fingerprint(self) -> str:
+        raw = f"{self.base_url}|{self.model}|{self.api_key}"
+        return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:16]
+
+    async def check_health(self, force_ping: bool = False) -> ProviderHealthResult:
         if not self.is_configured:
             return ProviderHealthResult(provider="jev", status="unconfigured", latency_ms=0, message="Missing TypeSafe API key")
+        now = time.time()
+        fp = self._client_fingerprint()
+        if (
+            not force_ping
+            and _LAST_SUCCESS_AT > 0.0
+            and (now - _LAST_SUCCESS_AT) < _HEALTH_REUSE_TTL_SEC
+            and (not _LAST_SUCCESS_FINGERPRINT or _LAST_SUCCESS_FINGERPRINT == fp)
+        ):
+            mdl = _LAST_SUCCESS_MODEL or self.model
+            return ProviderHealthResult(
+                provider="jev",
+                status="healthy",
+                latency_ms=_LAST_SUCCESS_LATENCY_MS,
+                model=mdl,
+                message=f"TypeSafe Jev {mdl} ready (cached)",
+            )
         t0 = time.perf_counter()
         try:
             async with httpx.AsyncClient(timeout=12.0) as client:
@@ -64,6 +126,7 @@ class JevClient:
             if resp.status_code == 200:
                 body = resp.json()
                 resolved_model = str(body.get("model", self.model))
+                _mark_jev_success(resolved_model, ms, fp)
                 await _record_jev_usage(body, resp.headers, resolved_model, "healthcheck", "", 1, ms)
                 return ProviderHealthResult(provider="jev", status="healthy", latency_ms=ms, model=resolved_model, message=f"TypeSafe Jev {resolved_model} ready")
             return ProviderHealthResult(provider="jev", status="degraded", latency_ms=ms, model=self.model, message=f"Jev HTTP {resp.status_code}")
@@ -86,10 +149,10 @@ class JevClient:
         if not questions:
             return JevBatchEvaluation(available=False)
 
-        cache_key = hashlib.sha256(json.dumps({"m": self.model, "s": state, "q": questions}, sort_keys=True).encode("utf-8")).hexdigest()
-        cached = _CACHE.get(cache_key)
-        if cached and (time.time() - cached[0]) < _CACHE_TTL_SEC:
-            return cached[1]
+        cache_key = _build_jev_cache_key(self.model, state, questions)
+        cached = _cache_get(cache_key)
+        if cached is not None:
+            return cached
 
         t0 = time.perf_counter()
         try:
@@ -105,6 +168,7 @@ class JevClient:
 
             body = resp.json()
             resolved_model = str(body.get("model", self.model))
+            _mark_jev_success(resolved_model, ms, self._client_fingerprint())
             await _record_jev_usage(body, resp.headers, resolved_model, "match_eval", match.match_id, len(questions), ms)
 
             answers = body.get("answers", {})
@@ -127,7 +191,7 @@ class JevClient:
                     market_probs[mid] = [v / tot for v in raw_vec]
 
             out = JevBatchEvaluation(available=True, model_version=resolved_model, latency_ms=ms, reliability_score=rel_score, market_probs=market_probs)
-            _CACHE[cache_key] = (time.time(), out)
+            _cache_set(cache_key, out)
             return out
         except Exception as exc:
             ms = int((time.perf_counter() - t0) * 1000)
@@ -156,6 +220,23 @@ async def _record_jev_usage(body: dict[str, Any], headers: Any, model: str, call
             latency_ms=latency_ms,
         )
     )
+
+
+def _build_jev_cache_key(model: str, state: dict[str, Any], questions: dict[str, Any]) -> str:
+    q_markets = [
+        {
+            **m,
+            "devig_p": [_quantize(x, 0.02) for x in m.get("devig_p", [])],
+            "stat_p": [_quantize(x, 0.02) for x in m.get("stat_p", [])],
+        }
+        for m in state.get("markets", [])
+    ]
+    q_state = {
+        **state,
+        "data_reliability": _quantize(float(state.get("data_reliability", 0.0)), 0.02),
+        "markets": q_markets,
+    }
+    return hashlib.sha256(json.dumps({"m": model, "s": q_state, "q": questions}, sort_keys=True).encode("utf-8")).hexdigest()
 
 
 def _build_jev_state(match: EngineMatchInput, ctx: MatchQuantitativeContext, markets: list[dict[str, Any]]) -> dict[str, Any]:

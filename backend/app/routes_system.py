@@ -1,18 +1,19 @@
 """System status, health check, pipeline trigger, SSE stream, and config routes."""
 from __future__ import annotations
 
+import asyncio
 import importlib
 import inspect
 import json
 from typing import Any
 
-from fastapi import APIRouter
+from fastapi import APIRouter, HTTPException
 from fastapi.responses import StreamingResponse
 
 from backend.app.schemas import ConfigPatchRequest, PipelineRunRequest
 from backend.app.services.usage_service import get_ai_usage_summary
 from backend.config import get_config_store, load_raybet_credentials
-from backend.db.engine import get_session
+from backend.db.engine import backup_sqlite_db, get_session
 from backend.db.repository import list_matches, list_predictions, save_runtime_settings
 from backend.notifications.telegram import get_telegram_notifier
 from backend.scheduler.adapters import check_all_providers_health
@@ -41,13 +42,18 @@ async def get_system_status() -> dict[str, Any]:
     avg_ev_pct = round(sum(p.ev_pct for p in top_n) / len(top_n), 2) if top_n else 0.0
 
     balance_k = state.account_balance_k if state.account_balance_k is not None else creds.cached_balance_k
+    session_valid = (
+        bool(creds.is_configured)
+        if state.account_session_valid is None
+        else bool(state.account_session_valid)
+    )
     return {
         "server_time": iso_now(),
         "account": {
             "username": creds.username or "truongfiu",
             "balance_k": round(balance_k, 2),
             "currency": "VND_K",
-            "session_valid": state.account_session_valid or creds.is_configured,
+            "session_valid": session_valid,
             "token_expires_in_sec": state.token_expires_in_sec,
             "last_synced_at": state.account_last_synced_at or state.last_run_at,
         },
@@ -82,7 +88,11 @@ async def get_system_status() -> dict[str, Any]:
 @router.post("/system/refresh-auth")
 async def refresh_auth_and_health() -> dict[str, Any]:
     bus = get_event_bus()
-    account, providers = await check_all_providers_health()
+    sig = inspect.signature(check_all_providers_health)
+    if "force_ai_ping" in sig.parameters:
+        account, providers = await check_all_providers_health(force_ai_ping=True)
+    else:
+        account, providers = await check_all_providers_health()
     bus.state.providers = providers
     bus.state.account_balance_k = float(account.get("balance_k") or 0.0)
     bus.state.account_session_valid = bool(account.get("session_valid", False))
@@ -103,6 +113,15 @@ async def refresh_auth_and_health() -> dict[str, Any]:
         "account": account,
         "providers": {k: v.to_dict() for k, v in providers.items()},
     }
+
+
+@router.post("/system/backup")
+async def trigger_db_backup() -> dict[str, Any]:
+    cfg = get_config_store().settings
+    try:
+        return await asyncio.to_thread(backup_sqlite_db, cfg.db_path)
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
 
 
 @router.post("/pipeline/run", status_code=202)

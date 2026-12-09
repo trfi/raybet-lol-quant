@@ -4,6 +4,7 @@ import type {
   AuthLoginResponse,
   AuthStatusResponse,
   AutoBetStatusResponse,
+  BacktestMode,
   BacktestResponse,
   BetLedgerItem,
   BetLedgerResponse,
@@ -11,6 +12,8 @@ import type {
   BetPlaceResponse,
   BetPreviewRequest,
   BetPreviewResponse,
+  ConfigPatch,
+  DbBackupResponse,
   LlmModelsResponse,
   MatchDetailResponse,
   MatchesResponse,
@@ -129,6 +132,11 @@ export const api = {
       body: JSON.stringify(body),
     }),
 
+  triggerDbBackup: () =>
+    requestJson<DbBackupResponse>('/api/system/backup', {
+      method: 'POST',
+    }),
+
   runPipeline: (forceRefreshStats = false) =>
     requestJson<{ run_id: string; status: string; started_at: string; message: string }>('/api/pipeline/run', {
       method: 'POST',
@@ -152,7 +160,7 @@ export const api = {
 
   getConfig: () => requestJson<AppConfig>('/api/config'),
 
-  updateConfig: (patch: Partial<AppConfig>) =>
+  updateConfig: (patch: ConfigPatch) =>
     requestJson<AppConfig>('/api/config', {
       method: 'PATCH',
       body: JSON.stringify(patch),
@@ -174,6 +182,9 @@ export const api = {
     market_category?: 'all' | 'main' | 'prop';
     tiers?: string[];
     sort_by?: string;
+    search?: string;
+    tournament?: string;
+    hide_low_data?: boolean;
   }) => {
     const q = new URLSearchParams();
     if (params.min_win_prob !== undefined) q.set('min_win_prob', String(params.min_win_prob));
@@ -181,6 +192,9 @@ export const api = {
     if (params.market_category) q.set('market_category', params.market_category);
     if (params.tiers && params.tiers.length > 0) q.set('tiers', params.tiers.join(','));
     if (params.sort_by) q.set('sort_by', params.sort_by);
+    if (params.search && params.search.trim()) q.set('search', params.search.trim());
+    if (params.tournament && params.tournament.trim()) q.set('tournament', params.tournament.trim());
+    if (params.hide_low_data) q.set('hide_low_data', 'true');
     return requestJson<SignalsResponse>(`/api/signals?${q.toString()}`);
   },
 
@@ -215,7 +229,44 @@ export const api = {
   getBetLedger: (mode: 'all' | 'dry_run' | 'live' = 'all', status = 'all') =>
     requestJson<BetLedgerResponse>(`/api/bets?mode=${mode}&status=${status}`),
 
+  downloadBetsCsv: async (mode: 'all' | 'dry_run' | 'live' = 'all', status = 'all'): Promise<void> => {
+    const token = getAuthToken();
+    const headers: Record<string, string> = {};
+    if (token) headers.Authorization = `Bearer ${token}`;
+
+    const q = new URLSearchParams({ mode, status });
+    const res = await fetch(`/api/bets/export.csv?${q.toString()}`, { headers });
+
+    if (res.status === 401) {
+      setAuthToken(null);
+      unauthorizedListeners.forEach((fn) => fn());
+    }
+
+    if (!res.ok) {
+      const text = await res.text().catch(() => '');
+      throw new ApiError(text || `HTTP ${res.status}`, res.status, text);
+    }
+
+    const blob = await res.blob();
+    const disposition = res.headers.get('Content-Disposition') ?? '';
+    const match = disposition.match(/filename="?([^";]+)"?/i);
+    const filename = match?.[1] ?? `raybet-bets-${mode}-${new Date().toISOString().slice(0, 10)}.csv`;
+
+    const objectUrl = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = objectUrl;
+    link.download = filename;
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    URL.revokeObjectURL(objectUrl);
+  },
+
   getLatestBacktest: () => requestJson<BacktestResponse>('/api/backtest/latest'),
 
-  runBacktest: () => requestJson<BacktestResponse>('/api/backtest/run', { method: 'POST' }),
+  runBacktest: (mode: BacktestMode = 'walk_forward') =>
+    requestJson<BacktestResponse>('/api/backtest/run', {
+      method: 'POST',
+      body: JSON.stringify({ mode }),
+    }),
 };

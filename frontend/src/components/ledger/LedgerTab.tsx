@@ -1,10 +1,11 @@
 import { useCallback, useEffect, useState } from 'react';
-import { CheckCircle2, Play, RefreshCw } from 'lucide-react';
+import { CheckCircle2, Download, Play, RefreshCw } from 'lucide-react';
 import { api, ApiError } from '../../api/client';
-import type { BacktestResponse, BetLedgerItem, BetLedgerResponse } from '../../types/api';
-import { formatK, formatOdds, formatPct, formatSignedPct } from '../../utils/format';
+import type { BacktestMode, BacktestResponse, BetLedgerItem, BetLedgerResponse } from '../../types/api';
+import { clvTextClass, formatClv, formatK, formatOdds, formatPct, formatSignedPct } from '../../utils/format';
 import { BacktestTierTable } from './BacktestTierTable';
 import { BetHistoryTable } from './BetHistoryTable';
+import { LedgerBreakdownPanel } from './LedgerBreakdownPanel';
 import { LedgerCharts } from './LedgerCharts';
 
 interface LedgerTabProps {
@@ -14,10 +15,12 @@ interface LedgerTabProps {
 
 export function LedgerTab({ refreshTick, onBetMutated }: LedgerTabProps) {
   const [modeFilter, setModeFilter] = useState<'all' | 'dry_run' | 'live'>('all');
+  const [backtestMode, setBacktestMode] = useState<BacktestMode>('walk_forward');
   const [ledger, setLedger] = useState<BetLedgerResponse | null>(null);
   const [backtest, setBacktest] = useState<BacktestResponse | null>(null);
   const [loading, setLoading] = useState(true);
   const [runningBt, setRunningBt] = useState(false);
+  const [exportingCsv, setExportingCsv] = useState(false);
   const [busyBetId, setBusyBetId] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -43,12 +46,26 @@ export function LedgerTab({ refreshTick, onBetMutated }: LedgerTabProps) {
   const handleRunBacktest = async () => {
     setRunningBt(true);
     setError(null);
+    setNotice(null);
     try {
-      setBacktest(await api.runBacktest());
+      setBacktest(await api.runBacktest(backtestMode));
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Chạy backtest thất bại');
     } finally {
       setRunningBt(false);
+    }
+  };
+
+  const handleExportCsv = async () => {
+    setExportingCsv(true);
+    setError(null);
+    try {
+      await api.downloadBetsCsv(modeFilter, 'all');
+      setNotice('Đã tải xuống tệp CSV sổ lệnh cược.');
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Xuất CSV thất bại');
+    } finally {
+      setExportingCsv(false);
     }
   };
 
@@ -111,15 +128,47 @@ export function LedgerTab({ refreshTick, onBetMutated }: LedgerTabProps) {
           ))}
         </div>
 
-        <button
-          type="button"
-          onClick={handleRunBacktest}
-          disabled={runningBt}
-          className="flex items-center gap-1.5 rounded-lg border border-cyan-500/40 bg-cyan-500/15 px-3.5 py-2 text-xs font-semibold text-cyan-200 transition hover:bg-cyan-500/25 disabled:opacity-50"
-        >
-          {runningBt ? <RefreshCw className="h-3.5 w-3.5 animate-spin" /> : <Play className="h-3.5 w-3.5" />}
-          <span>{runningBt ? 'Đang chạy Backtest...' : 'Chạy Backtest Walk-Forward'}</span>
-        </button>
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={handleExportCsv}
+            disabled={exportingCsv}
+            className="flex items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-900 px-3 py-2 text-xs font-semibold text-slate-200 transition hover:border-cyan-500/40 hover:text-cyan-200 disabled:opacity-50"
+          >
+            <Download className="h-3.5 w-3.5" />
+            <span>{exportingCsv ? 'Đang xuất...' : 'Xuất CSV'}</span>
+          </button>
+
+          <div className="flex rounded-lg border border-slate-800 bg-slate-950 p-0.5 text-xs">
+            {(
+              [
+                { id: 'walk_forward', label: 'Walk-Forward Lịch Sử' },
+                { id: 'replay', label: 'Replay Odds Raybet Thật' },
+              ] as const
+            ).map((opt) => (
+              <button
+                key={opt.id}
+                type="button"
+                onClick={() => setBacktestMode(opt.id)}
+                className={`rounded-md px-2.5 py-1.5 font-semibold transition ${
+                  backtestMode === opt.id ? 'bg-slate-800 text-cyan-300' : 'text-slate-400 hover:text-white'
+                }`}
+              >
+                {opt.label}
+              </button>
+            ))}
+          </div>
+
+          <button
+            type="button"
+            onClick={handleRunBacktest}
+            disabled={runningBt}
+            className="flex items-center gap-1.5 rounded-lg border border-cyan-500/40 bg-cyan-500/15 px-3.5 py-2 text-xs font-semibold text-cyan-200 transition hover:bg-cyan-500/25 disabled:opacity-50"
+          >
+            {runningBt ? <RefreshCw className="h-3.5 w-3.5 animate-spin" /> : <Play className="h-3.5 w-3.5" />}
+            <span>{runningBt ? 'Đang chạy Backtest...' : 'Chạy Backtest'}</span>
+          </button>
+        </div>
       </div>
 
       {notice && (
@@ -134,7 +183,7 @@ export function LedgerTab({ refreshTick, onBetMutated }: LedgerTabProps) {
       )}
 
       {ledger && (
-        <div className="grid grid-cols-2 gap-3 lg:grid-cols-5">
+        <div className="grid grid-cols-2 gap-3 md:grid-cols-3 xl:grid-cols-6">
           <div className="rounded-xl border border-slate-800 bg-[#0e1622] p-3">
             <div className="text-[11px] text-slate-400">Tổng Số Đơn</div>
             <div className="mt-1 font-mono-num text-xl font-bold text-white">{ledger.summary.total_bets}</div>
@@ -176,10 +225,26 @@ export function LedgerTab({ refreshTick, onBetMutated }: LedgerTabProps) {
               {formatSignedPct(ledger.summary.roi_pct, 1)}
             </div>
           </div>
+          <div className="rounded-xl border border-slate-800 bg-[#0e1622] p-3">
+            <div className="text-[11px] text-slate-400">CLV Trung Bình</div>
+            <div
+              className={`mt-1 font-mono-num text-xl font-bold ${
+                (ledger.summary.clv_sample_count ?? 0) > 0
+                  ? clvTextClass(ledger.summary.avg_clv_pct)
+                  : 'text-slate-400'
+              }`}
+            >
+              {(ledger.summary.clv_sample_count ?? 0) > 0 ? formatClv(ledger.summary.avg_clv_pct) : 'N/A'}
+            </div>
+            <div className="text-[11px] text-slate-400">
+              {ledger.summary.clv_sample_count ?? 0} mẫu có giá đóng cửa
+            </div>
+          </div>
         </div>
       )}
 
       <LedgerCharts ledger={ledger} backtest={backtest} />
+      <LedgerBreakdownPanel breakdowns={ledger?.breakdowns} />
       {backtest && <BacktestTierTable backtest={backtest} />}
       <BetHistoryTable
         items={ledger?.items ?? []}

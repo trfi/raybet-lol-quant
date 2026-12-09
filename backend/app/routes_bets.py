@@ -5,6 +5,7 @@ from datetime import datetime, timezone
 from typing import Any
 
 from fastapi import APIRouter, HTTPException, Query
+from fastapi.responses import Response
 
 from backend.app.schemas import (
     BacktestRunRequest,
@@ -15,9 +16,10 @@ from backend.app.schemas import (
 from backend.app.serializers import serialize_bet
 from backend.app.services.backtest_service import get_latest_backtest, run_backtest_job
 from backend.app.services.bet_service import place_bet, preview_bet
-from backend.app.services.ledger_service import get_bet_ledger
+from backend.app.services.ledger_service import export_bets_csv, get_bet_ledger
 from backend.db.engine import get_session
 from backend.db.models import BetLedgerRecord
+from backend.db.repository import stamp_closing_lines_for_match
 
 router = APIRouter(prefix="/api", tags=["bets"])
 
@@ -43,6 +45,20 @@ async def get_bets(
         return await get_bet_ledger(session, mode=mode, status=status)
 
 
+@router.get("/bets/export.csv")
+async def get_bets_export_csv(
+    mode: str = Query(default="all"),
+    status: str = Query(default="all"),
+) -> Response:
+    async with get_session() as session:
+        csv_text = await export_bets_csv(session, mode=mode, status=status)
+    return Response(
+        content=csv_text.encode("utf-8"),
+        media_type="text/csv; charset=utf-8",
+        headers={"Content-Disposition": 'attachment; filename="raybet_bets.csv"'},
+    )
+
+
 @router.post("/bets/{bet_id}/cancel")
 async def cancel_bet(bet_id: str) -> dict[str, Any]:
     async with get_session() as session:
@@ -63,6 +79,8 @@ async def cancel_bet(bet_id: str) -> dict[str, Any]:
         rec.profit_k = 0.0
         rec.settled_at = datetime.now(timezone.utc)
         await session.flush()
+        if rec.closing_odds is None:
+            await stamp_closing_lines_for_match(session, rec.match_id)
         return serialize_bet(rec)
 
 
@@ -81,6 +99,8 @@ async def settle_bet(bet_id: str, req: BetSettleRequest) -> dict[str, Any]:
             rec.profit_k = 0.0
         rec.settled_at = datetime.now(timezone.utc)
         await session.flush()
+        if rec.closing_odds is None:
+            await stamp_closing_lines_for_match(session, rec.match_id)
         return serialize_bet(rec)
 
 
@@ -96,6 +116,7 @@ async def post_backtest_run(req: BacktestRunRequest | None = None) -> dict[str, 
     async with get_session() as session:
         return await run_backtest_job(
             session,
+            mode=body.mode,
             max_matches=body.max_matches,
             min_win_prob=body.min_win_prob,
             min_ev_pct=body.min_ev_pct,

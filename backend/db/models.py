@@ -54,6 +54,8 @@ class MarketSnapshotRecord(Base):
     decimal_odds: Mapped[float] = mapped_column(Float, default=1.0)
     implied_prob_devig: Mapped[float] = mapped_column(Float, default=0.5)
     overround: Mapped[float] = mapped_column(Float, default=0.0)
+    is_opening: Mapped[bool] = mapped_column(Boolean, default=False)
+    is_closing: Mapped[bool] = mapped_column(Boolean, default=False)
     captured_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
 
@@ -127,6 +129,9 @@ class BetLedgerRecord(Base):
     round_label: Mapped[str] = mapped_column(String(32), default="Toàn trận")
     market_name_vi: Mapped[str] = mapped_column(String(256), default="")
     selection_name_vi: Mapped[str] = mapped_column(String(256), default="")
+    market_type: Mapped[str] = mapped_column(String(64), default="")
+    market_category: Mapped[str] = mapped_column(String(32), default="main")
+    source: Mapped[str] = mapped_column(String(16), default="manual")
     mode: Mapped[str] = mapped_column(String(16), default="dry_run", index=True)
     stake_k: Mapped[float] = mapped_column(Float, default=0.0)
     expected_odds: Mapped[float] = mapped_column(Float, default=1.0)
@@ -134,6 +139,10 @@ class BetLedgerRecord(Base):
     potential_payout_k: Mapped[float] = mapped_column(Float, default=0.0)
     win_prob_at_bet: Mapped[float] = mapped_column(Float, default=0.0)
     ev_pct_at_bet: Mapped[float] = mapped_column(Float, default=0.0)
+    implied_prob_devig_at_bet: Mapped[float | None] = mapped_column(Float, nullable=True)
+    closing_odds: Mapped[float | None] = mapped_column(Float, nullable=True)
+    closing_devig_prob: Mapped[float | None] = mapped_column(Float, nullable=True)
+    clv_pct: Mapped[float | None] = mapped_column(Float, nullable=True)
     tier: Mapped[str] = mapped_column(String(16), default="B")
     status: Mapped[str] = mapped_column(String(32), default="pending", index=True)
     profit_k: Mapped[float] = mapped_column(Float, default=0.0)
@@ -199,3 +208,23 @@ class AiUsageLogRecord(Base):
     cost_source: Mapped[str] = mapped_column(String(32), default="estimated")
     latency_ms: Mapped[int] = mapped_column(Integer, default=0)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, index=True)
+
+
+class AutoBetDecisionRecord(Base):
+    __tablename__ = "auto_bet_decisions"
+    __table_args__ = (
+        Index("ix_autobet_decisions_timestamp", "timestamp"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    timestamp: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    match_id: Mapped[str] = mapped_column(String(64), default="", index=True)
+    match_name: Mapped[str] = mapped_column(String(256), default="")
+    selection_label: Mapped[str] = mapped_column(String(256), default="")
+    tier: Mapped[str] = mapped_column(String(16), default="")
+    odds: Mapped[float] = mapped_column(Float, default=1.0)
+    stake_k: Mapped[float] = mapped_column(Float, default=0.0)
+    mode: Mapped[str] = mapped_column(String(16), default="dry_run")
+    outcome: Mapped[str] = mapped_column(String(32), default="skipped")
+    reason_vi: Mapped[str] = mapped_column(Text, default="")
+    correlation_group: Mapped[str] = mapped_column(String(64), default="")

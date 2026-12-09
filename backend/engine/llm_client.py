@@ -1,6 +1,7 @@
 """OpenAI-compatible reasoning LLM client with dynamic runtime model selection and usage tracking."""
 from __future__ import annotations
 
+from collections import OrderedDict
 from dataclasses import dataclass, field
 import hashlib
 import json
@@ -14,8 +15,57 @@ from backend.engine.llm_models import DEFAULT_LLM_MODEL, PREFERRED_LLM_MODELS, l
 from backend.engine.schemas import EngineMatchInput, MatchQuantitativeContext, ProviderHealthResult
 from backend.engine.usage_tracker import AiUsageEvent, emit_usage_event, estimate_usage_cost, extract_api_reported_cost
 
-_LLM_CACHE: dict[str, tuple[float, "LlmBatchEvaluation"]] = {}
+_LLM_CACHE: OrderedDict[str, tuple[float, "LlmBatchEvaluation"]] = OrderedDict()
 _LLM_CACHE_TTL_SEC = 600.0
+_LLM_CACHE_MAXSIZE = 512
+
+_DISAMBIG_CACHE: OrderedDict[tuple[str, str, tuple[str, ...]], tuple[float, str | None]] = OrderedDict()
+_DISAMBIG_CACHE_TTL_SEC = 86400.0
+_DISAMBIG_CACHE_MAXSIZE = 512
+
+
+def _quantize(val: float, step: float) -> float:
+    return round(round(float(val) / step) * step, 4)
+
+
+def _lru_get(cache: OrderedDict[Any, tuple[float, Any]], key: Any, ttl_sec: float) -> tuple[bool, Any]:
+    entry = cache.get(key)
+    if entry is None:
+        return False, None
+    if (time.time() - entry[0]) >= ttl_sec:
+        cache.pop(key, None)
+        return False, None
+    cache.move_to_end(key)
+    return True, entry[1]
+
+
+def _lru_set(cache: OrderedDict[Any, tuple[float, Any]], key: Any, value: Any, maxsize: int, ttl_sec: float) -> None:
+    now = time.time()
+    expired = [k for k, (ts, _) in cache.items() if (now - ts) >= ttl_sec]
+    for k in expired:
+        cache.pop(k, None)
+    cache[key] = (now, value)
+    cache.move_to_end(key)
+    while len(cache) > maxsize:
+        cache.popitem(last=False)
+
+
+def _build_llm_cache_key(model: str, payload_summary: dict[str, Any]) -> str:
+    q_cands = []
+    for c in payload_summary.get("candidates", []):
+        qc = dict(c)
+        if "odds" in qc and qc["odds"] is not None:
+            qc["odds"] = _quantize(float(qc["odds"]), 0.05)
+        for prob_key in ("devig_prob", "devig_p", "stat_prob", "stat_p", "pre_ensemble_prob"):
+            if prob_key in qc and qc[prob_key] is not None:
+                qc[prob_key] = _quantize(float(qc[prob_key]), 0.02)
+        q_cands.append(qc)
+    q_payload = {
+        **payload_summary,
+        "data_reliability": _quantize(float(payload_summary.get("data_reliability", 0.0)), 0.02),
+        "candidates": q_cands,
+    }
+    return hashlib.sha256(json.dumps({"model": model, "p": q_payload}, sort_keys=True).encode("utf-8")).hexdigest()
 
 
 @dataclass
@@ -100,10 +150,10 @@ class LlmClient:
             "pre_10m_kills": {"team_a": round(ctx.team_a.pre_10m_kills_avg, 2), "team_b": round(ctx.team_b.pre_10m_kills_avg, 2)},
             "candidates": candidate_picks[:12],
         }
-        cache_key = hashlib.sha256(json.dumps({"model": active_model, "p": payload_summary}, sort_keys=True).encode("utf-8")).hexdigest()
-        cached = _LLM_CACHE.get(cache_key)
-        if cached and (time.time() - cached[0]) < _LLM_CACHE_TTL_SEC:
-            return cached[1]
+        cache_key = _build_llm_cache_key(active_model, payload_summary)
+        hit, cached = _lru_get(_LLM_CACHE, cache_key, _LLM_CACHE_TTL_SEC)
+        if hit:
+            return cached
 
         user_prompt = (
             "Analyze this pre-match League of Legends dataset and return a strict JSON object with keys: "
@@ -156,11 +206,77 @@ class LlmClient:
                     anomaly_warning_vi=str(parsed.get("anomaly_warning_vi") or "").strip(),
                     market_notes=notes,
                 )
-                _LLM_CACHE[cache_key] = (time.time(), out)
+                _lru_set(_LLM_CACHE, cache_key, out, _LLM_CACHE_MAXSIZE, _LLM_CACHE_TTL_SEC)
                 return out
             except Exception:
                 continue
         return LlmBatchEvaluation(available=False, latency_ms=0, error="llm_request_failed")
+
+    async def disambiguate_team_name(
+        self,
+        raw_name: str,
+        tournament: str,
+        candidates: list[str],
+    ) -> str | None:
+        clean_raw = (raw_name or "").strip()
+        clean_tourn = (tournament or "").strip()
+        clean_cands = [c.strip() for c in dict.fromkeys(candidates or []) if c and c.strip()][:8]
+        if not self.is_configured or not clean_raw or not clean_cands:
+            return None
+
+        cache_key = (clean_raw.lower(), clean_tourn.lower(), tuple(clean_cands))
+        hit, cached_val = _lru_get(_DISAMBIG_CACHE, cache_key, _DISAMBIG_CACHE_TTL_SEC)
+        if hit:
+            return cached_val
+
+        prompt = (
+            "Select the single matching canonical League of Legends team from Candidates for the sportsbook Raw team name, "
+            "or null if none refer to the same team.\n"
+            f"Raw team: {clean_raw}\n"
+            f"Tournament: {clean_tourn or 'Unknown'}\n"
+            f"Candidates: {json.dumps(clean_cands, ensure_ascii=False)}\n"
+            'Output strict JSON only: {"matched": "<exact candidate string or null>"}'
+        )
+        cand_by_lower = {c.lower(): c for c in clean_cands}
+        active_model = self.model
+        models_to_try = [active_model] + [m for m in PREFERRED_LLM_MODELS[:2] if m != active_model]
+        for cand_model in models_to_try:
+            t0 = time.perf_counter()
+            try:
+                async with httpx.AsyncClient(timeout=min(15.0, self.timeout_sec)) as client:
+                    resp = await client.post(
+                        f"{self.base_url}/chat/completions",
+                        headers={"Authorization": f"Bearer {self.api_key}", "Content-Type": "application/json"},
+                        json={
+                            "model": cand_model,
+                            "messages": [
+                                {"role": "system", "content": "You resolve esports team names. Output valid JSON only."},
+                                {"role": "user", "content": prompt},
+                            ],
+                            "response_format": {"type": "json_object"},
+                            "reasoning_effort": "low",
+                        },
+                    )
+                ms = int((time.perf_counter() - t0) * 1000)
+                if resp.status_code != 200:
+                    continue
+                body = resp.json()
+                resolved_model = str(body.get("model") or cand_model)
+                await _record_llm_usage(body, resp.headers, resolved_model, "", ms)
+                parsed = json.loads(body["choices"][0]["message"]["content"])
+                picked = parsed.get("matched")
+                resolved: str | None = None
+                if isinstance(picked, str):
+                    p_str = picked.strip()
+                    if p_str in clean_cands:
+                        resolved = p_str
+                    elif p_str.lower() in cand_by_lower:
+                        resolved = cand_by_lower[p_str.lower()]
+                _lru_set(_DISAMBIG_CACHE, cache_key, resolved, _DISAMBIG_CACHE_MAXSIZE, _DISAMBIG_CACHE_TTL_SEC)
+                return resolved
+            except Exception:
+                continue
+        return None
 
 
 async def _record_llm_usage(body: dict[str, Any], headers: Any, model: str, match_id: str, latency_ms: int) -> None:

@@ -76,6 +76,9 @@ class TeamQuantitativeStats(BaseModel):
     max_player_kills_avg: float = 6.8
     max_player_deaths_avg: float = 5.2
     roster_stability: float = 0.75
+    roster_continuity: float = 1.0
+    role_kill_shares: list[float] = Field(default_factory=lambda: [0.21, 0.22, 0.27, 0.25, 0.05])
+    role_death_shares: list[float] = Field(default_factory=lambda: [0.21, 0.21, 0.18, 0.17, 0.23])
     players: list[PlayerRoleStats] = Field(default_factory=list)
 
 

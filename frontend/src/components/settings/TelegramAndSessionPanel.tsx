@@ -187,6 +187,27 @@ export function TelegramAndSessionPanel({
             />
             <span>Báo khi chạm Daily Stop-Loss hoặc trần vốn ngày</span>
           </label>
+          <label className="flex items-center gap-2">
+            <input
+              type="checkbox"
+              checked={config.telegram_daily_digest_enabled ?? true}
+              onChange={(e) => onConfigPatch({ telegram_daily_digest_enabled: e.target.checked })}
+              className="accent-sky-400"
+            />
+            <span>Báo cáo tổng kết ngày 23:55 UTC+7 (P&amp;L, Hit Rate, CLV, chi phí AI)</span>
+          </label>
+          <label className="flex items-center gap-2">
+            <input
+              type="checkbox"
+              checked={config.telegram_commands_enabled ?? false}
+              onChange={(e) => onConfigPatch({ telegram_commands_enabled: e.target.checked })}
+              className="accent-sky-400"
+            />
+            <span>
+              Bật lệnh điều khiển 2 chiều (<code>/status</code>, <code>/pnl</code>, <code>/bets</code>,{' '}
+              <code>/pause</code>, <code>/resume</code>)
+            </span>
+          </label>
         </div>
       </section>
 

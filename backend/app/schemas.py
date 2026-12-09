@@ -33,12 +33,26 @@ class ConfigPatchRequest(BaseModel):
     auto_bet_min_reliability: float | None = Field(default=None, ge=0.0, le=1.0)
     auto_bet_min_win_prob: float | None = Field(default=None, ge=0.0, le=0.95)
     auto_bet_min_ev_pct: float | None = Field(default=None, ge=-50.0, le=100.0)
+    correlation_haircut_enabled: bool | None = None
+    correlation_haircut_factor: float | None = Field(default=None, ge=0.2, le=1.0)
+    auto_bet_min_mins_before_start: int | None = Field(default=None, ge=0, le=1440)
+    auto_bet_max_hours_before_start: float | None = Field(default=None, ge=0.0, le=168.0)
+    auto_sync_bankroll: bool | None = None
+    bankroll_min_floor_k: float | None = Field(default=None, gt=0.0)
+    bankroll_max_cap_k: float | None = Field(default=None, gt=0.0)
+    steam_move_threshold_pct: float | None = Field(default=None, ge=1.0, le=50.0)
+    steam_move_window_min: int | None = Field(default=None, ge=5, le=240)
+    steam_block_adverse_autobet: bool | None = None
     telegram_enabled: bool | None = None
     telegram_bot_token: str | None = None
     telegram_chat_id: str | None = None
     telegram_notify_on_bet: bool | None = None
     telegram_notify_on_expiry: bool | None = None
     telegram_notify_on_risk: bool | None = None
+    telegram_daily_digest_enabled: bool | None = None
+    telegram_commands_enabled: bool | None = None
+    socketcluster_enabled: bool | None = None
+    snapshot_retention_days: int | None = Field(default=None, ge=1, le=365)
 
 
 class RaybetCredentialsUpdateRequest(BaseModel):
@@ -75,6 +89,7 @@ class BetSettleRequest(BaseModel):
 
 
 class BacktestRunRequest(BaseModel):
+    mode: Literal["walk_forward", "replay"] = "walk_forward"
     max_matches: int = Field(default=200, ge=10, le=2000)
     min_win_prob: float | None = Field(default=None, ge=0.0, le=0.95)
     min_ev_pct: float | None = None

@@ -28,19 +28,33 @@ const DEFAULT_FILTERS: SignalsFilterState = {
   category: 'all',
   tiers: ['S', 'A', 'B'],
   viewMode: 'cards',
+  sortBy: 'score',
+  search: '',
+  tournament: '',
+  hideLowData: false,
 };
+
+const VALID_SORT_BY = new Set(['score', 'win_prob', 'ev_pct', 'start_time']);
 
 function loadSavedFilters(): SignalsFilterState {
   try {
     const raw = window.localStorage.getItem(FILTERS_STORAGE_KEY);
     if (!raw) return DEFAULT_FILTERS;
     const parsed = JSON.parse(raw) as Partial<SignalsFilterState>;
+    const sortBy =
+      typeof parsed.sortBy === 'string' && VALID_SORT_BY.has(parsed.sortBy)
+        ? (parsed.sortBy as SignalsFilterState['sortBy'])
+        : DEFAULT_FILTERS.sortBy;
     return {
       minWinProb: typeof parsed.minWinProb === 'number' ? parsed.minWinProb : DEFAULT_FILTERS.minWinProb,
       minEvPct: typeof parsed.minEvPct === 'number' ? parsed.minEvPct : DEFAULT_FILTERS.minEvPct,
       category: parsed.category === 'main' || parsed.category === 'prop' ? parsed.category : 'all',
       tiers: Array.isArray(parsed.tiers) && parsed.tiers.length > 0 ? parsed.tiers : DEFAULT_FILTERS.tiers,
       viewMode: parsed.viewMode === 'table' ? 'table' : 'cards',
+      sortBy,
+      search: '',
+      tournament: '',
+      hideLowData: typeof parsed.hideLowData === 'boolean' ? parsed.hideLowData : DEFAULT_FILTERS.hideLowData,
     };
   } catch {
     return DEFAULT_FILTERS;
@@ -74,6 +88,14 @@ export default function App() {
   const [toast, setToast] = useState<string | null>(null);
   const lastCompletedRunRef = useRef<string | null>(null);
   const sawRunningEventRef = useRef(false);
+  const scanFallbackTimerRef = useRef<number | null>(null);
+
+  const clearScanFallbackTimer = useCallback(() => {
+    if (scanFallbackTimerRef.current !== null) {
+      window.clearTimeout(scanFallbackTimerRef.current);
+      scanFallbackTimerRef.current = null;
+    }
+  }, []);
 
   const checkAuth = useCallback(() => {
     api
@@ -100,7 +122,16 @@ export default function App() {
   const handleFiltersChange = useCallback((next: SignalsFilterState) => {
     setSignalsFilters(next);
     try {
-      window.localStorage.setItem(FILTERS_STORAGE_KEY, JSON.stringify(next));
+      const persisted = {
+        minWinProb: next.minWinProb,
+        minEvPct: next.minEvPct,
+        category: next.category,
+        tiers: next.tiers,
+        viewMode: next.viewMode,
+        sortBy: next.sortBy,
+        hideLowData: next.hideLowData,
+      };
+      window.localStorage.setItem(FILTERS_STORAGE_KEY, JSON.stringify(persisted));
     } catch {
       // Ignore storage quota errors
     }
@@ -120,12 +151,13 @@ export default function App() {
     const unsub = api.subscribePipelineEvents((evt) => {
       if (evt.message === 'heartbeat') return;
       setPipelineEvent(evt);
-      const isDone = evt.stage === 'idle' || evt.progress_pct >= 100;
+      const isDone = evt.stage === 'idle' || evt.stage === 'error' || evt.progress_pct >= 100;
       if (!isDone) {
         sawRunningEventRef.current = true;
         setScanning(true);
         return;
       }
+      clearScanFallbackTimer();
       setScanning(false);
       const runKey = evt.run_id || evt.timestamp || '';
       if (sawRunningEventRef.current && runKey && lastCompletedRunRef.current !== runKey) {
@@ -136,10 +168,11 @@ export default function App() {
       }
     });
     return () => {
+      clearScanFallbackTimer();
       window.clearInterval(timer);
       unsub();
     };
-  }, [authChecked, authenticated, loadStatus]);
+  }, [authChecked, authenticated, loadStatus, clearScanFallbackTimer]);
 
   useEffect(() => {
     if (!toast) return;
@@ -192,16 +225,21 @@ export default function App() {
   };
 
   const handleManualScan = async () => {
+    clearScanFallbackTimer();
+    sawRunningEventRef.current = true;
     setScanning(true);
     try {
       const res = await api.runPipeline(false);
       setToast(res.message);
-      window.setTimeout(() => {
+      scanFallbackTimerRef.current = window.setTimeout(() => {
+        setScanning(false);
         loadStatus();
         setRefreshTick((t) => t + 1);
-        setScanning(false);
-      }, 2500);
+        scanFallbackTimerRef.current = null;
+      }, 90000);
     } catch (err) {
+      clearScanFallbackTimer();
+      sawRunningEventRef.current = false;
       setScanning(false);
       setToast(err instanceof Error ? err.message : 'Không thể khởi chạy quét kèo');
     }

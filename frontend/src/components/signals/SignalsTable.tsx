@@ -1,6 +1,14 @@
-import { ArrowUpRight } from 'lucide-react';
+import { ArrowUpRight, CheckCircle2 } from 'lucide-react';
 import type { BetMode, BetTarget, SignalItem } from '../../types/api';
-import { formatK, formatOdds, formatPct, formatSignedPct, formatTimeVi, tierBadgeClass } from '../../utils/format';
+import {
+  formatK,
+  formatOdds,
+  formatPct,
+  formatPlacedModesLabel,
+  formatSignedPct,
+  formatTimeVi,
+  tierBadgeClass,
+} from '../../utils/format';
 import { signalToBetTarget } from './SignalCard';
 
 interface SignalsTableProps {
@@ -54,11 +62,17 @@ export function SignalsTable({ signals, betMode, onSelectBet, onInspectMatch }: 
                 </div>
               </td>
               <td className="px-3 py-2.5">
-                <div className="flex items-center gap-1.5">
+                <div className="flex flex-wrap items-center gap-1.5">
                   <span className="rounded bg-slate-800 px-1.5 py-0.5 text-[10px] font-semibold text-cyan-300">
                     {s.round_label}
                   </span>
                   <span className="font-semibold text-white">{s.selection_name_vi}</span>
+                  {s.already_placed && (
+                    <span className="inline-flex items-center gap-1 rounded-full border border-amber-400/50 bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-bold text-amber-200">
+                      <CheckCircle2 className="h-2.5 w-2.5 text-amber-300" />
+                      <span>{formatPlacedModesLabel(s.placed_modes)}</span>
+                    </span>
+                  )}
                 </div>
                 <div className="mt-0.5 text-[11px] text-slate-400">{s.market_name_vi}</div>
               </td>

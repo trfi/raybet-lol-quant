@@ -15,6 +15,8 @@ from backend.config import (
 )
 from backend.scheduler.events import ProviderHealth, iso_now
 
+_LOL_STATS_CACHE: dict[str, Any] = {}
+
 
 def _try_import(module_path: str) -> Any | None:
     try:
@@ -25,6 +27,55 @@ def _try_import(module_path: str) -> Any | None:
 
 async def _maybe_await(val: Any) -> Any:
     return await val if inspect.isawaitable(val) else val
+
+
+def _build_llm_disambiguator() -> Any | None:
+    eng_mod = _try_import("backend.engine")
+    if eng_mod is None:
+        return None
+    try:
+        get_eng = getattr(eng_mod, "get_engine", None)
+        llm_client = getattr(get_eng(), "llm", None) if callable(get_eng) else None
+        if llm_client is None:
+            llm_cls = getattr(eng_mod, "LlmClient", None)
+            llm_client = llm_cls() if llm_cls is not None else None
+        fn = getattr(llm_client, "disambiguate_team_name", None)
+        return fn if callable(fn) else None
+    except Exception:
+        return None
+
+
+def get_lol_stats_service(proxy_url: str | None = None) -> Any | None:
+    """Return a cached LolStatsService singleton per proxy_url with LLM disambiguator wired."""
+    mod = _try_import("backend.providers.lol_stats")
+    if mod is None:
+        return None
+    svc_cls = getattr(mod, "LolStatsService", None)
+    if svc_cls is None:
+        return None
+
+    key = (proxy_url or "").strip()
+    cached = _LOL_STATS_CACHE.get(key)
+    if cached is not None:
+        return cached
+
+    kwargs: dict[str, Any] = {"proxy_url": proxy_url or None}
+    disambiguator = _build_llm_disambiguator()
+    if disambiguator is not None:
+        try:
+            sig = inspect.signature(svc_cls.__init__)
+            if "llm_disambiguator" in sig.parameters:
+                kwargs["llm_disambiguator"] = disambiguator
+        except Exception:
+            pass
+
+    svc = svc_cls(**kwargs)
+    _LOL_STATS_CACHE[key] = svc
+    return svc
+
+
+def clear_lol_stats_service_cache() -> None:
+    _LOL_STATS_CACHE.clear()
 
 
 async def fetch_raybet_prematch_matches(include_props: bool = True) -> tuple[list[Any], ProviderHealth]:
@@ -62,17 +113,12 @@ async def enrich_match_historical_stats(
     match_id: str = "",
     force_refresh: bool = False,
 ) -> tuple[Any | None, ProviderHealth]:
-    """Fetch MatchHistoricalContext via backend.providers.lol_stats.LolStatsService."""
+    """Fetch MatchHistoricalContext via cached backend.providers.lol_stats.LolStatsService."""
     t0 = time.perf_counter()
-    mod = _try_import("backend.providers.lol_stats")
-    if mod is None:
-        return None, ProviderHealth("unconfigured", 0, "Module backend.providers.lol_stats chưa sẵn sàng", iso_now())
-
     proxy = get_config_store().effective_proxy()
     try:
-        svc_cls = getattr(mod, "LolStatsService", None)
-        if svc_cls is not None:
-            svc = svc_cls(proxy_url=proxy)
+        svc = get_lol_stats_service(proxy_url=proxy)
+        if svc is not None:
             ctx = await svc.get_match_context(
                 team_a,
                 team_b,
@@ -84,7 +130,7 @@ async def enrich_match_historical_stats(
             ms = int((time.perf_counter() - t0) * 1000)
             sources = ", ".join(getattr(ctx, "sources_used", []) or ["cache"])
             return ctx, ProviderHealth("healthy", ms, f"Nguồn dữ liệu: {sources}", iso_now())
-        return None, ProviderHealth("degraded", 0, "Không tìm thấy LolStatsService", iso_now())
+        return None, ProviderHealth("unconfigured", 0, "Module backend.providers.lol_stats chưa sẵn sàng", iso_now())
     except Exception as exc:
         ms = int((time.perf_counter() - t0) * 1000)
         return None, ProviderHealth("degraded", ms, f"Lỗi LoL Stats: {exc}", iso_now())
@@ -161,8 +207,8 @@ def _extract_predictions(res: Any) -> list[dict[str, Any]]:
     return [i.model_dump() if hasattr(i, "model_dump") else dict(i) for i in (items or [])]
 
 
-async def check_all_providers_health() -> tuple[dict[str, Any], dict[str, ProviderHealth]]:
-    """Validate Raybet account session/balance and live-check all 4 providers."""
+async def check_all_providers_health(force_ai_ping: bool = False) -> tuple[dict[str, Any], dict[str, ProviderHealth]]:
+    """Validate Raybet account session/balance and check all 4 providers (throttling Jev pings by default)."""
     creds = load_raybet_credentials()
     jev = load_jev_credentials()
     llm = load_llm_credentials()
@@ -204,18 +250,18 @@ async def check_all_providers_health() -> tuple[dict[str, Any], dict[str, Provid
             providers["raybet"] = ProviderHealth("degraded", int((time.perf_counter() - t0) * 1000), f"Lỗi xác thực Raybet: {exc}", iso_now())
 
     async def _check_lol() -> None:
-        lol_mod = _try_import("backend.providers.lol_stats")
-        if lol_mod is None or not hasattr(lol_mod, "LolStatsService"):
+        svc = get_lol_stats_service(proxy_url=proxy)
+        if svc is None:
             return
         try:
-            st = await lol_mod.LolStatsService(proxy_url=proxy).check_health()
+            st = await svc.check_health()
             providers["lol_stats"] = ProviderHealth(str(st.get("status", "healthy")), int(st.get("latency_ms", 0)), str(st.get("message", "LoL Stats online")), iso_now())
         except Exception as exc:
             providers["lol_stats"] = ProviderHealth("degraded", 0, f"Lỗi kiểm tra LoL Stats: {exc}", iso_now())
 
     async def _check_ai() -> None:
         eng_mod = _try_import("backend.engine")
-        if eng_mod is None or not hasattr(eng_mod, "check_ai_health"):
+        if eng_mod is None:
             return
         try:
             from backend.app.services.usage_service import install_usage_sink
@@ -223,7 +269,23 @@ async def check_all_providers_health() -> tuple[dict[str, Any], dict[str, Provid
         except Exception:
             pass
         try:
-            ai = await _maybe_await(eng_mod.check_ai_health())
+            ai: dict[str, Any] = {}
+            get_eng = getattr(eng_mod, "get_engine", None)
+            if callable(get_eng):
+                eng = get_eng()
+                chk = getattr(eng, "check_health", None)
+                if callable(chk):
+                    sig = inspect.signature(chk)
+                    if "force_ai_ping" in sig.parameters:
+                        raw_ai = await _maybe_await(chk(force_ai_ping=force_ai_ping))
+                    elif "force_ping" in sig.parameters:
+                        raw_ai = await _maybe_await(chk(force_ping=force_ai_ping))
+                    else:
+                        raw_ai = await _maybe_await(chk())
+                    ai = {k: (v.model_dump() if hasattr(v, "model_dump") else dict(v)) for k, v in (raw_ai or {}).items()}
+            elif hasattr(eng_mod, "check_ai_health"):
+                ai = await _maybe_await(eng_mod.check_ai_health())
+
             for key in ("jev", "llm"):
                 if isinstance(ai, dict) and key in ai:
                     item = ai[key]

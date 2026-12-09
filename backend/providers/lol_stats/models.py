@@ -127,6 +127,7 @@ class TeamAggregateStats(BaseModel):
     blue_games: int = 0
     red_games: int = 0
     elo_rating: float = 1500.0
+    glicko_rd: float = 140.0
     avg_kills_for: float = 13.0
     std_kills_for: float = 5.0
     avg_kills_against: float = 13.0
@@ -151,6 +152,11 @@ class TeamAggregateStats(BaseModel):
     surviving_champions_est: float = 3.2
     bo3_win_rate: float = 0.5
     bo5_win_rate: float = 0.5
+    role_kill_shares: list[float] = Field(default_factory=lambda: [0.21, 0.22, 0.27, 0.25, 0.05])
+    role_death_shares: list[float] = Field(default_factory=lambda: [0.21, 0.21, 0.18, 0.17, 0.23])
+    patch_version: str = ""
+    patch_games_count: int = 0
+    roster_continuity: float = 1.0
     active_roster: list[PlayerPropProfile] = Field(default_factory=list)
     recent_game_ids: list[str] = Field(default_factory=list)
 
@@ -220,6 +226,9 @@ class MatchHistoricalContext(BaseModel):
                     "support_avg_kills": round(self.team_a.support_avg_kills, 2),
                     "max_player_kills_avg": round(self.team_a.max_player_kills_avg, 2),
                     "max_player_deaths_avg": round(self.team_a.max_player_deaths_avg, 2),
+                    "roster_continuity": round(self.team_a.roster_continuity, 3),
+                    "patch_version": self.team_a.patch_version,
+                    "patch_games_count": self.team_a.patch_games_count,
                 },
                 "team_b": {
                     "win_rate_last_10": round(self.team_b.win_rate_last_10, 3),
@@ -235,6 +244,9 @@ class MatchHistoricalContext(BaseModel):
                     "support_avg_kills": round(self.team_b.support_avg_kills, 2),
                     "max_player_kills_avg": round(self.team_b.max_player_kills_avg, 2),
                     "max_player_deaths_avg": round(self.team_b.max_player_deaths_avg, 2),
+                    "roster_continuity": round(self.team_b.roster_continuity, 3),
+                    "patch_version": self.team_b.patch_version,
+                    "patch_games_count": self.team_b.patch_games_count,
                 },
             },
             "kill_distribution": [b.model_dump() for b in self.kill_distribution],

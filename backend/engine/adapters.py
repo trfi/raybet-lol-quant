@@ -150,9 +150,37 @@ def finalize_reliability(ctx: MatchQuantitativeContext, tournament: str = "") ->
     if is_caster_or_showmatch or (showmatch_flag and min(na, nb) < 5):
         rel = min(rel, 0.16)
     warnings = list(ctx.warnings)
+    team_a = ctx.team_a
+    team_b = ctx.team_b
+    for is_a, team in ((True, team_a), (False, team_b)):
+        if team.roster_continuity < 0.70:
+            has_warn = any(
+                "đội hình" in w.lower() and (team.team_name.lower() in w.lower() or "biến động lớn" in w.lower())
+                for w in warnings
+            )
+            if not has_warn:
+                mult = max(0.55, 0.55 + 0.45 * (team.roster_continuity / 0.70))
+                rel *= mult
+                warnings.append(
+                    f"{team.team_name}: Đội hình có biến động lớn gần đây (độ ổn định đội hình {team.roster_continuity:.0%}), giảm độ tin cậy mô hình."
+                )
+                inflated_rd = round(min(260.0, team.glicko_rd * (1.0 + (0.70 - team.roster_continuity) * 1.5)), 1)
+                if is_a:
+                    team_a = team.model_copy(update={"glicko_rd": inflated_rd})
+                else:
+                    team_b = team.model_copy(update={"glicko_rd": inflated_rd})
+
     if (showmatch_flag or rel < 0.25) and not any("dữ liệu" in w.lower() or "showmatch" in w.lower() for w in warnings):
         warnings.append("Giải showmatch / thiếu lịch sử thi đấu chuyên nghiệp: mô hình tự động co xác suất về tỷ lệ khử biên thị trường.")
-    return ctx.model_copy(update={"data_reliability": round(max(0.02, min(0.98, rel)), 4), "is_showmatch": showmatch_flag, "warnings": warnings})
+    return ctx.model_copy(
+        update={
+            "team_a": team_a,
+            "team_b": team_b,
+            "data_reliability": round(max(0.02, min(0.98, rel)), 4),
+            "is_showmatch": showmatch_flag,
+            "warnings": warnings,
+        }
+    )
 
 
 def _coerce_team(d: dict[str, Any], default_name: str, fallback_sample: Any) -> TeamQuantitativeStats:
@@ -178,12 +206,19 @@ def _coerce_team(d: dict[str, Any], default_name: str, fallback_sample: Any) -> 
         )
     std_kf = float(d.get("std_kills_for") or 0.0)
     std_tk = float(d.get("std_total_kills") or 0.0)
+    rc_raw = _try_float(d.get("roster_continuity"))
+    roster_cont = max(0.2, min(1.0, rc_raw)) if rc_raw is not None else 1.0
+    raw_rd = _try_float(d.get("glicko_rd"))
+    base_rd = raw_rd if raw_rd is not None else (75.0 if games >= 20 else (125.0 if games >= 8 else 190.0))
+    if raw_rd is None and roster_cont < 0.70:
+        base_rd = min(260.0, base_rd * (1.0 + (0.70 - roster_cont) * 1.5))
+
     return TeamQuantitativeStats(
         team_name=str(d.get("team_name") or d.get("name") or default_name),
         canonical_name=str(d.get("canonical_name") or d.get("resolved_name") or default_name),
         league_tier=int(d.get("league_tier") or 2),
         elo=float(d.get("elo") or d.get("elo_rating") or 1500.0),
-        glicko_rd=float(d.get("glicko_rd") or (75.0 if games >= 20 else (125.0 if games >= 8 else 190.0))),
+        glicko_rd=round(base_rd, 1),
         sample_games=games,
         effective_sample_size=float(d.get("effective_sample_size") or games),
         recent_win_rate=float(d.get("decayed_win_rate") or d.get("recent_win_rate") or d.get("win_rate_last_10") or d.get("win_rate") or 0.50),
@@ -202,8 +237,21 @@ def _coerce_team(d: dict[str, Any], default_name: str, fallback_sample: Any) -> 
         support_avg_kills=float(d.get("support_avg_kills") or 0.85),
         max_player_kills_avg=float(d.get("max_player_kills_avg") or 6.8),
         max_player_deaths_avg=float(d.get("max_player_deaths_avg") or 5.2),
+        roster_continuity=roster_cont,
+        role_kill_shares=_coerce_role_shares(d.get("role_kill_shares"), (0.21, 0.22, 0.27, 0.25, 0.05)),
+        role_death_shares=_coerce_role_shares(d.get("role_death_shares"), (0.21, 0.21, 0.18, 0.17, 0.23)),
         players=players,
     )
+
+
+def _coerce_role_shares(raw: Any, default: tuple[float, ...]) -> list[float]:
+    if isinstance(raw, (list, tuple)) and len(raw) == 5:
+        vals = [max(0.005, float(v)) for v in raw if _try_float(v) is not None]
+        if len(vals) == 5:
+            tot = sum(vals)
+            if tot > 0:
+                return [round(v / tot, 4) for v in vals]
+    return list(default)
 
 
 def _try_float(v: Any) -> float | None:

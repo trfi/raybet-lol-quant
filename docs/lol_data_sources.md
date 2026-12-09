@@ -37,15 +37,17 @@ Raybet frequently lists abbreviated tags or tournament-specific team names (such
 1. Curated Alias Table (CURATED_ALIASES): Maps known Raybet abbreviations with tournament-context awareness (for example WEG -> WE Gold, GBS -> Gaozi Black Sword, and OIG/PIG -> OIG (LCC Team) / PIG (LCC Team) when the tournament name indicates Caster/LCC).
 2. Leaguepedia TeamRedirects & Teams Directory: Queries Leaguepedia aliases and Short tags, plus active teams already observed in the matching tournament on Leaguepedia.
 3. Normalized Trigram + Sequence + Acronym Scoring (score_candidate): Strips parenthetical suffixes and generic org words (gaming, esports, prime), combines character trigram Jaccard similarity with SequenceMatcher ratio, detects acronym matches (make_acronym), and applies small tournament-context boosts.
-4. Optional LLM Disambiguation Hook (llm_disambiguator) & Liquipedia Fallback: When top fuzzy confidence falls in the ambiguous band [0.42, 0.78), callers may supply an async LLM disambiguation callback to pick among the top candidate names.
+4. LLM Disambiguation Hook (llm_disambiguator) & Liquipedia Fallback: When top fuzzy confidence falls in the ambiguous band [0.42, 0.78), backend/scheduler/adapters.py caches a singleton LolStatsService per proxy_url wired with LlmClient.disambiguate_team_name to resolve ambiguous team aliases cleanly.
 
 Any team with fewer than 5 games, an unresolved entity status, or a tournament matching showmatch/caster keywords (is_showmatch_tournament) is flagged with is_low_data=True / is_showmatch_or_amateur=True so downstream prediction models shrink aggressively toward de-vigged market odds.
 
 ## Aggregation & Prop Proxies (aggregator.py)
 
 build_match_historical_context produces a unified MatchHistoricalContext containing:
-- Time-decayed team form (45-day half-life), empirical Bayes shrinkage toward 0.50 (n0=6), blue/red side winrates, Elo rating, and analytical Bo3/Bo5 series winrates.
+- Time-decayed team form (45-day half-life) with patch-shift awareness: games on older major.minor patches decay faster (20-day half-life with 0.65 multiplier), recording patch_version and patch_games_count on TeamAggregateStats.
+- Empirical Bayes shrinkage toward 0.50 (n0=6), blue/red side winrates, Elo rating, Glicko RD, and analytical Bo3/Bo5 series winrates.
+- Roster continuity guard: _compute_roster_continuity compares the latest starting 5 against earlier games within 45 days (roster_continuity in [0.2, 1.0]). When continuity drops below 0.70 (2+ starter changes), aggregate_team_stats inflates glicko_rd, build_match_historical_context applies a downward reliability multiplier, and emits a Vietnamese roster-instability warning.
 - Combined expected total kills (mean, std) and discrete kill-bucket probabilities (<20, 20-24, 25-27, 28-32, >32).
 - Early-game metrics: Uses direct Riot/OE 10-minute kill counts when available (early_stats_source = "direct" or "hybrid"); otherwise derives pace-adjusted pre_10m_kills, first_to_5_kills_rate, and first_to_10_kills_rate proxies calibrated from First Blood %, kill share, and average game duration.
-- Role-level PlayerPropProfile entries computed from ScoreboardPlayers / OE player rows, directly powering Support Total Kills (support_avg_kills), Max Individual Player Kills (max_player_kills_avg), Max Individual Player Deaths (max_player_deaths_avg), and a winner-dominance surviving_champions_est proxy.
+- Role-level PlayerPropProfile entries and Empirical-Bayes shrunk role_kill_shares / role_death_shares ([TOP, JGL, MID, BOT, SUP]) computed from ScoreboardPlayers / OE player rows, powering Support Total Kills (support_avg_kills), Max Individual Player Kills (max_player_kills_avg), Max Individual Player Deaths (max_player_deaths_avg), team-specific order-statistic prop pricing in backend/engine/count_models.py, and winner-dominance surviving_champions_est.
 - Head-to-head series and map averages (build_h2h_summary) plus a 0.0-1.0 data_reliability score and Vietnamese warning messages.

@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { RefreshCw } from 'lucide-react';
 import { api } from '../../api/client';
 import type { BetMode, BetTarget, DashboardKpis, SignalItem, SignalsFilterState } from '../../types/api';
@@ -27,8 +27,15 @@ export function SignalsTab({
   onInspectMatch,
 }: SignalsTabProps) {
   const [signals, setSignals] = useState<SignalItem[]>([]);
+  const [knownTournaments, setKnownTournaments] = useState<string[]>([]);
+  const [debouncedSearch, setDebouncedSearch] = useState(filters.search);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    const timer = window.setTimeout(() => setDebouncedSearch(filters.search), 250);
+    return () => window.clearTimeout(timer);
+  }, [filters.search]);
 
   useEffect(() => {
     let active = true;
@@ -40,10 +47,20 @@ export function SignalsTab({
         min_ev_pct: filters.minEvPct,
         market_category: filters.category,
         tiers: filters.tiers,
-        sort_by: 'score',
+        sort_by: filters.sortBy,
+        search: debouncedSearch,
+        tournament: filters.tournament,
+        hide_low_data: filters.hideLowData,
       })
       .then((res) => {
-        if (active) setSignals(res.items);
+        if (!active) return;
+        setSignals(res.items);
+        if (!filters.tournament) {
+          const unique = Array.from(
+            new Set(res.items.map((item) => item.tournament).filter((t): t is string => Boolean(t))),
+          ).sort((a, b) => a.localeCompare(b));
+          setKnownTournaments(unique);
+        }
       })
       .catch((err) => {
         if (active) setError(err instanceof Error ? err.message : 'Không thể tải danh sách tín hiệu');
@@ -54,7 +71,26 @@ export function SignalsTab({
     return () => {
       active = false;
     };
-  }, [filters.minWinProb, filters.minEvPct, filters.category, filters.tiers, refreshTick]);
+  }, [
+    filters.minWinProb,
+    filters.minEvPct,
+    filters.category,
+    filters.tiers,
+    filters.sortBy,
+    debouncedSearch,
+    filters.tournament,
+    filters.hideLowData,
+    refreshTick,
+  ]);
+
+  const tournaments = useMemo(() => {
+    const merged = new Set(knownTournaments);
+    for (const s of signals) {
+      if (s.tournament) merged.add(s.tournament);
+    }
+    if (filters.tournament) merged.add(filters.tournament);
+    return Array.from(merged).sort((a, b) => a.localeCompare(b));
+  }, [knownTournaments, signals, filters.tournament]);
 
   const toggleTier = (t: string) => {
     const nextTiers = filters.tiers.includes(t)
@@ -75,11 +111,20 @@ export function SignalsTab({
         category={filters.category}
         tiers={filters.tiers}
         viewMode={filters.viewMode}
+        sortBy={filters.sortBy}
+        search={filters.search}
+        tournament={filters.tournament}
+        tournaments={tournaments}
+        hideLowData={filters.hideLowData}
         onMinWinProbChange={(minWinProb) => onFiltersChange({ ...filters, minWinProb })}
         onMinEvPctChange={(minEvPct) => onFiltersChange({ ...filters, minEvPct })}
         onCategoryChange={(category) => onFiltersChange({ ...filters, category })}
         onToggleTier={toggleTier}
         onViewModeChange={(viewMode) => onFiltersChange({ ...filters, viewMode })}
+        onSortByChange={(sortBy) => onFiltersChange({ ...filters, sortBy })}
+        onSearchChange={(search) => onFiltersChange({ ...filters, search })}
+        onTournamentChange={(tournament) => onFiltersChange({ ...filters, tournament })}
+        onHideLowDataChange={(hideLowData) => onFiltersChange({ ...filters, hideLowData })}
       />
 
       {error && (

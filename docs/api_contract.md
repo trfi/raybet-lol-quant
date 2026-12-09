@@ -144,12 +144,26 @@ Reads or updates runtime settings (persisted in SQLite settings table; never ret
   "auto_bet_min_reliability": 0.40,
   "auto_bet_min_win_prob": 0.62,
   "auto_bet_min_ev_pct": 3.0,
+  "correlation_haircut_enabled": true,
+  "correlation_haircut_factor": 0.7,
+  "auto_bet_min_mins_before_start": 0,
+  "auto_bet_max_hours_before_start": 0.0,
+  "auto_sync_bankroll": false,
+  "bankroll_min_floor_k": 50.0,
+  "bankroll_max_cap_k": 2000.0,
+  "steam_move_threshold_pct": 5.0,
+  "steam_move_window_min": 30,
+  "steam_block_adverse_autobet": true,
   "telegram_enabled": false,
   "telegram_bot_token": "****1234",
   "telegram_chat_id": "",
   "telegram_notify_on_bet": true,
   "telegram_notify_on_expiry": true,
-  "telegram_notify_on_risk": true
+  "telegram_notify_on_risk": true,
+  "telegram_daily_digest_enabled": true,
+  "telegram_commands_enabled": false,
+  "socketcluster_enabled": false,
+  "snapshot_retention_days": 21
 }
 ```
 
@@ -247,7 +261,23 @@ Returns aggregated token usage, question count, and USD cost across LLM and Type
 ```
 
 ### `POST /api/system/refresh-auth`
-Validates Raybet session/balance and tests connectivity for all 4 providers. Returns updated `account` and `providers` objects.
+Validates Raybet session/balance and tests connectivity for all 4 providers (passing `force_ai_ping=True` to Jev healthcheck). Returns updated `account` and `providers` objects. Note: when live validation explicitly fails (`account_session_valid = false`), `GET /api/system/status` always returns `session_valid: false` and never masks it with on-disk credential presence.
+
+### `POST /api/system/backup`
+Triggers an immediate SQLite online backup (`sqlite3 .backup` + `PRAGMA optimize`, pruning backups older than 7 days) under `backups/` next to the active SQLite database.
+
+Response (`200 OK`):
+```json
+{
+  "ok": true,
+  "backup_path": "/app/data/runtime/backups/raybet_backup_20261209_033000.sqlite3",
+  "filename": "raybet_backup_20261209_033000.sqlite3",
+  "size_bytes": 245760,
+  "pruned_count": 0,
+  "created_at": "2026-12-09T03:30:00Z",
+  "message": "Đã sao lưu SQLite thành công (raybet_backup_20261209_033000.sqlite3)"
+}
+```
 
 ---
 
@@ -261,6 +291,9 @@ Query parameters:
 - `tiers` (comma-separated `"S,A,B"`, default `"S,A,B"`)
 - `match_id` (optional string)
 - `sort_by` (`"score" | "win_prob" | "ev_pct" | "start_time"`, default `"score"`)
+- `search` (optional substring match across teams, tournament, market, selection, round)
+- `tournament` (optional tournament name filter)
+- `hide_low_data` (boolean, default `false`, excludes `data_reliability < 0.4` or `data_reliability_label == "low"`)
 
 Response:
 ```json
@@ -302,7 +335,9 @@ Response:
       "data_reliability": 0.82,
       "data_reliability_label": "high",
       "reasoning_vi": "Cả OIG và WEG có nhịp độ giao tranh đầu trận chậm (trung bình 23.4 mạng/ván trong 15 ván gần nhất). Mô hình Negative Binomial và Jev đều đánh giá xác suất Xỉu 27.5 mạng đạt ~68.4%, vượt xa xác suất khử biên của Raybet (55.0%).",
-      "warnings": []
+      "warnings": [],
+      "already_placed": false,
+      "placed_modes": []
     }
   ]
 }
@@ -640,7 +675,7 @@ Allowed `status`: `"won" | "lost" | "void"`. Computes `profit_k` (`round(stake_k
 ## 5. Bet Ledger & Backtest Calibration
 
 ### `GET /api/bets`
-Query parameters: `mode` (`"all" | "dry_run" | "live"`), `status` (`"all" | "pending" | "won" | "lost" | "void" | "cancelled"`).
+Query parameters: `mode` (`"all" | "dry_run" | "live"`), `status` (`"all" | "pending" | "won" | "lost" | "void" | "cancelled"`). `equity_curve` dates are grouped in `Asia/Ho_Chi_Minh` (`UTC+7`).
 
 Response:
 ```json
@@ -655,7 +690,18 @@ Response:
     "total_staked_k": 612.0,
     "net_profit_k": 148.5,
     "roi_pct": 24.26,
-    "avg_odds": 1.76
+    "avg_odds": 1.76,
+    "avg_clv_pct": 2.85,
+    "clv_sample_count": 12
+  },
+  "breakdowns": {
+    "by_tier": [
+      { "key": "S", "label": "Tier S", "bets": 8, "won": 6, "lost": 1, "hit_rate": 0.8571, "staked_k": 320.0, "profit_k": 98.4, "roi_pct": 35.14, "avg_clv_pct": 3.2 }
+    ],
+    "by_category": [],
+    "by_market_type": [],
+    "by_tournament": [],
+    "by_source": []
   },
   "equity_curve": [
     {
@@ -675,10 +721,16 @@ Response:
       "match_label": "OIG vs WEG",
       "tournament": "LOL Caster and Host Championship",
       "round_label": "R1",
+      "market_type": "total_kills_ou",
+      "market_category": "prop",
+      "source": "manual",
       "market_name_vi": "Giết địch tổng số",
       "selection_name_vi": "<27.5",
       "stake_k": 34.0,
       "executed_odds": 1.71,
+      "closing_odds": 1.65,
+      "closing_devig_prob": 0.571,
+      "clv_pct": 2.09,
       "potential_payout_k": 58.14,
       "profit_k": 0.0,
       "win_prob_at_bet": 0.684,
@@ -691,12 +743,16 @@ Response:
 }
 ```
 
+### `GET /api/bets/export.csv`
+Query parameters: `mode` (`"all" | "dry_run" | "live"`), `status` (`"all" | ...`). Returns a UTF-8-BOM (`text/csv; charset=utf-8`) attachment (`raybet_bets.csv`) with UTC+7 timestamps, source, market metadata, closing odds, CLV%, and P&L.
+
 ### `GET /api/backtest/latest` & `POST /api/backtest/run`
-Returns walk-forward calibration metrics (Brier score, log-loss, reliability buckets, and tier hit-rate/ROI breakdown).
+`POST /api/backtest/run` accepts optional JSON `{ "mode": "walk_forward" | "replay", "max_matches": 200 }` (default `"walk_forward"`). `"replay"` evaluates actual settled ledger bets with closing-line CLV and scipy-optimized calibration suggestions (`suggested_calibration`, `suggested_temperature`, `suggested_weights`).
 
 ```json
 {
   "run_id": "bt_20261209_020000",
+  "mode": "walk_forward",
   "created_at": "2026-12-09T02:00:00Z",
   "sample_matches": 420,
   "sample_bets": 164,
@@ -705,6 +761,11 @@ Returns walk-forward calibration metrics (Brier score, log-loss, reliability buc
   "overall_hit_rate": 0.677,
   "overall_roi_pct": 9.8,
   "max_drawdown_pct": 6.4,
+  "avg_clv_pct": null,
+  "clv_sample_count": 0,
+  "suggested_temperature": null,
+  "suggested_weights": null,
+  "suggested_calibration": null,
   "tier_breakdown": [
     { "tier": "S", "bets": 38, "hit_rate": 0.763, "avg_odds": 1.66, "roi_pct": 18.4, "profit_k": 236.0 },
     { "tier": "A", "bets": 64, "hit_rate": 0.688, "avg_odds": 1.74, "roi_pct": 10.2, "profit_k": 195.0 },
@@ -777,7 +838,11 @@ Returns current Auto-Bet state, live metrics for the 3 safety locks (evaluated p
     "stop_loss_tripped": false,
     "allowed_tiers": ["S", "A"],
     "skip_low_reliability": true,
-    "min_reliability": 0.40
+    "min_reliability": 0.40,
+    "correlation_haircut_enabled": true,
+    "correlation_haircut_factor": 0.7,
+    "time_window_min_mins": 0,
+    "time_window_max_hours": 0.0
   },
   "paused_reason": null,
   "today_date_vn": "2026-12-09",
@@ -785,6 +850,7 @@ Returns current Auto-Bet state, live metrics for the 3 safety locks (evaluated p
   "recent_decisions": [
     {
       "timestamp": "2026-12-09T03:45:10Z",
+      "match_id": "901283",
       "match_name": "OIG vs WEG",
       "selection_label": "R1 • Giết địch tổng số: <27.5",
       "tier": "S",
@@ -792,7 +858,8 @@ Returns current Auto-Bet state, live metrics for the 3 safety locks (evaluated p
       "stake_k": 34.0,
       "mode": "dry_run",
       "outcome": "skipped",
-      "reason_vi": "Bỏ qua do độ tin cậy dữ liệu thấp (15% < 40%)"
+      "reason_vi": "Bỏ qua do độ tin cậy dữ liệu thấp (15% < 40%)",
+      "correlation_group": "kills_total:R1"
     }
   ]
 }

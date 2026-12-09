@@ -3,6 +3,27 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 import math
+import re
+import unicodedata
+
+_SCORE_RE = re.compile(r"(\d)\s*[-:]\s*(\d)")
+_SIDE_CLUSTER_MARKETS = frozenset({"match_winner", "map_winner", "map_handicap", "exact_map_score", "kill_handicap"})
+_PROP_GROUP_PREFIX = {
+    "total_kills_ou": "kills_total",
+    "team_total_kills_ou": "team_kills",
+    "pre_10m_kills_ou": "pre10m",
+    "race_to_kills_winner": "race",
+    "race_to_kills_handicap": "race",
+    "race_to_kills_total_ou": "race",
+    "race_max_player_kills_ou": "race",
+    "max_player_kills_ou": "max_kills",
+    "max_player_deaths_ou": "max_deaths",
+    "support_total_kills_ou": "support_kills",
+    "game_duration_ou": "duration",
+    "surviving_champions_ou": "surviving",
+    "first_blood": "first_blood",
+    "total_maps_ou": "total_maps",
+}
 
 
 @dataclass(frozen=True)
@@ -64,16 +85,17 @@ def evaluate_bet_sizing(
 
     hard_cap_k = min(float(max_stake_k), float(market_max_stake_k), float(bankroll_k) * float(max_bankroll_pct))
     stake_k = min(raw_stake_k, hard_cap_k)
+    min_int_k = float(math.ceil(max(0.0, float(min_stake_k))))
 
-    # Round to clean 1K VND increments; if positive Kelly falls slightly below Raybet min_stake_k
-    # on small bankrolls (e.g. 206K), clamp to min_stake_k only if min_stake_k <= hard_cap_k and tier in {S, A}
-    if 0.0 < stake_k < min_stake_k:
-        if tier in {"S", "A"} and min_stake_k <= hard_cap_k:
-            stake_k = float(min_stake_k)
+    if 0.0 < stake_k < min_int_k:
+        if tier in {"S", "A"} and min_int_k <= hard_cap_k:
+            stake_k = min_int_k
         else:
             return KellyDecision(ev, ev_pct, edge, edge_pct, round(full_kelly, 6), 0.0, "SKIP", 0.0)
 
-    stake_k = round(math.floor(stake_k * 2.0) / 2.0, 1)
+    stake_k = float(math.floor(stake_k))
+    if stake_k <= 0.0:
+        return KellyDecision(ev, ev_pct, edge, edge_pct, round(full_kelly, 6), 0.0, "SKIP", 0.0)
 
     # Composite ranking score prioritizing high win-rate AND positive risk-adjusted EV
     winrate_bonus = max(0.0, p - 0.50) * 120.0
@@ -113,3 +135,83 @@ def classify_signal_tier(
     if win_prob >= 0.55 and ev_pct >= 1.5 and data_reliability >= 0.28:
         return "B"
     return "SKIP"
+
+
+def _fold_text(text: str) -> str:
+    norm = unicodedata.normalize("NFD", (text or "").lower().strip()).replace("đ", "d")
+    return "".join(ch for ch in norm if unicodedata.category(ch) != "Mn")
+
+
+def classify_correlation_group(
+    market_type: str,
+    round_label: str,
+    selection_name_vi: str,
+    team_a: str = "",
+    team_b: str = "",
+) -> str:
+    mt = (market_type or "").strip().lower()
+    rl = (round_label or "Toàn trận").strip() or "Toàn trận"
+
+    if mt in _SIDE_CLUSTER_MARKETS:
+        sel = (selection_name_vi or "").strip()
+        f_sel = _fold_text(sel)
+        fa, fb = _fold_text(team_a), _fold_text(team_b)
+
+        if mt == "exact_map_score":
+            sm = _SCORE_RE.search(sel)
+            if sm:
+                s1, s2 = int(sm.group(1)), int(sm.group(2))
+                pos_a = f_sel.find(fa) if fa else -1
+                pos_b = f_sel.find(fb) if fb else -1
+                if pos_b != -1 and (pos_a == -1 or pos_b < pos_a):
+                    s1, s2 = s2, s1
+                if s1 > s2:
+                    return "side:A"
+                if s2 > s1:
+                    return "side:B"
+
+        if fa and fa in f_sel and (not fb or fb not in f_sel or f_sel.find(fa) <= f_sel.find(fb)):
+            return "side:A"
+        if fb and fb in f_sel:
+            return "side:B"
+
+        stripped = re.sub(r"[+-]?\d+(?:\.\d+)?", "", f_sel).strip()
+        return f"side:{stripped or 'unknown'}"
+
+    prefix = _PROP_GROUP_PREFIX.get(mt, mt or "other")
+    return f"{prefix}:{rl}"
+
+
+def apply_correlation_haircut(
+    base_stake_k: float,
+    prior_same_group_count: int,
+    *,
+    enabled: bool = True,
+    factor: float = 0.7,
+    min_stake_k: float = 34.0,
+) -> float:
+    base_val = max(0.0, float(base_stake_k))
+    if base_val <= 0.0:
+        return 0.0
+    if not enabled or prior_same_group_count <= 0:
+        return float(math.floor(base_val))
+    f = min(1.0, max(0.1, float(factor)))
+    scaled = float(math.floor(base_val * (f ** int(prior_same_group_count))))
+    floor_min = float(math.ceil(max(1.0, float(min_stake_k))))
+    return max(scaled, floor_min)
+
+
+def apply_portfolio_kelly_scaling(
+    stakes: list[float],
+    bankroll_k: float,
+    max_concurrent_exposure_pct: float = 0.45,
+) -> list[float]:
+    clean = [max(0.0, float(s)) for s in stakes]
+    if not clean or bankroll_k <= 0.0:
+        return [float(math.floor(s)) for s in clean]
+    total = sum(clean)
+    cap = max(0.0, float(bankroll_k) * max(0.0, float(max_concurrent_exposure_pct)))
+    if total <= cap or total <= 0.0:
+        return [float(math.floor(s)) for s in clean]
+    ratio = cap / total
+    return [float(math.floor(s * ratio)) for s in clean]

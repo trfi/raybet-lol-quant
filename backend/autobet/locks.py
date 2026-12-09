@@ -1,4 +1,4 @@
-"""Daily UTC+7 bankroll locks, anti-duplicate checks, and quality gates."""
+"""Daily UTC+7 bankroll locks, anti-duplicate checks, time window, steam guard, and Option 1 correlation tracking."""
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -10,6 +10,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.config import get_settings
 from backend.db.models import BetLedgerRecord
+from backend.scheduler.steam_detector import get_adverse_steam_flag
 
 VN_TZ = timezone(timedelta(hours=7))
 MIN_RAYBET_STAKE_K = 34.0
@@ -101,7 +102,7 @@ async def compute_daily_risk_state(session: AsyncSession, mode: str | None = Non
 def has_duplicate_market_or_selection(
     existing_bets: list[BetLedgerRecord], match_id: str, market_id: str, selection_id: str
 ) -> bool:
-    """Lock 1: blocks exact duplicate selection or market, while allowing other markets in the same match."""
+    """Lock 1: blocks exact duplicate selection or market, while allowing all other markets in the same match."""
     for b in existing_bets:
         if b.status == "cancelled":
             continue
@@ -112,6 +113,55 @@ def has_duplicate_market_or_selection(
         if market_id and b.market_id == market_id:
             return True
     return False
+
+
+def _fallback_classify_correlation_group(
+    market_type: str, round_label: str, selection_name_vi: str, team_a: str = "", team_b: str = ""
+) -> str:
+    mt = (market_type or "").strip().lower()
+    rl = (round_label or "Toàn trận").strip()
+    sel = (selection_name_vi or "").strip().lower()
+    if mt in {"match_winner", "map_winner", "map_handicap", "exact_map_score", "kill_handicap"}:
+        ta = (team_a or "").strip().lower()
+        tb = (team_b or "").strip().lower()
+        if ta and ta in sel:
+            return "side:A"
+        if tb and tb in sel:
+            return "side:B"
+        return f"side:{sel[:24] or 'unknown'}"
+    return f"{mt or 'other'}:{rl}"
+
+
+def resolve_correlation_group(
+    market_type: str, round_label: str, selection_name_vi: str, team_a: str = "", team_b: str = ""
+) -> str:
+    try:
+        from backend.engine.kelly import classify_correlation_group
+        return classify_correlation_group(market_type, round_label, selection_name_vi, team_a, team_b)
+    except Exception:
+        return _fallback_classify_correlation_group(market_type, round_label, selection_name_vi, team_a, team_b)
+
+
+def count_same_correlation_group_bets(
+    existing_bets: list[BetLedgerRecord],
+    *,
+    match_id: str,
+    target_group: str,
+    team_a: str = "",
+    team_b: str = "",
+) -> int:
+    """Count active/pending bets in the same match belonging to the same correlation group."""
+    if not target_group:
+        return 0
+    count = 0
+    for b in existing_bets:
+        if b.match_id != match_id or b.status != "pending":
+            continue
+        mtype = str(getattr(b, "market_type", "") or "")
+        grp = resolve_correlation_group(mtype, b.round_label or "Toàn trận", b.selection_name_vi or "", team_a, team_b)
+        if grp == target_group:
+            count += 1
+    return count
 
 
 def check_quality_lock(
@@ -139,6 +189,56 @@ def check_quality_lock(
     return True, "Đạt tiêu chuẩn Auto-Bet"
 
 
+def check_time_to_start_lock(
+    start_time: datetime | None,
+    *,
+    now_utc: datetime | None = None,
+    min_mins_before_start: int | None = None,
+    max_hours_before_start: float | None = None,
+) -> tuple[bool, str]:
+    """Skip bets outside the configured pre-kickoff time window when enabled."""
+    cfg = get_settings()
+    min_mins = int(
+        min_mins_before_start
+        if min_mins_before_start is not None
+        else getattr(cfg, "auto_bet_min_mins_before_start", 0)
+    )
+    max_hours = float(
+        max_hours_before_start
+        if max_hours_before_start is not None
+        else getattr(cfg, "auto_bet_max_hours_before_start", 0.0)
+    )
+    if start_time is None or (min_mins <= 0 and max_hours <= 0.0):
+        return True, ""
+
+    start_utc = _as_utc(start_time)
+    now = _as_utc(now_utc) or datetime.now(timezone.utc)
+    assert start_utc is not None
+    mins_left = (start_utc - now).total_seconds() / 60.0
+
+    if mins_left <= 0.0:
+        return False, "Trận đấu đã bắt đầu hoặc quá giờ thi đấu (Cửa sổ thời gian)"
+    if min_mins > 0 and mins_left < float(min_mins):
+        return False, f"Quá sát giờ thi đấu (còn {mins_left:.0f} phút < tối thiểu {min_mins} phút)"
+    if max_hours > 0.0 and (mins_left / 60.0) > max_hours:
+        return False, f"Còn quá sớm trước giờ thi đấu (còn {mins_left / 60.0:.1f} giờ > tối đa {max_hours:g} giờ)"
+    return True, ""
+
+
+def check_adverse_steam_lock(match_id: str, selection_id: str) -> tuple[bool, str]:
+    """Skip Auto-Bet when sharp money moved strongly against this selection."""
+    cfg = get_settings()
+    if not bool(getattr(cfg, "steam_block_adverse_autobet", True)):
+        return True, ""
+    flag = get_adverse_steam_flag(match_id, selection_id)
+    if flag is None:
+        return True, ""
+    return (
+        False,
+        f"Bỏ qua do Steam Move ngược chiều ({flag.delta_prob_pct:+.1f}%, odds {flag.old_odds:.2f} → {flag.new_odds:.2f})",
+    )
+
+
 def format_locks_payload(risk: DailyRiskState) -> dict[str, Any]:
     cfg = get_settings()
     return {
@@ -153,4 +253,8 @@ def format_locks_payload(risk: DailyRiskState) -> dict[str, Any]:
         "allowed_tiers": list(cfg.auto_bet_allowed_tiers),
         "skip_low_reliability": cfg.auto_bet_skip_low_reliability,
         "min_reliability": cfg.auto_bet_min_reliability,
+        "correlation_haircut_enabled": bool(getattr(cfg, "correlation_haircut_enabled", True)),
+        "correlation_haircut_factor": float(getattr(cfg, "correlation_haircut_factor", 0.7)),
+        "time_window_min_mins": int(getattr(cfg, "auto_bet_min_mins_before_start", 0)),
+        "time_window_max_hours": float(getattr(cfg, "auto_bet_max_hours_before_start", 0.0)),
     }

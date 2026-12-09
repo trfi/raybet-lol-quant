@@ -9,6 +9,29 @@ export function formatSignedPct(value: number | null | undefined, digits = 1): s
   return `${sign}${value.toFixed(digits)}%`;
 }
 
+export function formatClv(value: number | null | undefined, digits = 2): string {
+  if (value === null || value === undefined || Number.isNaN(value)) return 'N/A';
+  const sign = value > 0 ? '+' : '';
+  return `${sign}${value.toFixed(digits)}%`;
+}
+
+export function clvTextClass(value: number | null | undefined): string {
+  if (value === null || value === undefined || Number.isNaN(value)) return 'text-slate-400';
+  if (value > 0) return 'text-emerald-300';
+  if (value < 0) return 'text-rose-400';
+  return 'text-slate-300';
+}
+
+export function formatPlacedModesLabel(modes?: string[]): string {
+  if (!modes || modes.length === 0) return 'Đã vào lệnh';
+  const hasLive = modes.includes('live');
+  const hasDry = modes.includes('dry_run');
+  if (hasLive && hasDry) return 'Đã vào (LIVE • DRY)';
+  if (hasLive) return 'Đã vào (LIVE)';
+  if (hasDry) return 'Đã vào (DRY)';
+  return 'Đã vào lệnh';
+}
+
 export function formatK(value: number | null | undefined, digits = 0): string {
   if (value === null || value === undefined || Number.isNaN(value)) return '0 K';
   const formatted = value.toLocaleString('vi-VN', {

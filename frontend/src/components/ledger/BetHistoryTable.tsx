@@ -1,6 +1,6 @@
 import { Check, ShieldAlert, ShieldCheck, X, XCircle } from 'lucide-react';
 import type { BetLedgerItem } from '../../types/api';
-import { formatK, formatOdds, formatPct, formatSignedPct, formatTimeVi } from '../../utils/format';
+import { clvTextClass, formatClv, formatK, formatOdds, formatPct, formatSignedPct, formatTimeVi } from '../../utils/format';
 
 interface BetHistoryTableProps {
   items: BetLedgerItem[];
@@ -57,15 +57,17 @@ export function BetHistoryTable({ items, loading, busyBetId, onCancelBet, onSett
         </div>
       ) : (
         <div className="overflow-x-auto">
-          <table className="w-full min-w-[1040px] text-left text-xs">
+          <table className="w-full min-w-[1160px] text-left text-xs">
             <thead>
               <tr className="border-b border-slate-800 text-[11px] uppercase text-slate-400">
                 <th className="py-2">Chế Độ</th>
+                <th className="py-2">Nguồn</th>
                 <th className="py-2">Thời Gian</th>
                 <th className="py-2">Trận &amp; Kèo</th>
                 <th className="py-2 text-right">Odds</th>
                 <th className="py-2 text-right">Vốn</th>
                 <th className="py-2 text-right">Win / EV Lúc Vào</th>
+                <th className="py-2 text-right">CLV%</th>
                 <th className="py-2 text-right">Lãi / Lỗ</th>
                 <th className="py-2 text-right">Trạng Thái</th>
                 <th className="py-2 text-right">Hành Động</th>
@@ -76,6 +78,7 @@ export function BetHistoryTable({ items, loading, busyBetId, onCancelBet, onSett
                 const isPending = bet.status === 'pending' || bet.status === 'placed_dry_run';
                 const isBusy = busyBetId === bet.bet_id;
                 const canSimulateSettle = isPending && bet.mode === 'dry_run';
+                const isAuto = bet.source === 'auto_bet';
                 return (
                   <tr key={bet.bet_id} className="hover:bg-slate-900/50">
                     <td className="py-2.5">
@@ -88,6 +91,17 @@ export function BetHistoryTable({ items, loading, busyBetId, onCancelBet, onSett
                       >
                         {bet.mode === 'live' ? <ShieldAlert className="h-3 w-3" /> : <ShieldCheck className="h-3 w-3" />}
                         {bet.mode === 'live' ? 'LIVE' : 'DRY-RUN'}
+                      </span>
+                    </td>
+                    <td className="py-2.5">
+                      <span
+                        className={`inline-flex rounded border px-1.5 py-0.5 text-[10px] font-bold ${
+                          isAuto
+                            ? 'border-cyan-500/40 bg-cyan-500/15 text-cyan-200'
+                            : 'border-slate-700 bg-slate-900 text-slate-300'
+                        }`}
+                      >
+                        {isAuto ? 'AUTO' : '1-CLICK'}
                       </span>
                     </td>
                     <td className="py-2.5 font-mono-num text-[11px] text-slate-400">{formatTimeVi(bet.placed_at)}</td>
@@ -110,6 +124,12 @@ export function BetHistoryTable({ items, loading, busyBetId, onCancelBet, onSett
                     </td>
                     <td className="py-2.5 text-right font-mono-num text-[11px] text-slate-300">
                       {formatPct(bet.win_prob_at_bet, 1)} / {formatSignedPct(bet.ev_pct_at_bet, 1)}
+                    </td>
+                    <td
+                      className={`py-2.5 text-right font-mono-num font-semibold ${clvTextClass(bet.clv_pct)}`}
+                      title={bet.closing_odds ? `Odds đóng cửa: @${formatOdds(bet.closing_odds)}` : undefined}
+                    >
+                      {bet.clv_pct === null || bet.clv_pct === undefined ? '—' : formatClv(bet.clv_pct)}
                     </td>
                     <td
                       className={`py-2.5 text-right font-mono-num font-bold ${

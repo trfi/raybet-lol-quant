@@ -51,6 +51,9 @@ class LolStatsService:
     def set_proxy_url(self, proxy_url: str | None) -> None:
         self.http.proxy_url = proxy_url or None
 
+    def set_llm_disambiguator(self, llm_disambiguator: LLMDisambiguator | None) -> None:
+        self.resolver.llm_disambiguator = llm_disambiguator
+
     async def get_match_context(
         self,
         team_a: str,

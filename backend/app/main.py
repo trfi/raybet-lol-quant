@@ -18,6 +18,8 @@ from backend.app.services.usage_service import install_usage_sink
 from backend.config import get_config_store
 from backend.db.engine import close_db, get_session, init_db
 from backend.db.repository import load_runtime_settings
+from backend.notifications.telegram import get_telegram_command_poller
+from backend.providers.raybet.socket_listener import get_socket_listener
 from backend.scheduler.adapters import check_all_providers_health
 from backend.scheduler.events import get_event_bus
 from backend.scheduler.pipeline import get_scheduler_manager
@@ -37,7 +39,7 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
     store.settings.dry_run_default = True
     install_usage_sink()
 
-    account, providers = await check_all_providers_health()
+    account, providers = await check_all_providers_health(force_ai_ping=False)
     bus = get_event_bus()
     bus.state.providers = providers
     bus.state.account_balance_k = float(account.get("balance_k") or 0.0)
@@ -47,9 +49,17 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
 
     manager = get_scheduler_manager()
     manager.start()
+
+    tg_poller = get_telegram_command_poller()
+    tg_poller.start()
+
+    socket_listener = get_socket_listener()
+    socket_listener.start()
     try:
         yield
     finally:
+        await socket_listener.stop()
+        await tg_poller.stop()
         manager.shutdown()
         await close_db()
 

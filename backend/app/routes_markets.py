@@ -5,6 +5,7 @@ from collections import defaultdict
 from typing import Any
 
 from fastapi import APIRouter, HTTPException, Query
+from sqlalchemy import select
 
 from backend.app.serializers import (
     serialize_match_detail,
@@ -12,7 +13,7 @@ from backend.app.serializers import (
     serialize_signal,
 )
 from backend.db.engine import get_session
-from backend.db.models import MatchRecord
+from backend.db.models import BetLedgerRecord, MatchRecord
 from backend.db.repository import list_matches, list_odds_history, list_predictions
 from backend.scheduler.events import iso_now
 
@@ -39,6 +40,9 @@ async def get_signals(
     tiers: str = Query(default="S,A,B"),
     match_id: str | None = Query(default=None),
     sort_by: str = Query(default="score"),
+    search: str | None = Query(default=None),
+    tournament: str | None = Query(default=None),
+    hide_low_data: bool = Query(default=False),
 ) -> dict[str, Any]:
     tier_list = [t.strip().upper() for t in tiers.split(",") if t.strip()]
     include_skip = "SKIP" in tier_list
@@ -51,9 +55,43 @@ async def get_signals(
             market_category=market_category,
             match_id=match_id,
             include_skip=include_skip,
-            limit=300,
+            limit=500,
         )
-    items = [serialize_signal(r) for r in rows]
+        pending_stmt = select(
+            BetLedgerRecord.match_id,
+            BetLedgerRecord.market_id,
+            BetLedgerRecord.selection_id,
+            BetLedgerRecord.mode,
+        ).where(BetLedgerRecord.status == "pending")
+        pending_rows = (await session.execute(pending_stmt)).all()
+
+    modes_by_sel: dict[tuple[str, str], set[str]] = defaultdict(set)
+    modes_by_mkt: dict[tuple[str, str], set[str]] = defaultdict(set)
+    for b_mid, b_mkt, b_sel, b_mode in pending_rows:
+        if b_sel:
+            modes_by_sel[(str(b_mid), str(b_sel))].add(str(b_mode))
+        elif b_mkt:
+            modes_by_mkt[(str(b_mid), str(b_mkt))].add(str(b_mode))
+
+    tourn_q = (tournament or "").strip().lower()
+    search_q = (search or "").strip().lower()
+    items: list[dict[str, Any]] = []
+    for r in rows:
+        if hide_low_data and (r.data_reliability < 0.4 or r.data_reliability_label == "low"):
+            continue
+        if tourn_q and tourn_q != "all" and tourn_q not in (r.tournament_name or "").lower():
+            continue
+        if search_q:
+            haystack = " ".join(
+                (r.team_a, r.team_b, r.tournament_name, r.market_name_vi, r.selection_name_vi, r.round_label)
+            ).lower()
+            if search_q not in haystack:
+                continue
+        placed_modes = set(modes_by_sel.get((r.match_id, r.selection_id), set()))
+        if not placed_modes and not r.selection_id and r.market_id:
+            placed_modes = set(modes_by_mkt.get((r.match_id, r.market_id), set()))
+        items.append(serialize_signal(r, placed_modes=sorted(placed_modes)))
+
     items.sort(key=lambda x: _signal_sort_key(x, sort_by))
     return {
         "generated_at": iso_now(),

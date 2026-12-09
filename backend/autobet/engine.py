@@ -1,29 +1,75 @@
-"""Core 24/7 Auto-Bet execution engine enforcing all 3 bankroll safety locks."""
+"""Core 24/7 Auto-Bet execution engine enforcing Lock 1/2/3, Option 1 correlation haircut, time window, and steam guard."""
 from __future__ import annotations
 
 import asyncio
 from collections import deque
+import inspect
+import math
 from typing import Any
 
 from fastapi import HTTPException
 from fastapi.responses import JSONResponse
 from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
 
-from backend.app.schemas import BetPlaceRequest
-from backend.app.services.bet_service import place_bet
 from backend.autobet.locks import (
     MIN_RAYBET_STAKE_K,
+    check_adverse_steam_lock,
     check_quality_lock,
+    check_time_to_start_lock,
     compute_daily_risk_state,
+    count_same_correlation_group_bets,
     format_locks_payload,
     has_duplicate_market_or_selection,
+    resolve_correlation_group,
 )
 from backend.config import get_settings
 from backend.db.engine import get_session
-from backend.db.models import BetLedgerRecord, MatchRecord, PredictionRecord
-from backend.db.repository import list_predictions
+from backend.db.models import AutoBetDecisionRecord, BetLedgerRecord, MatchRecord, PredictionRecord
+from backend.db.repository import insert_auto_bet_decision, list_auto_bet_decisions, list_predictions
 from backend.notifications.telegram import get_telegram_notifier
 from backend.scheduler.events import iso_now
+
+
+def _apply_haircut(
+    base_stake_k: float,
+    prior_same_group_count: int,
+    *,
+    enabled: bool,
+    factor: float,
+    min_stake_k: float,
+) -> float:
+    try:
+        from backend.engine.kelly import apply_correlation_haircut
+        return apply_correlation_haircut(
+            base_stake_k,
+            prior_same_group_count,
+            enabled=enabled,
+            factor=factor,
+            min_stake_k=min_stake_k,
+        )
+    except Exception:
+        if not enabled or prior_same_group_count <= 0:
+            return float(math.floor(base_stake_k))
+        scaled = math.floor(float(base_stake_k) * (float(factor) ** int(prior_same_group_count)))
+        return float(max(math.ceil(min_stake_k), scaled))
+
+
+def _serialize_decision_record(rec: AutoBetDecisionRecord) -> dict[str, Any]:
+    ts = rec.timestamp.isoformat().replace("+00:00", "Z") if rec.timestamp else iso_now()
+    return {
+        "timestamp": ts,
+        "match_id": rec.match_id,
+        "match_name": rec.match_name,
+        "selection_label": rec.selection_label,
+        "tier": rec.tier,
+        "odds": round(float(rec.odds or 1.0), 3),
+        "stake_k": round(float(rec.stake_k or 0.0), 1),
+        "mode": rec.mode,
+        "outcome": rec.outcome,
+        "reason_vi": rec.reason_vi,
+        "correlation_group": rec.correlation_group or "",
+    }
 
 
 class AutoBetEngine:
@@ -31,9 +77,11 @@ class AutoBetEngine:
         self._lock = asyncio.Lock()
         self._recent_decisions: deque[dict[str, Any]] = deque(maxlen=40)
 
-    def _record(
+    async def _record(
         self,
+        session: AsyncSession | None,
         *,
+        match_id: str,
         match_name: str,
         selection_label: str,
         tier: str,
@@ -42,9 +90,11 @@ class AutoBetEngine:
         mode: str,
         outcome: str,
         reason_vi: str,
+        correlation_group: str = "",
     ) -> None:
-        self._recent_decisions.appendleft({
+        entry = {
             "timestamp": iso_now(),
+            "match_id": match_id,
             "match_name": match_name,
             "selection_label": selection_label,
             "tier": tier,
@@ -53,21 +103,29 @@ class AutoBetEngine:
             "mode": mode,
             "outcome": outcome,
             "reason_vi": reason_vi,
-        })
+            "correlation_group": correlation_group,
+        }
+        self._recent_decisions.appendleft(entry)
+        if session is not None:
+            try:
+                await insert_auto_bet_decision(session, entry)
+            except Exception:
+                pass
+
+    async def _load_decisions(self, session: AsyncSession) -> list[dict[str, Any]]:
+        try:
+            rows = await list_auto_bet_decisions(session, limit=40)
+            if rows:
+                return [_serialize_decision_record(r) for r in rows]
+        except Exception:
+            pass
+        return list(self._recent_decisions)
 
     async def get_status(self) -> dict[str, Any]:
         cfg = get_settings()
         async with get_session() as session:
             risk = await compute_daily_risk_state(session, mode=cfg.auto_bet_mode)
-        return {
-            "enabled": bool(cfg.auto_bet_enabled),
-            "mode": risk.mode,
-            "active_locks": format_locks_payload(risk),
-            "paused_reason": risk.paused_reason,
-            "today_date_vn": risk.today_date_vn,
-            "today_auto_bets_count": risk.today_auto_bets_count,
-            "recent_decisions": list(self._recent_decisions),
-        }
+            return await self._status_from_risk(risk, session=session)
 
     async def evaluate_and_execute(self, *, manual_trigger: bool = False) -> dict[str, Any]:
         async with self._lock:
@@ -85,7 +143,7 @@ class AutoBetEngine:
                         "CHẠM GIỚI HẠN CẮT LỖ NGÀY (STOP-LOSS)",
                         f"Lãi/lỗ thực tế hôm nay ({mode.upper()}): {risk.today_realized_pnl_k:+.1f} K <= -{risk.daily_stop_loss_k:g} K.",
                     )
-                    return await self._status_from_risk(risk)
+                    return await self._status_from_risk(risk, session=session)
 
                 if risk.daily_cap_reached:
                     await notifier.notify_risk_limit_hit(
@@ -93,10 +151,10 @@ class AutoBetEngine:
                         "CHẠM TRẦN VỐN CƯỢC NGÀY",
                         f"Tổng vốn đã vào hôm nay ({mode.upper()}): {risk.today_staked_k:g} / {risk.daily_max_stake_k:g} K.",
                     )
-                    return await self._status_from_risk(risk)
+                    return await self._status_from_risk(risk, session=session)
 
                 if mode == "live" and not cfg.allow_live_execution:
-                    return await self._status_from_risk(risk)
+                    return await self._status_from_risk(risk, session=session)
 
                 preds = await list_predictions(
                     session,
@@ -115,18 +173,17 @@ class AutoBetEngine:
                     for m in (await session.execute(select(MatchRecord))).scalars().all()
                 }
 
-                # Sort highest win_prob & EV first so best slips get priority under daily stake cap
                 preds.sort(key=lambda p: (-p.win_prob, -p.ev_pct))
 
                 for pred in preds:
                     await self._process_candidate(session, pred, matches.get(pred.match_id), existing, mode)
 
                 final_risk = await compute_daily_risk_state(session, mode=mode)
-                return await self._status_from_risk(final_risk)
+                return await self._status_from_risk(final_risk, session=session)
 
     async def _process_candidate(
         self,
-        session: Any,
+        session: AsyncSession,
         pred: PredictionRecord,
         match_rec: MatchRecord | None,
         existing: list[BetLedgerRecord],
@@ -136,8 +193,14 @@ class AutoBetEngine:
         notifier = get_telegram_notifier()
         match_name = f"{pred.team_a} vs {pred.team_b}".strip() or pred.match_id
         sel_label = f"{pred.round_label} • {pred.market_name_vi}: {pred.selection_name_vi}"
-        stake_k = max(float(pred.min_stake_k or MIN_RAYBET_STAKE_K), round(float(pred.kelly_stake_k or 0.0), 1))
-        stake_k = min(stake_k, float(cfg.max_single_stake_k), float(pred.max_stake_k or cfg.max_single_stake_k))
+        corr_group = resolve_correlation_group(
+            pred.market_type, pred.round_label, pred.selection_name_vi, pred.team_a, pred.team_b
+        )
+
+        effective_min = float(max(math.ceil(MIN_RAYBET_STAKE_K), math.ceil(float(pred.min_stake_k or MIN_RAYBET_STAKE_K))))
+        hard_cap = float(math.floor(min(float(cfg.max_single_stake_k), float(pred.max_stake_k or cfg.max_single_stake_k))))
+        raw_stake = max(effective_min, float(pred.kelly_stake_k or 0.0))
+        stake_k = float(math.floor(min(raw_stake, hard_cap))) if hard_cap >= effective_min else float(math.floor(min(raw_stake, float(cfg.max_single_stake_k))))
 
         # Lock 3: Tier whitelist + Winrate/EV + Low-Reliability exclusion
         is_low_warn = bool(match_rec.is_showmatch_or_thin) if match_rec else (pred.data_reliability < cfg.auto_bet_min_reliability)
@@ -150,41 +213,94 @@ class AutoBetEngine:
             is_low_data_warning=is_low_warn,
         )
         if not ok_qual:
-            self._record(
-                match_name=match_name, selection_label=sel_label, tier=pred.tier,
-                odds=pred.decimal_odds, stake_k=stake_k, mode=mode, outcome="skipped", reason_vi=reason_qual,
+            await self._record(
+                session, match_id=pred.match_id, match_name=match_name, selection_label=sel_label,
+                tier=pred.tier, odds=pred.decimal_odds, stake_k=stake_k, mode=mode,
+                outcome="skipped", reason_vi=reason_qual, correlation_group=corr_group,
             )
             return
 
-        # Lock 1: Anti-duplicate per exact selection or market (allows other markets in same match)
-        if has_duplicate_market_or_selection(existing, pred.match_id, pred.market_id, pred.selection_id):
-            self._record(
-                match_name=match_name, selection_label=sel_label, tier=pred.tier,
-                odds=pred.decimal_odds, stake_k=stake_k, mode=mode, outcome="skipped",
-                reason_vi="Đã vào kèo/lựa chọn này trước đó (Khóa chống vào trùng)",
+        # Time-to-Start Window Lock
+        start_dt = pred.start_time or (match_rec.start_time if match_rec else None)
+        ok_time, reason_time = check_time_to_start_lock(start_dt)
+        if not ok_time:
+            await self._record(
+                session, match_id=pred.match_id, match_name=match_name, selection_label=sel_label,
+                tier=pred.tier, odds=pred.decimal_odds, stake_k=stake_k, mode=mode,
+                outcome="skipped", reason_vi=reason_time, correlation_group=corr_group,
             )
             return
+
+        # Adverse Steam Guard
+        ok_steam, reason_steam = check_adverse_steam_lock(pred.match_id, pred.selection_id)
+        if not ok_steam:
+            await self._record(
+                session, match_id=pred.match_id, match_name=match_name, selection_label=sel_label,
+                tier=pred.tier, odds=pred.decimal_odds, stake_k=stake_k, mode=mode,
+                outcome="skipped", reason_vi=reason_steam, correlation_group=corr_group,
+            )
+            return
+
+        # Lock 1: Anti-duplicate per exact selection or market (NEVER caps total bet count per match)
+        if has_duplicate_market_or_selection(existing, pred.match_id, pred.market_id, pred.selection_id):
+            await self._record(
+                session, match_id=pred.match_id, match_name=match_name, selection_label=sel_label,
+                tier=pred.tier, odds=pred.decimal_odds, stake_k=stake_k, mode=mode,
+                outcome="skipped", reason_vi="Đã vào kèo/lựa chọn này trước đó (Khóa chống vào trùng)",
+                correlation_group=corr_group,
+            )
+            return
+
+        # Option 1: Correlation Group Kelly Haircut (soft stake scaling only — never blocks the bet)
+        haircut_enabled = bool(getattr(cfg, "correlation_haircut_enabled", True))
+        haircut_factor = float(getattr(cfg, "correlation_haircut_factor", 0.7))
+        prior_same_group = count_same_correlation_group_bets(
+            existing,
+            match_id=pred.match_id,
+            target_group=corr_group,
+            team_a=pred.team_a,
+            team_b=pred.team_b,
+        )
+        haircut_note = ""
+        if haircut_enabled and prior_same_group > 0:
+            scaled_stake = _apply_haircut(
+                stake_k,
+                prior_same_group,
+                enabled=True,
+                factor=haircut_factor,
+                min_stake_k=effective_min,
+            )
+            stake_k = float(math.floor(min(scaled_stake, hard_cap))) if hard_cap >= effective_min else float(math.floor(scaled_stake))
+            mult = haircut_factor ** prior_same_group
+            haircut_note = f" [Co nhẹ Kelly ×{mult:.2f} do cùng nhóm {corr_group}]"
+        else:
+            stake_k = float(math.floor(stake_k))
 
         # Lock 2: Re-check daily cap and stop-loss right before each placement
         risk = await compute_daily_risk_state(session, mode=mode)
         if risk.stop_loss_tripped:
-            self._record(
-                match_name=match_name, selection_label=sel_label, tier=pred.tier,
-                odds=pred.decimal_odds, stake_k=stake_k, mode=mode, outcome="blocked",
-                reason_vi=risk.paused_reason or "Đã chạm Stop-Loss ngày",
+            await self._record(
+                session, match_id=pred.match_id, match_name=match_name, selection_label=sel_label,
+                tier=pred.tier, odds=pred.decimal_odds, stake_k=stake_k, mode=mode,
+                outcome="blocked", reason_vi=risk.paused_reason or "Đã chạm Stop-Loss ngày",
+                correlation_group=corr_group,
             )
             await notifier.notify_risk_limit_hit("STOP_LOSS", "CHẠM GIỚI HẠN CẮT LỖ NGÀY", risk.paused_reason or "")
             return
 
         if risk.daily_max_stake_k > 0 and (risk.today_staked_k + stake_k) > risk.daily_max_stake_k:
             reason = f"Vượt trần vốn ngày ({risk.today_staked_k:g} + {stake_k:g} > {risk.daily_max_stake_k:g} K)"
-            self._record(
-                match_name=match_name, selection_label=sel_label, tier=pred.tier,
-                odds=pred.decimal_odds, stake_k=stake_k, mode=mode, outcome="blocked", reason_vi=reason,
+            await self._record(
+                session, match_id=pred.match_id, match_name=match_name, selection_label=sel_label,
+                tier=pred.tier, odds=pred.decimal_odds, stake_k=stake_k, mode=mode,
+                outcome="blocked", reason_vi=reason, correlation_group=corr_group,
             )
             if risk.daily_cap_remaining_k < MIN_RAYBET_STAKE_K:
                 await notifier.notify_risk_limit_hit("DAILY_CAP", "CHẠM TRẦN VỐN CƯỢC NGÀY", reason)
             return
+
+        from backend.app.schemas import BetPlaceRequest
+        from backend.app.services.bet_service import place_bet
 
         req = BetPlaceRequest(
             match_id=pred.match_id,
@@ -199,21 +315,28 @@ class AutoBetEngine:
             confirm_live=(mode == "live" and cfg.allow_live_execution),
         )
         try:
-            res = await place_bet(session, req)
+            pb_kwargs: dict[str, Any] = {}
+            if "source" in inspect.signature(place_bet).parameters:
+                pb_kwargs["source"] = "auto_bet"
+            res = await place_bet(session, req, **pb_kwargs)
             if isinstance(res, JSONResponse):
-                self._record(
-                    match_name=match_name, selection_label=sel_label, tier=pred.tier,
-                    odds=pred.decimal_odds, stake_k=stake_k, mode=mode, outcome="blocked",
-                    reason_vi="Odds biến động hoặc kèo đang tạm khóa trên Raybet",
+                await self._record(
+                    session, match_id=pred.match_id, match_name=match_name, selection_label=sel_label,
+                    tier=pred.tier, odds=pred.decimal_odds, stake_k=stake_k, mode=mode,
+                    outcome="blocked", reason_vi="Odds biến động hoặc kèo đang tạm khóa trên Raybet",
+                    correlation_group=corr_group,
                 )
                 return
             placed_rec = await session.get(BetLedgerRecord, res["bet_id"])
             if placed_rec is not None:
+                if not getattr(placed_rec, "market_type", ""):
+                    placed_rec.market_type = pred.market_type
                 existing.append(placed_rec)
-            self._record(
-                match_name=match_name, selection_label=sel_label, tier=pred.tier,
-                odds=res["executed_odds"], stake_k=res["stake_k"], mode=mode, outcome="placed",
-                reason_vi=f"Auto-Bet thành công ({res['bet_id']})",
+            await self._record(
+                session, match_id=pred.match_id, match_name=match_name, selection_label=sel_label,
+                tier=pred.tier, odds=res["executed_odds"], stake_k=res["stake_k"], mode=mode,
+                outcome="placed", reason_vi=f"Auto-Bet thành công ({res['bet_id']}){haircut_note}",
+                correlation_group=corr_group,
             )
             updated_risk = await compute_daily_risk_state(session, mode=mode)
             await notifier.notify_bet_placed(
@@ -232,14 +355,15 @@ class AutoBetEngine:
                 source="AUTO-BET",
             )
         except HTTPException as exc:
-            self._record(
-                match_name=match_name, selection_label=sel_label, tier=pred.tier,
-                odds=pred.decimal_odds, stake_k=stake_k, mode=mode, outcome="blocked",
-                reason_vi=str(exc.detail),
+            await self._record(
+                session, match_id=pred.match_id, match_name=match_name, selection_label=sel_label,
+                tier=pred.tier, odds=pred.decimal_odds, stake_k=stake_k, mode=mode,
+                outcome="blocked", reason_vi=str(exc.detail), correlation_group=corr_group,
             )
 
-    async def _status_from_risk(self, risk: Any) -> dict[str, Any]:
+    async def _status_from_risk(self, risk: Any, *, session: AsyncSession | None = None) -> dict[str, Any]:
         cfg = get_settings()
+        decisions = await self._load_decisions(session) if session is not None else list(self._recent_decisions)
         return {
             "enabled": bool(cfg.auto_bet_enabled),
             "mode": risk.mode,
@@ -247,7 +371,7 @@ class AutoBetEngine:
             "paused_reason": risk.paused_reason,
             "today_date_vn": risk.today_date_vn,
             "today_auto_bets_count": risk.today_auto_bets_count,
-            "recent_decisions": list(self._recent_decisions),
+            "recent_decisions": decisions,
         }
 
 

@@ -31,6 +31,9 @@ def combine_market_probabilities(
     llm_deltas: Sequence[float] | None,
     data_reliability: float,
     is_modelable: bool = True,
+    *,
+    weights_override: dict[str, float] | None = None,
+    temperature: float = 1.0,
 ) -> list[EnsembleOutcome]:
     n = len(devig_probs)
     if not is_modelable or any(sp is None for sp in stat_probs):
@@ -62,6 +65,16 @@ def combine_market_probabilities(
     w_jev = non_mkt_budget * (raw_jev / denom)
     w_llm = non_mkt_budget * (raw_llm / denom)
 
+    if weights_override:
+        o_mkt = max(0.0, float(weights_override.get("market", weights_override.get("w_mkt", 0.0))))
+        o_stat = max(0.0, float(weights_override.get("stat", weights_override.get("w_stat", 0.0))))
+        o_jev = max(0.0, float(weights_override.get("jev", weights_override.get("w_jev", 0.0)))) if has_jev else 0.0
+        o_llm = max(0.0, float(weights_override.get("llm", weights_override.get("w_llm", 0.0)))) if has_llm else 0.0
+        o_sum = o_mkt + o_stat + o_jev + o_llm
+        if o_sum > 0.0:
+            w_mkt, w_stat, w_jev, w_llm = o_mkt / o_sum, o_stat / o_sum, o_jev / o_sum, o_llm / o_sum
+
+    temp = max(0.25, min(4.0, float(temperature)))
     unnorm_probs: list[float] = []
     llm_implied: list[float | None] = []
 
@@ -78,7 +91,7 @@ def combine_market_probabilities(
             lo_llm = lo_stat
             llm_implied.append(None)
 
-        pooled_lo = w_mkt * lo_mkt + w_stat * lo_stat + w_jev * lo_jev + w_llm * lo_llm
+        pooled_lo = (w_mkt * lo_mkt + w_stat * lo_stat + w_jev * lo_jev + w_llm * lo_llm) / temp
         unnorm_probs.append(sigmoid(pooled_lo))
 
     tot = sum(unnorm_probs) or 1.0

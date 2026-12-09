@@ -3,6 +3,7 @@ import { AlertTriangle, Bot, Play, RefreshCw, Save, ShieldAlert, ShieldCheck } f
 import { api } from '../../api/client';
 import type { AppConfig, AutoBetStatusResponse } from '../../types/api';
 import { formatK, formatOdds, formatTimeVi } from '../../utils/format';
+import { AutoBetAdvancedGuards } from './AutoBetAdvancedGuards';
 import { AutoBetLocksGrid } from './AutoBetLocksGrid';
 
 interface AutoBetPanelProps {
@@ -161,6 +162,8 @@ export function AutoBetPanel({
       )}
 
       <AutoBetLocksGrid config={config} status={autoBetStatus} onChange={onConfigPatch} />
+
+      <AutoBetAdvancedGuards config={config} onChange={onConfigPatch} />
 
       <div>
         <h3 className="mb-2 text-xs font-bold uppercase tracking-wider text-slate-400">
