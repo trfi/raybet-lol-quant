@@ -20,7 +20,12 @@ from backend.providers.raybet.socket_listener import RaybetSocketListener, extra
 from backend.scheduler.adapters import clear_lol_stats_service_cache, get_lol_stats_service
 from backend.scheduler.events import get_event_bus
 from backend.scheduler.pipeline import PreMatchPipeline
-from backend.scheduler.steam_detector import clear_steam_cache, detect_steam_moves, has_adverse_steam
+from backend.scheduler.steam_detector import (
+    build_telegram_steam_batch,
+    clear_steam_cache,
+    detect_steam_moves,
+    has_adverse_steam,
+)
 
 
 @pytest_asyncio.fixture
@@ -222,6 +227,103 @@ async def test_steam_move_detection_and_adverse_steam_autobet_block(ops_db: Path
     st = await AutoBetEngine().evaluate_and_execute(manual_trigger=True)
     assert st["today_auto_bets_count"] == 0
     assert any("Steam Move" in d["reason_vi"] for d in st["recent_decisions"])
+
+
+@pytest.mark.asyncio
+async def test_steam_ghost_suppression_2way_grouping_filtering_and_labels(ops_db: Path) -> None:
+    store = get_config_store()
+    store.settings.telegram_enabled = True
+    store.settings.telegram_bot_token = "123456:TEST_TOKEN"
+    store.settings.telegram_chat_id = "777888999"
+
+    now = datetime.now(timezone.utc)
+    # 1. Ghost Steam suppression: stale latest snapshot (35 min old > 15 min max_age) is ignored
+    async with get_session() as session:
+        await add_market_snapshots(
+            session,
+            [
+                {"match_id": "m_ghost", "market_id": "mk_g", "selection_id": "sel_g", "round_label": "Toàn trận", "market_name": "Đội thắng", "selection_name": "OIG", "decimal_odds": 1.88, "implied_prob_devig": 0.50, "captured_at": now - timedelta(minutes=60)},
+                {"match_id": "m_ghost", "market_id": "mk_g", "selection_id": "sel_g", "round_label": "Toàn trận", "market_name": "Đội thắng", "selection_name": "OIG", "decimal_odds": 2.15, "implied_prob_devig": 0.43, "captured_at": now - timedelta(minutes=35)},
+            ],
+        )
+        await session.flush()
+        ghost_alerts = await detect_steam_moves(
+            session, "m_ghost", threshold_pct=5.0, window_min=30, match_label="OIG vs WEG", now_utc=now, max_snapshot_age_min=15.0
+        )
+        assert ghost_alerts == []
+        assert has_adverse_steam("m_ghost", "sel_g") is False
+
+    # 2. Fresh 2-way mirror + R3 noise + showmatch filtering + snapshot_id dedup
+    async with get_session() as session:
+        await add_market_snapshots(
+            session,
+            [
+                # Primary round (Toàn trận) 2-way market
+                {"match_id": "m_live", "market_id": "mk_mw", "selection_id": "sel_weg", "round_label": "Toàn trận", "market_name": "Đội thắng", "selection_name": "WEG", "decimal_odds": 1.70, "implied_prob_devig": 0.55, "captured_at": now - timedelta(minutes=25)},
+                {"match_id": "m_live", "market_id": "mk_mw", "selection_id": "sel_weg", "round_label": "Toàn trận", "market_name": "Đội thắng", "selection_name": "WEG", "decimal_odds": 1.54, "implied_prob_devig": 0.61, "captured_at": now - timedelta(minutes=2)},
+                {"match_id": "m_live", "market_id": "mk_mw", "selection_id": "sel_oig", "round_label": "Toàn trận", "market_name": "Đội thắng", "selection_name": "OIG", "decimal_odds": 2.11, "implied_prob_devig": 0.45, "captured_at": now - timedelta(minutes=25)},
+                {"match_id": "m_live", "market_id": "mk_mw", "selection_id": "sel_oig", "round_label": "Toàn trận", "market_name": "Đội thắng", "selection_name": "OIG", "decimal_odds": 2.42, "implied_prob_devig": 0.39, "captured_at": now - timedelta(minutes=2)},
+                # R3 thin-liquidity prop (should be filtered out unless user has signal/pending bet)
+                {"match_id": "m_live", "market_id": "mk_r3", "selection_id": "sel_r3_a", "round_label": "R3", "market_name": "Giết Baron đầu tiên", "selection_name": "OIG", "decimal_odds": 1.70, "implied_prob_devig": 0.55, "captured_at": now - timedelta(minutes=25)},
+                {"match_id": "m_live", "market_id": "mk_r3", "selection_id": "sel_r3_a", "round_label": "R3", "market_name": "Giết Baron đầu tiên", "selection_name": "OIG", "decimal_odds": 1.97, "implied_prob_devig": 0.47, "captured_at": now - timedelta(minutes=2)},
+            ],
+        )
+        await session.flush()
+        alerts = await detect_steam_moves(
+            session, "m_live", threshold_pct=5.0, window_min=30, match_label="OIG vs WEG", now_utc=now, max_snapshot_age_min=15.0
+        )
+        assert len(alerts) == 3
+        assert has_adverse_steam("m_live", "sel_oig") is True
+        assert has_adverse_steam("m_live", "sel_r3_a") is True  # Auto-Bet cache STILL protected!
+
+    # 2a. Showmatch (data_reliability=0.13) with no signals/bets -> Telegram suppressed completely
+    suppressed = build_telegram_steam_batch(alerts, data_reliability=0.13)
+    assert suppressed == []
+
+    # 2b. Reliable match (0.82), no user signal/bet -> keeps ONLY Toàn trận (R3 filtered), collapses 2-way into 1 item, neutral label
+    batch_neutral = build_telegram_steam_batch(alerts, data_reliability=0.82)
+    assert len(batch_neutral) == 1
+    assert batch_neutral[0].market_id == "mk_mw"
+    assert batch_neutral[0].primary_alert.selection_name == "WEG"
+    assert batch_neutral[0].counter_alert is not None and batch_neutral[0].counter_alert.selection_name == "OIG"
+    assert batch_neutral[0].is_adverse_to_user is False
+
+    # Same snapshot_id is NEVER re-notified even with cooldown_sec=0!
+    repeat_same_snap = build_telegram_steam_batch(alerts, data_reliability=0.82, cooldown_sec=0.0)
+    assert repeat_same_snap == []
+
+    # Send 1 consolidated Telegram message with neutral label 📊 BIẾN ĐỘNG ODDS
+    notifier = TelegramNotifier()
+    sent: list[str] = []
+
+    async def fake_send(html_text: str, *, force: bool = False, chat_id_override: str | None = None):
+        sent.append(html_text)
+        return True, "ok"
+
+    notifier.send_message = fake_send  # type: ignore[method-assign]
+    ok = await notifier.notify_match_steam_batch(match_id="m_live", match_label="OIG vs WEG", items=batch_neutral)
+    assert ok is True and len(sent) == 1
+    assert "BIẾN ĐỘNG ODDS" in sent[0]
+    assert "NGƯỢC CHIỀU" not in sent[0]
+    assert "WEG" in sent[0] and "OIG" in sent[0] and "1.70→1.54" in sent[0] and "2.11→2.42" in sent[0]
+
+    # 2c. Showmatch WITH a pending bet on R3 OIG -> bypasses showmatch/R3 filter AND uses ⚠️ NGƯỢC CHIỀU ĐƠN/TÍN HIỆU
+    clear_steam_cache()
+    batch_adverse = build_telegram_steam_batch(
+        alerts,
+        data_reliability=0.13,
+        pending_bet_sel_ids={"sel_r3_a"},
+    )
+    assert len(batch_adverse) == 1
+    assert batch_adverse[0].market_id == "mk_r3"
+    assert batch_adverse[0].is_adverse_to_user is True
+    assert batch_adverse[0].user_context_tag == "Đơn đang chờ"
+
+    sent.clear()
+    await notifier.notify_match_steam_batch(match_id="m_live", match_label="OIG vs WEG", items=batch_adverse)
+    assert len(sent) == 1
+    assert "NGƯỢC CHIỀU ĐƠN/TÍN HIỆU" in sent[0]
+    assert "Đơn đang chờ" in sent[0]
 
 
 @pytest.mark.asyncio

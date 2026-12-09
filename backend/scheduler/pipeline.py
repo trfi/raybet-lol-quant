@@ -10,9 +10,11 @@ from apscheduler.events import EVENT_JOB_ERROR, EVENT_JOB_EXECUTED, EVENT_JOB_MI
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from apscheduler.triggers.cron import CronTrigger
 
+from sqlalchemy import select
+
 from backend.config import get_config_store
 from backend.db.engine import backup_sqlite_db, get_session
-from backend.db.models import PipelineRunRecord
+from backend.db.models import BetLedgerRecord, PipelineRunRecord
 from backend.db.repository import (
     add_market_snapshots,
     archive_stale_matches,
@@ -36,7 +38,7 @@ from backend.scheduler.normalizer import (
     extract_historical_api_payload,
     extract_match_fields,
 )
-from backend.scheduler.steam_detector import detect_steam_moves, should_notify_steam
+from backend.scheduler.steam_detector import build_telegram_steam_batch, detect_steam_moves
 
 VN_TIMEZONE_NAME = "Asia/Ho_Chi_Minh"
 MAX_CONCURRENT_MATCH_ANALYSIS = 3
@@ -170,8 +172,14 @@ class PreMatchPipeline:
                             existing_w.append(w)
                     mdata["historical_context"]["warnings"] = existing_w
 
-                steam_alerts = []
+                steam_batch = []
                 sig_count = 0
+                max_snap_age = max(15.0, 1.5 * float(getattr(cfg, "scan_interval_minutes", 5)))
+                active_sig_sels = {
+                    str(p.get("selection_id") or "")
+                    for p in (preds or [])
+                    if p.get("tier") in {"S", "A", "B"}
+                }
                 async with db_lock:
                     self.bus.state.providers["lol_stats"] = stats_health
                     self.bus.state.providers.update(ai_health)
@@ -188,6 +196,24 @@ class PreMatchPipeline:
                             threshold_pct=float(getattr(cfg, "steam_move_threshold_pct", 5.0)),
                             window_min=int(getattr(cfg, "steam_move_window_min", 30)),
                             match_label=match_label,
+                            max_snapshot_age_min=max_snap_age,
+                        )
+                        pending_sels: set[str] = set()
+                        if steam_alerts:
+                            p_rows = (
+                                await session.execute(
+                                    select(BetLedgerRecord.selection_id).where(
+                                        BetLedgerRecord.match_id == mdata["match_id"],
+                                        BetLedgerRecord.status == "pending",
+                                    )
+                                )
+                            ).scalars().all()
+                            pending_sels = {str(s) for s in p_rows if s}
+                        steam_batch = build_telegram_steam_batch(
+                            steam_alerts,
+                            data_reliability=float(mdata.get("data_reliability") or 0.0),
+                            active_signal_sel_ids=active_sig_sels,
+                            pending_bet_sel_ids=pending_sels,
                         )
                         if preds:
                             await replace_match_predictions(session, mdata["match_id"], preds)
@@ -205,21 +231,12 @@ class PreMatchPipeline:
                         total_signals,
                     )
 
-                for alert in steam_alerts:
-                    if should_notify_steam(alert.match_id, alert.selection_id):
-                        await notifier.notify_steam_move(
-                            match_id=alert.match_id,
-                            selection_id=alert.selection_id,
-                            match_label=alert.match_label,
-                            round_label=alert.round_label,
-                            market_name=alert.market_name,
-                            selection_name=alert.selection_name,
-                            old_odds=alert.old_odds,
-                            new_odds=alert.new_odds,
-                            delta_prob_pct=alert.delta_prob_pct,
-                            direction=alert.direction,
-                            window_min=alert.window_min,
-                        )
+                if steam_batch:
+                    await notifier.notify_match_steam_batch(
+                        match_id=mdata["match_id"],
+                        match_label=match_label,
+                        items=steam_batch,
+                    )
                 return sig_count
 
             if extracted:

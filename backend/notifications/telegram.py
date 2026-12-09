@@ -222,6 +222,60 @@ class TelegramNotifier:
         ok, _ = await self.send_message(text)
         return ok
 
+    async def notify_match_steam_batch(
+        self,
+        *,
+        match_id: str,
+        match_label: str,
+        items: list[Any],
+    ) -> bool:
+        cfg = get_config_store().settings
+        if not cfg.telegram_enabled or not items:
+            return False
+
+        ordered = sorted(
+            items,
+            key=lambda it: (
+                0 if getattr(it, "is_adverse_to_user", False) else 1,
+                -abs(float(getattr(it.primary_alert, "delta_prob_pct", 0.0))),
+            ),
+        )
+        has_adverse = any(getattr(it, "is_adverse_to_user", False) for it in ordered)
+        badge = "⚠️ NGƯỢC CHIỀU ĐƠN/TÍN HIỆU" if has_adverse else "📊 BIẾN ĐỘNG ODDS"
+        win_min = int(getattr(ordered[0], "window_min", 30))
+
+        lines = [
+            f"⚡ <b>[STEAM MOVE] {badge}</b>",
+            f"• Trận: <b>{html.escape(match_label)}</b> (trong {win_min}p)",
+        ]
+        for it in ordered[:10]:
+            p = it.primary_alert
+            c = it.counter_alert
+            rl = html.escape(str(it.round_label or "Toàn trận"))
+            mkt = html.escape(str(it.market_name or ""))
+            p_sel = html.escape(str(p.selection_name or ""))
+            if c is not None:
+                c_sel = html.escape(str(c.selection_name or ""))
+                line = (
+                    f"• [{rl}] {mkt}: <b>{p_sel}</b> {p.old_odds:.2f}→{p.new_odds:.2f} "
+                    f"({p.delta_prob_pct:+.2f}%) | {c_sel} {c.old_odds:.2f}→{c.new_odds:.2f}"
+                )
+            else:
+                line = (
+                    f"• [{rl}] {mkt} → <b>{p_sel}</b>: "
+                    f"{p.old_odds:.2f}→{p.new_odds:.2f} ({p.delta_prob_pct:+.2f}%)"
+                )
+            if getattr(it, "is_adverse_to_user", False):
+                tag = html.escape(str(getattr(it, "user_context_tag", "") or "Đơn/Tín hiệu"))
+                line += f" — ⚠️ <b>Ngược chiều ({tag})</b>"
+            lines.append(line)
+
+        if len(ordered) > 10:
+            lines.append(f"• … và {len(ordered) - 10} kèo biến động khác")
+
+        ok, _ = await self.send_message("\n".join(lines))
+        return ok
+
     async def send_daily_digest(self, summary: dict[str, Any]) -> bool:
         cfg = get_config_store().settings
         if not (cfg.telegram_enabled and bool(getattr(cfg, "telegram_daily_digest_enabled", True))):

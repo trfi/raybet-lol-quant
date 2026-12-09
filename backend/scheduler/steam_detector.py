@@ -33,6 +33,7 @@ class SteamAlert:
     direction: str
     window_min: int
     detected_at: datetime
+    snapshot_id: int = 0
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -51,11 +52,27 @@ class SteamAlert:
             "direction": self.direction,
             "window_min": self.window_min,
             "detected_at": self.detected_at.isoformat().replace("+00:00", "Z"),
+            "snapshot_id": self.snapshot_id,
         }
+
+
+@dataclass(frozen=True)
+class SteamMarketSummary:
+    match_id: str
+    market_id: str
+    round_label: str
+    market_name: str
+    window_min: int
+    primary_alert: SteamAlert
+    counter_alert: SteamAlert | None
+    max_snapshot_id: int
+    is_adverse_to_user: bool
+    user_context_tag: str = ""
 
 
 _adverse_steam_cache: dict[tuple[str, str], tuple[float, SteamAlert]] = {}
 _notify_cooldowns: dict[tuple[str, str], float] = {}
+_last_notified_snapshot_id: dict[tuple[str, str], int] = {}
 
 
 def _as_utc(dt: datetime | None) -> datetime:
@@ -112,6 +129,106 @@ def should_notify_steam(
 def clear_steam_cache() -> None:
     _adverse_steam_cache.clear()
     _notify_cooldowns.clear()
+    _last_notified_snapshot_id.clear()
+
+
+def _is_primary_round(round_label: str) -> bool:
+    norm = (round_label or "").strip().lower()
+    return norm in {"", "toàn trận", "full", "match", "r1", "map 1", "game 1", "ván 1"}
+
+
+def mark_and_filter_unnotified_markets(
+    match_id: str,
+    summaries: list[SteamMarketSummary],
+    *,
+    cooldown_sec: float = STEAM_NOTIFY_COOLDOWN_SEC,
+) -> list[SteamMarketSummary]:
+    """Skip markets whose latest snapshot was already notified or that are still in cooldown."""
+    fresh: list[SteamMarketSummary] = []
+    for item in summaries:
+        key = (str(match_id), str(item.market_id))
+        if item.max_snapshot_id > 0 and _last_notified_snapshot_id.get(key) == item.max_snapshot_id:
+            continue
+        if not should_notify_steam(match_id, item.market_id, cooldown_sec=cooldown_sec):
+            continue
+        if item.max_snapshot_id > 0:
+            _last_notified_snapshot_id[key] = item.max_snapshot_id
+        fresh.append(item)
+    return fresh
+
+
+def build_telegram_steam_batch(
+    alerts: list[SteamAlert],
+    *,
+    data_reliability: float,
+    active_signal_sel_ids: set[str] | None = None,
+    pending_bet_sel_ids: set[str] | None = None,
+    min_reliability: float = 0.40,
+    cooldown_sec: float = STEAM_NOTIFY_COOLDOWN_SEC,
+) -> list[SteamMarketSummary]:
+    """Group 2-way mirror alerts into 1 entry per market, apply noise filtering, and dedup snapshots."""
+    if not alerts:
+        return []
+
+    sig_ids = {str(x) for x in (active_signal_sel_ids or set()) if x}
+    pending_ids = {str(x) for x in (pending_bet_sel_ids or set()) if x}
+
+    by_market: dict[str, list[SteamAlert]] = defaultdict(list)
+    for alert in alerts:
+        mkey = alert.market_id or f"{alert.round_label}::{alert.market_name}"
+        by_market[mkey].append(alert)
+
+    match_id = alerts[0].match_id
+    candidates: list[SteamMarketSummary] = []
+    for mkey, group in by_market.items():
+        for_alerts = [a for a in group if a.direction == "for"]
+        against_alerts = [a for a in group if a.direction == "against"]
+
+        if for_alerts:
+            primary = max(for_alerts, key=lambda a: a.delta_prob_pct)
+            counter = min(against_alerts, key=lambda a: a.delta_prob_pct) if against_alerts else None
+        else:
+            primary = max(group, key=lambda a: abs(a.delta_prob_pct))
+            counter = None
+
+        in_pending = any(a.selection_id in pending_ids for a in group)
+        in_signals = any(a.selection_id in sig_ids for a in group)
+
+        adverse_pending = any(a.direction == "against" and a.selection_id in pending_ids for a in group)
+        adverse_signal = any(a.direction == "against" and a.selection_id in sig_ids for a in group)
+        is_adverse_to_user = adverse_pending or adverse_signal
+
+        user_tag = ""
+        if adverse_pending and adverse_signal:
+            user_tag = "Đơn chờ & Tín hiệu"
+        elif adverse_pending:
+            user_tag = "Đơn đang chờ"
+        elif adverse_signal:
+            user_tag = "Tín hiệu Tier S/A/B"
+
+        keep_for_telegram = (in_pending or in_signals) or (
+            float(data_reliability) >= float(min_reliability) and _is_primary_round(primary.round_label)
+        )
+        if not keep_for_telegram:
+            continue
+
+        max_snap_id = max((int(a.snapshot_id or 0) for a in group), default=0)
+        candidates.append(
+            SteamMarketSummary(
+                match_id=match_id,
+                market_id=mkey,
+                round_label=primary.round_label,
+                market_name=primary.market_name,
+                window_min=primary.window_min,
+                primary_alert=primary,
+                counter_alert=counter,
+                max_snapshot_id=max_snap_id,
+                is_adverse_to_user=is_adverse_to_user,
+                user_context_tag=user_tag,
+            )
+        )
+
+    return mark_and_filter_unnotified_markets(match_id, candidates, cooldown_sec=cooldown_sec)
 
 
 async def detect_steam_moves(
@@ -121,8 +238,10 @@ async def detect_steam_moves(
     window_min: int = 30,
     *,
     match_label: str = "",
+    now_utc: datetime | None = None,
+    max_snapshot_age_min: float = 15.0,
 ) -> list[SteamAlert]:
-    """Compare current de-vigged implied probability against baseline snapshot window_min ago."""
+    """Compare fresh de-vigged implied probability against baseline snapshot window_min ago."""
     stmt = (
         select(MarketSnapshotRecord)
         .where(MarketSnapshotRecord.match_id == match_id)
@@ -140,13 +259,18 @@ async def detect_steam_moves(
     alerts: list[SteamAlert] = []
     win_min = max(1, int(window_min))
     thresh = max(0.1, float(threshold_pct))
+    ref_now = _as_utc(now_utc) if now_utc is not None else datetime.now(timezone.utc)
+    max_age = timedelta(minutes=max(1.0, float(max_snapshot_age_min)))
 
     for sel_id, snaps in by_sel.items():
         if len(snaps) < 2:
             continue
         latest = snaps[-1]
         latest_ts = _as_utc(latest.captured_at)
-        cutoff = latest_ts - timedelta(minutes=win_min)
+        if (ref_now - latest_ts) > max_age:
+            continue
+
+        cutoff = ref_now - timedelta(minutes=win_min)
 
         prior_before_cutoff = [s for s in snaps[:-1] if _as_utc(s.captured_at) <= cutoff]
         if prior_before_cutoff:
@@ -183,6 +307,7 @@ async def detect_steam_moves(
             direction=direction,
             window_min=win_min,
             detected_at=latest_ts,
+            snapshot_id=int(latest.id or 0),
         )
         if direction == "against":
             record_adverse_steam(alert)
