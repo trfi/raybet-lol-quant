@@ -7,10 +7,11 @@ import inspect
 import json
 from typing import Any
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, Query
 from fastapi.responses import StreamingResponse
 
 from backend.app.schemas import ConfigPatchRequest, PipelineRunRequest
+from backend.app.services.diagnostics_service import get_daily_review_diagnostics
 from backend.app.services.usage_service import get_ai_usage_summary
 from backend.config import (
     _safe_base_url,
@@ -314,3 +315,11 @@ async def get_llm_models() -> dict[str, Any]:
 async def get_ai_usage() -> dict[str, Any]:
     async with get_session() as session:
         return await get_ai_usage_summary(session)
+
+
+@router.get("/diagnostics/daily-review")
+async def get_daily_review_diagnostics_route(
+    days: int = Query(default=30, ge=1, le=90),
+) -> dict[str, Any]:
+    async with get_session() as session:
+        return await get_daily_review_diagnostics(session, days=days)

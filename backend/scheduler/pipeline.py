@@ -2,9 +2,11 @@
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Callable
 from datetime import datetime, timezone
 from typing import Any
 
+from apscheduler.events import EVENT_JOB_ERROR, EVENT_JOB_EXECUTED, EVENT_JOB_MISSED
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from apscheduler.triggers.cron import CronTrigger
 
@@ -41,9 +43,10 @@ MAX_CONCURRENT_MATCH_ANALYSIS = 3
 
 
 class PreMatchPipeline:
-    def __init__(self) -> None:
+    def __init__(self, on_run_finished: Callable[[], Any] | None = None) -> None:
         self._lock = asyncio.Lock()
         self.bus = get_event_bus()
+        self._on_run_finished = on_run_finished
 
     async def run_once(
         self, trigger: str = "scheduled", force_refresh_stats: bool = False, include_props: bool = True
@@ -266,15 +269,27 @@ class PreMatchPipeline:
             self._emit(run_id, "error", 100, self.bus.state.last_run_summary, matches_count, total_signals)
         finally:
             self.bus.state.running = False
-            async with get_session() as session:
-                rec = await session.get(PipelineRunRecord, run_id)
-                if rec is not None:
-                    rec.status = "failed" if err_msg else "completed"
-                    rec.matches_scraped = matches_count
-                    rec.markets_analyzed = total_markets
-                    rec.signals_generated = total_signals
-                    rec.error_message = err_msg
-                    rec.finished_at = datetime.now(timezone.utc)
+            try:
+                async with get_session() as session:
+                    rec = await session.get(PipelineRunRecord, run_id)
+                    if rec is not None:
+                        rec.status = "failed" if err_msg else "completed"
+                        rec.matches_scraped = matches_count
+                        rec.markets_analyzed = total_markets
+                        rec.signals_generated = total_signals
+                        rec.error_message = err_msg
+                        rec.finished_at = datetime.now(timezone.utc)
+            finally:
+                if self._on_run_finished is not None:
+                    try:
+                        self._on_run_finished()
+                    except Exception:
+                        pass
+                elif _manager is not None:
+                    try:
+                        _manager.sync_next_run_at()
+                    except Exception:
+                        pass
 
         return {
             "run_id": run_id,
@@ -361,16 +376,42 @@ async def run_daily_telegram_digest() -> bool:
 
 class SchedulerManager:
     def __init__(self) -> None:
-        self.pipeline = PreMatchPipeline()
+        self.pipeline = PreMatchPipeline(on_run_finished=self.sync_next_run_at)
         self._scheduler: AsyncIOScheduler | None = None
         self._job_id = "prematch_lol_scan"
         self._maintenance_job_id = "daily_db_maintenance"
         self._digest_job_id = "daily_telegram_digest"
 
+    def _on_job_event(self, event: Any) -> None:
+        if getattr(event, "job_id", None) == self._job_id:
+            self.sync_next_run_at()
+
+    def sync_next_run_at(self) -> str | None:
+        if self._scheduler is None:
+            self.pipeline.bus.state.next_run_at = None
+            return None
+        cfg = get_config_store().settings
+        if not cfg.scheduler_enabled:
+            self.pipeline.bus.state.next_run_at = None
+            return None
+        job = self._scheduler.get_job(self._job_id)
+        nxt = getattr(job, "next_run_time", None) if job is not None else None
+        if nxt is not None:
+            nxt_utc = nxt.replace(tzinfo=timezone.utc) if nxt.tzinfo is None else nxt.astimezone(timezone.utc)
+            iso_val = nxt_utc.isoformat().replace("+00:00", "Z")
+        else:
+            iso_val = None
+        self.pipeline.bus.state.next_run_at = iso_val
+        return iso_val
+
     def start(self) -> None:
         if self._scheduler is not None and self._scheduler.running:
             return
         self._scheduler = AsyncIOScheduler(timezone="UTC")
+        self._scheduler.add_listener(
+            self._on_job_event,
+            EVENT_JOB_EXECUTED | EVENT_JOB_ERROR | EVENT_JOB_MISSED,
+        )
         self._scheduler.start()
         self.reschedule()
 
@@ -417,7 +458,7 @@ class SchedulerManager:
         if self._scheduler.get_job(self._job_id):
             self._scheduler.remove_job(self._job_id)
         if cfg.scheduler_enabled:
-            job = self._scheduler.add_job(
+            self._scheduler.add_job(
                 self.pipeline.run_once,
                 "interval",
                 minutes=max(1, int(cfg.scan_interval_minutes)),
@@ -426,10 +467,7 @@ class SchedulerManager:
                 max_instances=1,
                 coalesce=True,
             )
-            nxt = job.next_run_time
-            self.pipeline.bus.state.next_run_at = nxt.isoformat().replace("+00:00", "Z") if nxt else None
-        else:
-            self.pipeline.bus.state.next_run_at = None
+        self.sync_next_run_at()
 
         self._ensure_daily_jobs()
         self._reconcile_opt_in_services()
@@ -447,6 +485,7 @@ class SchedulerManager:
         if self._scheduler is not None and self._scheduler.running:
             self._scheduler.shutdown(wait=False)
         self._scheduler = None
+        self.pipeline.bus.state.next_run_at = None
 
 
 _manager: SchedulerManager | None = None

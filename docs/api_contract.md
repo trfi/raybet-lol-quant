@@ -332,6 +332,91 @@ Response (`200 OK`):
 }
 ```
 
+### `GET /api/diagnostics/daily-review`
+Read-only operational diagnostics summary protected by `DashboardAuthMiddleware` (returns `401` when `DASHBOARD_PASSWORD` is configured and no valid Bearer token is provided). Never queries `app_settings` or exposes credentials; all `error_message` and `reason_vi` strings are scrubbed of proxy passwords, Telegram bot tokens, Bearer tokens, and query secrets.
+
+Query parameters:
+- `days` (int, default `30`, validated `1`–`90`): lookback window for `bets_totals`.
+
+Response (`200 OK`):
+```json
+{
+  "generated_at": "2026-12-09T03:55:00Z",
+  "window_days": 30,
+  "pipeline_runs_24h": {
+    "total": 288,
+    "completed": 286,
+    "failed": 2,
+    "running": 0,
+    "avg_duration_sec": 18.42,
+    "recent_errors": [
+      {
+        "run_id": "run_20261209_031500",
+        "started_at": "2026-12-09T03:15:00Z",
+        "error_message": "Upstream timeout via http://user:****@192.0.2.10:8080"
+      }
+    ]
+  },
+  "autobet_decisions_24h": {
+    "total": 94,
+    "by_outcome": {
+      "placed": 6,
+      "skipped": 82,
+      "blocked": 6
+    },
+    "top_skip_block_reasons": [
+      {
+        "reason_vi": "Bỏ qua do độ tin cậy dữ liệu thấp (15% < 40%)",
+        "count": 48,
+        "outcome": "skipped"
+      }
+    ]
+  },
+  "market_snapshots_stats": {
+    "total_rows": 14820,
+    "rows_24h": 1240,
+    "opening_count": 3100,
+    "closing_count": 2840
+  },
+  "unmodelable_markets_sample": [
+    {
+      "market_type": "exotic_prop",
+      "market_name_vi": "Kèo phụ khác",
+      "count": 14
+    }
+  ],
+  "bets_totals": {
+    "live": {
+      "total": 42,
+      "settled": 38,
+      "pending": 4,
+      "won": 25,
+      "lost": 12,
+      "void": 1
+    },
+    "dry_run": {
+      "total": 265,
+      "settled": 240,
+      "pending": 25,
+      "won": 162,
+      "lost": 74,
+      "void": 4
+    },
+    "all": {
+      "total": 307,
+      "settled": 278,
+      "pending": 29
+    }
+  }
+}
+```
+
+Field notes:
+- `pipeline_runs_24h.recent_errors`: up to 10 newest failed/errored runs within the last 24 hours.
+- `autobet_decisions_24h.top_skip_block_reasons`: top 15 `(reason_vi, outcome)` buckets for `skipped` / `blocked` decisions within 24 hours ordered by count descending.
+- `unmodelable_markets_sample`: top 20 `(market_type, market_name_vi)` pairs where `stat_prob` is null ordered by count descending.
+- `bets_totals`: unbounded SQL aggregation over non-cancelled bets (`status != "cancelled"`) placed within `window_days`.
+
 ---
 
 ## 2. Top High-Winrate Pre-Match Signals
