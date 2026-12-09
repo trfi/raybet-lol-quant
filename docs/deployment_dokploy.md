@@ -12,7 +12,9 @@ The production container built by Dockerfile runs a single uvicorn process on po
 4. Set required Environment Variables in Dokploy based on .env.example:
    - DASHBOARD_PASSWORD: strong operator password (mandatory on any public VPS; enables HMAC-signed Bearer token auth across /api/* while keeping /api/health open for container probes)
    - RAYBET_LOCALSTORAGE_JSON (or RAYBET_USER_TOKEN, RAYBET_JWT, RAYBET_DEVICE_ID): initial Raybet session seed for a fresh container before any UI hot-update
-   - LLM_BASE_URL, LLM_API_KEY, LLM_MODEL, TYPESAFE_API_KEY: AI provider credentials
+   - LLM_BASE_URL, LLM_API_KEY, LLM_MODEL, TYPESAFE_API_KEY: primary AI provider credentials
+   - LLM_FALLBACK_ENABLED=true, LLM_FALLBACK_BASE_URL, LLM_FALLBACK_API_KEY, LLM_FALLBACK_MODEL: optional Secondary LLM Provider #2 for automatic failover when Provider #1 fails (or mount /app/data/llm-api-2.txt)
+   - PROXY_ENABLED=false, PROXY_URL, PROXY_URLS: optional network proxy settings (static, rotating, or semicolon-separated failover backup list supporting http://user:pass@host:port, socks5://user:pass@host:port, host:port:user:pass such as 192.0.2.10:8080:demo_user:demo_pass, or host:port)
    - TELEGRAM_ENABLED=true, TELEGRAM_BOT_TOKEN, TELEGRAM_CHAT_ID: 24/7 Telegram alerts for session expiry, auto-bets, settlements, and bankroll risk locks
    - TZ=Asia/Ho_Chi_Minh: aligns daily stake caps and stop-loss reset boundaries to Vietnam midnight (UTC+7)
    - DRY_RUN_DEFAULT=true, ALLOW_LIVE_EXECUTION=false, AUTO_BET_ENABLED=false, AUTO_BET_MODE=dry_run: safe initial startup defaults

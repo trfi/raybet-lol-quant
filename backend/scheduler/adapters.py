@@ -11,6 +11,7 @@ from backend.config import (
     get_config_store,
     load_jev_credentials,
     load_llm_credentials,
+    load_llm_fallback_credentials,
     load_raybet_credentials,
 )
 from backend.scheduler.events import ProviderHealth, iso_now
@@ -46,7 +47,7 @@ def _build_llm_disambiguator() -> Any | None:
 
 
 def get_lol_stats_service(proxy_url: str | None = None) -> Any | None:
-    """Return a cached LolStatsService singleton per proxy_url with LLM disambiguator wired."""
+    """Return a cached LolStatsService singleton, updating its proxy_url smoothly on failover."""
     mod = _try_import("backend.providers.lol_stats")
     if mod is None:
         return None
@@ -54,12 +55,17 @@ def get_lol_stats_service(proxy_url: str | None = None) -> Any | None:
     if svc_cls is None:
         return None
 
-    key = (proxy_url or "").strip()
-    cached = _LOL_STATS_CACHE.get(key)
+    normalized_proxy = (proxy_url or "").strip() or None
+    cached = _LOL_STATS_CACHE.get("default")
     if cached is not None:
+        setter = getattr(cached, "set_proxy_url", None)
+        if callable(setter):
+            setter(normalized_proxy)
+        elif hasattr(cached, "http"):
+            cached.http.proxy_url = normalized_proxy
         return cached
 
-    kwargs: dict[str, Any] = {"proxy_url": proxy_url or None}
+    kwargs: dict[str, Any] = {"proxy_url": normalized_proxy}
     disambiguator = _build_llm_disambiguator()
     if disambiguator is not None:
         try:
@@ -70,8 +76,11 @@ def get_lol_stats_service(proxy_url: str | None = None) -> Any | None:
             pass
 
     svc = svc_cls(**kwargs)
-    _LOL_STATS_CACHE[key] = svc
+    _LOL_STATS_CACHE["default"] = svc
     return svc
+
+
+_get_lol_stats_service = get_lol_stats_service
 
 
 def clear_lol_stats_service_cache() -> None:
@@ -141,11 +150,14 @@ async def run_engine_predictions(
 ) -> tuple[list[dict[str, Any]], dict[str, Any], dict[str, ProviderHealth]]:
     """Run hybrid Quant + TypeSafe Jev + LLM prediction engine via backend.engine."""
     mod = _try_import("backend.engine")
-    jev_cred = load_jev_credentials()
-    llm_cred = load_llm_credentials()
+    cfg = get_config_store().settings
+    jev_cred = load_jev_credentials(data_dir=cfg.data_dir)
+    llm_cred = load_llm_credentials(data_dir=cfg.data_dir)
+    llm_fb = load_llm_fallback_credentials(data_dir=cfg.data_dir)
+    llm_configured = llm_cred.is_configured or (cfg.llm_fallback_enabled and llm_fb.is_configured)
     health = {
         "jev": ProviderHealth("healthy" if jev_cred.is_configured else "unconfigured", 0, "TypeSafe Jev sẵn sàng" if jev_cred.is_configured else "Chưa cấu hình", iso_now()),
-        "llm": ProviderHealth("healthy" if llm_cred.is_configured else "unconfigured", 0, "LLM sẵn sàng" if llm_cred.is_configured else "Chưa cấu hình", iso_now()),
+        "llm": ProviderHealth("healthy" if llm_configured else "unconfigured", 0, "LLM sẵn sàng" if llm_configured else "Chưa cấu hình", iso_now()),
     }
     if mod is None:
         return [], {}, health
@@ -178,7 +190,7 @@ async def run_engine_predictions(
             health["llm"].latency_ms = ms
             if not has_jev and jev_cred.is_configured:
                 health["jev"] = ProviderHealth("degraded", ms, "Jev fallback (không trả xác suất cho trận này)", iso_now())
-            if not has_llm and llm_cred.is_configured:
+            if not has_llm and llm_configured:
                 health["llm"] = ProviderHealth("degraded", ms, "LLM fallback (dùng lý giải định lượng)", iso_now())
             extra = {
                 "kill_distribution": getattr(report, "kill_distribution", []) or [],
@@ -209,10 +221,14 @@ def _extract_predictions(res: Any) -> list[dict[str, Any]]:
 
 async def check_all_providers_health(force_ai_ping: bool = False) -> tuple[dict[str, Any], dict[str, ProviderHealth]]:
     """Validate Raybet account session/balance and check all 4 providers (throttling Jev pings by default)."""
-    creds = load_raybet_credentials()
-    jev = load_jev_credentials()
-    llm = load_llm_credentials()
-    proxy = get_config_store().effective_proxy()
+    store = get_config_store()
+    cfg = store.settings
+    creds = load_raybet_credentials(data_dir=cfg.data_dir)
+    jev = load_jev_credentials(data_dir=cfg.data_dir)
+    llm = load_llm_credentials(data_dir=cfg.data_dir)
+    llm_fb = load_llm_fallback_credentials(data_dir=cfg.data_dir)
+    llm_configured = llm.is_configured or (cfg.llm_fallback_enabled and llm_fb.is_configured)
+    proxy = store.effective_proxy()
     now = iso_now()
 
     account = {
@@ -227,7 +243,7 @@ async def check_all_providers_health(force_ai_ping: bool = False) -> tuple[dict[
         "raybet": ProviderHealth("healthy" if creds.is_configured else "unconfigured", 0, "Đã nạp phiên từ data/localStorage.json" if creds.is_configured else "Thiếu credentials", now),
         "lol_stats": ProviderHealth("unconfigured", 0, "Chưa kiểm tra", now),
         "jev": ProviderHealth("healthy" if jev.is_configured else "unconfigured", 0, f"TypeSafe Jev ({jev.model})" if jev.is_configured else "Thiếu API key", now),
-        "llm": ProviderHealth("healthy" if llm.is_configured else "unconfigured", 0, llm.base_url or "Thiếu API key", now),
+        "llm": ProviderHealth("healthy" if llm_configured else "unconfigured", 0, llm.base_url or llm_fb.base_url or "Thiếu API key", now),
     }
 
     async def _check_rb() -> None:

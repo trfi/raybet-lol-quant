@@ -71,9 +71,28 @@ export interface PipelineEvent {
   timestamp: string;
 }
 
+export interface ProxyPoolEntry {
+  index: number;
+  proxy: string;
+  is_active: boolean;
+  healthy: boolean;
+  failure_count: number;
+  cooldown_remaining_sec: number;
+  last_error: string;
+}
+
+export interface ProxyPoolResetResponse {
+  status?: string;
+  ok?: boolean;
+  proxy_pool_status: ProxyPoolEntry[];
+  message?: string;
+}
+
 export interface AppConfig {
   proxy_url: string;
+  proxy_urls: string[];
   proxy_enabled: boolean;
+  proxy_pool_status?: ProxyPoolEntry[];
   scan_interval_minutes: number;
   scheduler_enabled: boolean;
   bankroll_k: number;
@@ -84,6 +103,10 @@ export interface AppConfig {
   max_odds_drift_pct: number;
   allow_live_execution: boolean;
   llm_model: string;
+  llm_fallback_enabled: boolean;
+  llm_fallback_model: string;
+  llm_fallback_configured?: boolean;
+  llm_fallback_base_url?: string;
   auto_bet_enabled: boolean;
   auto_bet_mode: BetMode;
   daily_max_stake_k: number;
@@ -116,7 +139,9 @@ export interface AppConfig {
 }
 
 export type RuntimeConfig = AppConfig;
-export type ConfigPatch = Partial<AppConfig>;
+export type ConfigPatch = Partial<
+  Omit<AppConfig, 'proxy_pool_status' | 'llm_fallback_configured' | 'llm_fallback_base_url'>
+>;
 
 export interface DbBackupResponse {
   ok?: boolean;
@@ -207,6 +232,11 @@ export interface LlmModelOption {
 export interface LlmModelsResponse {
   current_model: string;
   available_models: LlmModelOption[];
+  fallback_enabled?: boolean;
+  fallback_configured?: boolean;
+  fallback_base_url?: string;
+  fallback_current_model?: string;
+  fallback_available_models?: LlmModelOption[];
 }
 
 export interface ProviderUsageSummary {

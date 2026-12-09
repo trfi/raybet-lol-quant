@@ -1,16 +1,25 @@
 import { useCallback, useEffect, useState } from 'react';
-import { CheckCircle2, Cpu, Globe, Save, Sliders } from 'lucide-react';
+import { CheckCircle2, Save, Sliders } from 'lucide-react';
 import { api } from '../../api/client';
 import type {
   AiUsageResponse,
   AppConfig,
   AutoBetStatusResponse,
-  LlmModelOption,
+  ConfigPatch,
+  LlmModelsResponse,
+  ProxyPoolEntry,
   SystemStatusResponse,
 } from '../../types/api';
 import { AiUsagePanel } from './AiUsagePanel';
 import { AutoBetPanel } from './AutoBetPanel';
+import { LlmProvidersPanel } from './LlmProvidersPanel';
 import { ProviderDiagnostics } from './ProviderDiagnostics';
+import {
+  buildProxyTextFromConfig,
+  parseProxyLinesFromText,
+  ProxySettingsPanel,
+} from './ProxySettingsPanel';
+import { RiskAndLiveConfigFields } from './RiskAndLiveConfigFields';
 import { SystemOpsPanel } from './SystemOpsPanel';
 import { TelegramAndSessionPanel } from './TelegramAndSessionPanel';
 
@@ -32,7 +41,8 @@ export function SettingsTab({
   onConfigSaved,
 }: SettingsTabProps) {
   const [config, setConfig] = useState<AppConfig | null>(null);
-  const [llmModels, setLlmModels] = useState<LlmModelOption[]>([]);
+  const [proxyText, setProxyText] = useState('');
+  const [llmModelsMeta, setLlmModelsMeta] = useState<LlmModelsResponse | null>(null);
   const [usage, setUsage] = useState<AiUsageResponse | null>(null);
   const [loadingUsage, setLoadingUsage] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -49,16 +59,23 @@ export function SettingsTab({
       .finally(() => setLoadingUsage(false));
   }, []);
 
+  const loadLlmModels = useCallback(() => {
+    api
+      .getLlmModels()
+      .then((res) => setLlmModelsMeta(res))
+      .catch(() => {});
+  }, []);
+
   useEffect(() => {
     api
       .getConfig()
-      .then((res) => setConfig(res))
+      .then((res) => {
+        setConfig(res);
+        setProxyText(buildProxyTextFromConfig(res));
+      })
       .catch((err) => setError(err instanceof Error ? err.message : 'Không thể tải cấu hình hệ thống'));
-    api
-      .getLlmModels()
-      .then((res) => setLlmModels(res.available_models))
-      .catch(() => {});
-  }, []);
+    loadLlmModels();
+  }, [loadLlmModels]);
 
   useEffect(() => {
     loadUsage();
@@ -77,16 +94,38 @@ export function SettingsTab({
     setConfig((prev) => (prev ? { ...prev, ...patch } : prev));
   };
 
+  const handlePoolStatusUpdated = (entries: ProxyPoolEntry[]) => {
+    setConfig((prev) => (prev ? { ...prev, proxy_pool_status: entries } : prev));
+  };
+
   const persistConfig = async (customNotice?: string) => {
     if (!config) return;
     setSaving(true);
     setNotice(null);
     setError(null);
     try {
-      const updated = await api.updateConfig(config);
+      const proxyLines = parseProxyLinesFromText(proxyText);
+      const {
+        proxy_pool_status: _poolStatus,
+        llm_fallback_configured: _fallbackConfigured,
+        llm_fallback_base_url: _fallbackBaseUrl,
+        ...writableFields
+      } = config;
+      void _poolStatus;
+      void _fallbackConfigured;
+      void _fallbackBaseUrl;
+
+      const payload: ConfigPatch = {
+        ...writableFields,
+        proxy_url: proxyLines[0] ?? '',
+        proxy_urls: proxyLines,
+      };
+      const updated = await api.updateConfig(payload);
       setConfig(updated);
+      setProxyText(buildProxyTextFromConfig(updated));
       if (customNotice) setNotice(customNotice);
       onConfigSaved();
+      loadLlmModels();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Lưu cấu hình thất bại');
       throw err;
@@ -102,8 +141,24 @@ export function SettingsTab({
     try {
       await api.refreshAuth();
       setNotice('Đã kiểm tra phiên đăng nhập Raybet và trạng thái tất cả nhà cung cấp.');
+      api
+        .getConfig()
+        .then((latest) => {
+          setConfig((prev) =>
+            prev
+              ? {
+                  ...prev,
+                  proxy_pool_status: latest.proxy_pool_status,
+                  llm_fallback_configured: latest.llm_fallback_configured,
+                  llm_fallback_base_url: latest.llm_fallback_base_url,
+                }
+              : latest,
+          );
+        })
+        .catch(() => {});
       onConfigSaved();
       loadUsage();
+      loadLlmModels();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Kiểm tra kết nối thất bại');
     } finally {
@@ -118,6 +173,14 @@ export function SettingsTab({
       </div>
     );
   }
+
+  const primaryModels = llmModelsMeta?.available_models ?? [];
+  const fallbackModels = llmModelsMeta?.fallback_available_models ?? [];
+  const fallbackConfigured = Boolean(
+    config.llm_fallback_configured ?? llmModelsMeta?.fallback_configured ?? false,
+  );
+  const fallbackBaseUrl = config.llm_fallback_base_url || llmModelsMeta?.fallback_base_url || '';
+  const fallbackDefaultModel = llmModelsMeta?.fallback_current_model || '';
 
   return (
     <div className="space-y-4">
@@ -140,7 +203,7 @@ export function SettingsTab({
         <form
           onSubmit={(e) => {
             e.preventDefault();
-            void persistConfig('Đã lưu cấu hình & model LLM thành công.').catch(() => {});
+            void persistConfig('Đã lưu cấu hình LLM, Proxy & quản lý vốn thành công.').catch(() => {});
           }}
           className="space-y-4 rounded-xl border border-slate-800/90 bg-[#0e1622] p-5"
         >
@@ -171,95 +234,25 @@ export function SettingsTab({
             </div>
           )}
 
-          <div className="space-y-2">
-            <div className="flex items-center gap-2 text-xs font-semibold text-amber-300">
-              <Cpu className="h-3.5 w-3.5" />
-              <span>Chọn Model LLM Phân Tích</span>
-            </div>
-            <select
-              aria-label="Chọn Model LLM"
-              value={config.llm_model || ''}
-              onChange={(e) => patchLocalConfig({ llm_model: e.target.value })}
-              className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 font-mono-num text-xs text-white focus:border-cyan-400 focus:outline-none"
-            >
-              {llmModels.length === 0 && (
-                <option value={config.llm_model || ''}>{config.llm_model || 'Mặc định hệ thống'}</option>
-              )}
-              {llmModels.map((m) => (
-                <option key={m.id} value={m.id}>
-                  {m.id} ({m.label}) — ${m.input_price_per_1m_usd}/1M in • ${m.output_price_per_1m_usd}/1M out
-                  {m.is_default ? ' [Mặc định]' : ''}
-                </option>
-              ))}
-            </select>
-          </div>
+          <LlmProvidersPanel
+            config={config}
+            primaryModels={primaryModels}
+            fallbackModels={fallbackModels}
+            fallbackConfigured={fallbackConfigured}
+            fallbackBaseUrl={fallbackBaseUrl}
+            fallbackDefaultModel={fallbackDefaultModel}
+            onConfigPatch={patchLocalConfig}
+          />
 
-          <div className="space-y-2">
-            <div className="flex items-center gap-2 text-xs font-semibold text-cyan-300">
-              <Globe className="h-3.5 w-3.5" />
-              <span>Rotating Proxy (Tùy Chọn cho Raybet / LoL Data)</span>
-            </div>
-            <div className="grid grid-cols-1 gap-3 sm:grid-cols-[1fr_auto]">
-              <input
-                type="text"
-                value={config.proxy_url}
-                onChange={(e) => patchLocalConfig({ proxy_url: e.target.value })}
-                placeholder="http://user:pass@proxy-host:port hoặc socks5://..."
-                className="rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 font-mono-num text-xs text-white focus:border-cyan-400 focus:outline-none"
-              />
-              <label className="flex items-center gap-2 rounded-lg border border-slate-800 bg-slate-950 px-3 py-2 text-xs text-slate-300">
-                <input
-                  type="checkbox"
-                  checked={config.proxy_enabled}
-                  onChange={(e) => patchLocalConfig({ proxy_enabled: e.target.checked })}
-                  className="accent-cyan-400"
-                />
-                <span>Bật Proxy</span>
-              </label>
-            </div>
-          </div>
+          <ProxySettingsPanel
+            config={config}
+            proxyText={proxyText}
+            onProxyTextChange={setProxyText}
+            onConfigPatch={patchLocalConfig}
+            onPoolStatusUpdated={handlePoolStatusUpdated}
+          />
 
-          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-            {[
-              { label: 'Chu kỳ Auto-Scan (phút)', key: 'scan_interval_minutes', min: 1, max: 120, step: 1 },
-              { label: 'Bankroll tính Kelly — VND (K)', key: 'bankroll_k', min: 10, max: 100000, step: 10 },
-              { label: 'Hệ số Kelly (0.25 = Quarter Kelly)', key: 'kelly_fraction', min: 0.05, max: 1, step: 0.05 },
-              { label: 'Trần cược tối đa / đơn — VND (K)', key: 'max_single_stake_k', min: 10, max: 10000, step: 10 },
-              { label: 'Ngưỡng Winrate mặc định (0.50–0.90)', key: 'min_win_prob', min: 0.5, max: 0.9, step: 0.01 },
-              { label: 'Sai lệch Odds tối đa cho phép (%)', key: 'max_odds_drift_pct', min: 0.5, max: 15, step: 0.5 },
-            ].map((field) => (
-              <label key={field.key} className="block space-y-1 text-xs">
-                <span className="text-slate-400">{field.label}</span>
-                <input
-                  type="number"
-                  min={field.min}
-                  max={field.max}
-                  step={field.step}
-                  value={config[field.key as keyof AppConfig] as number}
-                  onChange={(e) => patchLocalConfig({ [field.key]: Number(e.target.value) })}
-                  className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 font-mono-num text-white"
-                />
-              </label>
-            ))}
-          </div>
-
-          <div className="rounded-lg border border-rose-500/35 bg-rose-950/20 p-3">
-            <label className="flex items-start gap-2.5 text-xs">
-              <input
-                type="checkbox"
-                checked={config.allow_live_execution}
-                onChange={(e) => patchLocalConfig({ allow_live_execution: e.target.checked })}
-                className="mt-0.5 accent-rose-500"
-              />
-              <div>
-                <div className="font-bold text-rose-200">Cho phép Backend thực thi lệnh LIVE (Tiền Thật)</div>
-                <p className="mt-0.5 text-[11px] text-rose-200/75">
-                  Mặc định TẮT để bảo vệ tài khoản. Chỉ bật khi bạn thực sự muốn gửi đơn thật từ hộp thoại xác nhận LIVE
-                  hoặc Auto-Bet LIVE.
-                </p>
-              </div>
-            </label>
-          </div>
+          <RiskAndLiveConfigFields config={config} onConfigPatch={patchLocalConfig} />
         </form>
 
         <ProviderDiagnostics status={status} testingAuth={testingAuth} onRefreshAuth={handleRefreshAuth} />

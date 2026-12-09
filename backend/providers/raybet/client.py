@@ -1,12 +1,14 @@
 from __future__ import annotations
 
 import asyncio
+import re
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
 import httpx
 
+from backend.config import get_config_store
 from backend.providers.raybet.auth import DEFAULT_DATA_DIR, RaybetAuthManager
 from backend.providers.raybet.market_normalizer import normalize_match_detail
 from backend.providers.raybet.models import (
@@ -20,6 +22,7 @@ from backend.providers.raybet.models import (
     RaybetMatchListType,
     RaybetMatchStatus,
 )
+from backend.proxy_pool import get_proxy_pool, is_proxy_error
 
 _VN_TZ = timezone(timedelta(hours=7))
 _DEFAULT_HEADERS = {
@@ -49,35 +52,70 @@ class RaybetClient:
         self.auth = RaybetAuthManager(data_dir=data_dir, proxy_url=self.proxy_url)
         self._external_client = http_client is not None
         self._client = http_client
+        self._proxy_clients: dict[str | None, httpx.AsyncClient] = {}
         self._mirror_idx = 0
         self._i18n_cache: dict[str, str] | None = None
         self._vnd_exrate: float | None = None
 
     async def __aenter__(self) -> RaybetClient:
-        if self._client is None:
-            self._client = httpx.AsyncClient(
-                proxy=self.proxy_url,
-                timeout=self.timeout,
-                headers=_DEFAULT_HEADERS,
-            )
+        if not self._external_client:
+            self._client_for_proxy(self._resolve_proxy_candidates()[0])
         return self
 
     async def __aexit__(self, exc_type: Any, exc: Any, tb: Any) -> None:
         await self.aclose()
 
     async def aclose(self) -> None:
-        if self._client is not None and not self._external_client:
-            await self._client.aclose()
+        if not self._external_client:
+            closed_ids: set[int] = set()
+            for client in list(self._proxy_clients.values()):
+                if id(client) not in closed_ids:
+                    closed_ids.add(id(client))
+                    await client.aclose()
+            self._proxy_clients.clear()
+            if self._client is not None and id(self._client) not in closed_ids:
+                await self._client.aclose()
             self._client = None
 
+    def _resolve_proxy_candidates(self) -> list[str | None]:
+        if self._external_client:
+            return [None]
+        store = get_config_store()
+        pool = get_proxy_pool()
+        if self.proxy_url:
+            ordered = pool.get_ordered_proxies()
+            if not ordered and store.settings.proxy_enabled:
+                ordered = store.effective_proxies()
+            if self.proxy_url in ordered:
+                return list(ordered)
+            return [self.proxy_url, *(p for p in ordered if p != self.proxy_url)]
+        if store.settings.proxy_enabled:
+            ordered = store.effective_proxies()
+            if ordered:
+                return list(ordered)
+        return [None]
+
+    def _client_for_proxy(self, proxy: str | None) -> httpx.AsyncClient:
+        if self._external_client and self._client is not None:
+            return self._client
+        existing = self._proxy_clients.get(proxy)
+        if existing is not None:
+            self._client = existing
+            return existing
+        client = httpx.AsyncClient(
+            proxy=proxy,
+            timeout=self.timeout,
+            headers=_DEFAULT_HEADERS,
+        )
+        self._proxy_clients[proxy] = client
+        self._client = client
+        return client
+
     def _ensure_client(self) -> httpx.AsyncClient:
-        if self._client is None:
-            self._client = httpx.AsyncClient(
-                proxy=self.proxy_url,
-                timeout=self.timeout,
-                headers=_DEFAULT_HEADERS,
-            )
-        return self._client
+        if self._external_client and self._client is not None:
+            return self._client
+        target_proxy = self._resolve_proxy_candidates()[0]
+        return self._client_for_proxy(target_proxy)
 
     async def _get_game_api(
         self,
@@ -85,32 +123,67 @@ class RaybetClient:
         params: dict[str, Any] | None = None,
         authenticated: bool = False,
     ) -> dict[str, Any]:
-        client = self._ensure_client()
-        if authenticated:
-            await self.auth.ensure_authenticated(client)
-            headers = self.auth.auth_headers(self.lang)
-        else:
-            headers = {"lang": self.lang}
-
+        pool = get_proxy_pool()
+        proxies = self._resolve_proxy_candidates()
         last_err: Exception | None = None
-        for offset in range(len(GAME_API_MIRRORS)):
-            idx = (self._mirror_idx + offset) % len(GAME_API_MIRRORS)
-            base = GAME_API_MIRRORS[idx]
-            try:
-                resp = await client.get(f"{base}{path}", params=params, headers=headers)
-                if resp.status_code == 403 or "cf-chl-bypass" in resp.text or "challenge-platform" in resp.text:
-                    raise RaybetBlockedError(f"HTTP 403 / Cloudflare block on {base}{path}")
-                resp.raise_for_status()
-                body = resp.json()
-                if isinstance(body, dict) and body.get("code") == 200:
-                    self._mirror_idx = idx
-                    return body
-                raise RaybetError(f"Raybet API error on {path}: code={body.get('code')} desc={body.get('desc')}")
-            except RaybetBlockedError:
-                raise
-            except Exception as exc:
-                last_err = exc
-        raise RaybetError(f"All Raybet mirrors failed for {path}: {last_err}")
+
+        for p_idx, current_proxy in enumerate(proxies):
+            client = self._client_for_proxy(current_proxy)
+            if authenticated:
+                try:
+                    await self.auth.ensure_authenticated(client)
+                    headers = self.auth.auth_headers(self.lang)
+                except Exception as exc:
+                    last_err = exc
+                    if current_proxy and is_proxy_error(exc):
+                        pool.report_failure(current_proxy, str(exc))
+                        if p_idx + 1 < len(proxies):
+                            continue
+                    raise
+            else:
+                headers = {"lang": self.lang}
+
+            proxy_failed_all_mirrors = False
+            saw_proxy_error = False
+            for offset in range(len(GAME_API_MIRRORS)):
+                idx = (self._mirror_idx + offset) % len(GAME_API_MIRRORS)
+                base = GAME_API_MIRRORS[idx]
+                try:
+                    resp = await client.get(f"{base}{path}", params=params, headers=headers)
+                    if resp.status_code == 407:
+                        raise httpx.ProxyError("HTTP 407 Proxy Authentication Required")
+                    if current_proxy:
+                        pool.report_success(current_proxy)
+                        self.proxy_url = current_proxy
+                        self.auth.proxy_url = current_proxy
+                    if resp.status_code == 403 or "cf-chl-bypass" in resp.text or "challenge-platform" in resp.text:
+                        raise RaybetBlockedError(f"HTTP 403 / Cloudflare block on {base}{path}")
+                    resp.raise_for_status()
+                    body = resp.json()
+                    if isinstance(body, dict) and body.get("code") == 200:
+                        self._mirror_idx = idx
+                        return body
+                    raise RaybetError(f"Raybet API error on {path}: code={body.get('code')} desc={body.get('desc')}")
+                except RaybetBlockedError:
+                    raise
+                except httpx.ProxyError as exc:
+                    last_err = exc
+                    saw_proxy_error = True
+                    proxy_failed_all_mirrors = True
+                    break
+                except Exception as exc:
+                    last_err = exc
+                    if current_proxy and is_proxy_error(exc):
+                        saw_proxy_error = True
+
+            if current_proxy and (proxy_failed_all_mirrors or saw_proxy_error):
+                pool.report_failure(current_proxy, str(last_err or "proxy_error"))
+                if p_idx + 1 < len(proxies):
+                    continue
+            break
+
+        safe_err = re.sub(r"(://[^:/@\s]*:)([^\s@]+)(@)", r"\1****\3", str(last_err or ""))
+        raise RaybetError(f"All Raybet mirrors failed for {path}: {safe_err}")
 
     async def get_games(self) -> list[dict[str, Any]]:
         body = await self._get_game_api("/game")
@@ -254,7 +327,28 @@ class RaybetClient:
         return results
 
     async def get_account_profile(self) -> RaybetAccountProfile:
-        return await self.auth.ensure_authenticated(self._ensure_client())
+        pool = get_proxy_pool()
+        proxies = self._resolve_proxy_candidates()
+        last_err: Exception | None = None
+        for p_idx, current_proxy in enumerate(proxies):
+            client = self._client_for_proxy(current_proxy)
+            try:
+                profile = await self.auth.ensure_authenticated(client)
+                if current_proxy:
+                    pool.report_success(current_proxy)
+                    self.proxy_url = current_proxy
+                    self.auth.proxy_url = current_proxy
+                return profile
+            except Exception as exc:
+                last_err = exc
+                if current_proxy and is_proxy_error(exc):
+                    pool.report_failure(current_proxy, str(exc))
+                    if p_idx + 1 < len(proxies):
+                        continue
+                raise
+        if last_err is not None:
+            raise last_err
+        raise RaybetError("Unable to authenticate Raybet account profile.")
 
     async def get_bet_history(self, status: int = 0, page: int = 1) -> list[dict[str, Any]]:
         body = await self._get_game_api("/order", params={"status": status, "page": page}, authenticated=True)

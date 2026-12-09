@@ -1,6 +1,7 @@
 """OpenAI-compatible reasoning LLM client with dynamic runtime model selection and usage tracking."""
 from __future__ import annotations
 
+import asyncio
 from collections import OrderedDict
 from dataclasses import dataclass, field
 import hashlib
@@ -10,10 +11,16 @@ from typing import Any
 
 import httpx
 
-from backend.config import get_settings, load_llm_credentials
-from backend.engine.llm_models import DEFAULT_LLM_MODEL, PREFERRED_LLM_MODELS, list_available_llm_models
+from backend.config import get_config_store, get_settings, load_llm_credentials, load_llm_fallback_credentials
+from backend.engine.llm_models import (
+    DEFAULT_LLM_MODEL,
+    PREFERRED_LLM_MODELS,
+    list_available_fallback_llm_models,
+    list_available_llm_models,
+)
 from backend.engine.schemas import EngineMatchInput, MatchQuantitativeContext, ProviderHealthResult
 from backend.engine.usage_tracker import AiUsageEvent, emit_usage_event, estimate_usage_cost, extract_api_reported_cost
+from backend.proxy_pool import get_proxy_pool, is_proxy_error
 
 _LLM_CACHE: OrderedDict[str, tuple[float, "LlmBatchEvaluation"]] = OrderedDict()
 _LLM_CACHE_TTL_SEC = 600.0
@@ -85,6 +92,32 @@ class LlmBatchEvaluation:
     error: str = ""
 
 
+def _parse_json_object(content: Any) -> dict[str, Any]:
+    if isinstance(content, dict):
+        return content
+    text = str(content or "").strip()
+    if not text:
+        raise ValueError("Empty LLM response content")
+    if text.startswith("```"):
+        lines = text.splitlines()
+        if lines and lines[0].startswith("```"):
+            lines = lines[1:]
+        if lines and lines[-1].strip() == "```":
+            lines = lines[:-1]
+        text = "\n".join(lines).strip()
+    try:
+        parsed = json.loads(text)
+    except json.JSONDecodeError:
+        start = text.find("{")
+        end = text.rfind("}")
+        if start == -1 or end <= start:
+            raise
+        parsed = json.loads(text[start : end + 1])
+    if not isinstance(parsed, dict):
+        raise ValueError("Expected JSON object from LLM")
+    return parsed
+
+
 class LlmClient:
     def __init__(
         self,
@@ -92,11 +125,23 @@ class LlmClient:
         api_key: str | None = None,
         model: str | None = None,
         timeout_sec: float = 28.0,
+        fallback_base_url: str | None = None,
+        fallback_api_key: str | None = None,
+        fallback_model: str | None = None,
     ) -> None:
-        creds = load_llm_credentials()
-        self.base_url = (base_url or creds.base_url).rstrip("/")
+        data_dir = get_settings().data_dir
+        creds = load_llm_credentials(data_dir=data_dir)
+        fb_creds = load_llm_fallback_credentials(data_dir=data_dir)
+        self.base_url = (base_url if base_url is not None else creds.base_url).rstrip("/")
         self.api_key = api_key if api_key is not None else creds.api_key
         self._explicit_model = (model or "").strip()
+        self._creds_model = (getattr(creds, "model", "") or "").strip()
+
+        self.fallback_base_url = (fallback_base_url if fallback_base_url is not None else fb_creds.base_url).rstrip("/")
+        self.fallback_api_key = fallback_api_key if fallback_api_key is not None else fb_creds.api_key
+        self._explicit_fallback_model = (fallback_model or "").strip()
+        self._creds_fallback_model = (getattr(fb_creds, "model", "") or "").strip()
+        self._discovered_fallback_model = ""
         self.timeout_sec = timeout_sec
 
     @property
@@ -104,29 +149,251 @@ class LlmClient:
         if self._explicit_model:
             return self._explicit_model
         configured = (get_settings().llm_model or "").strip()
-        return configured or DEFAULT_LLM_MODEL
+        return configured or self._creds_model or DEFAULT_LLM_MODEL
+
+    @property
+    def fallback_model(self) -> str:
+        if self._explicit_fallback_model:
+            return self._explicit_fallback_model
+        configured = (getattr(get_settings(), "llm_fallback_model", "") or "").strip()
+        if configured:
+            return configured
+        if self._creds_fallback_model:
+            return self._creds_fallback_model
+        return self._discovered_fallback_model or "gpt-4o-mini"
+
+    @property
+    def has_primary(self) -> bool:
+        return bool(self.base_url and self.api_key)
+
+    @property
+    def has_fallback(self) -> bool:
+        return bool(
+            getattr(get_settings(), "llm_fallback_enabled", True)
+            and self.fallback_base_url
+            and self.fallback_api_key
+        )
 
     @property
     def is_configured(self) -> bool:
-        return bool(self.base_url and self.api_key)
+        return bool(self.has_primary or self.has_fallback)
+
+    def _proxy_candidates(self) -> list[str | None]:
+        proxies = get_config_store().effective_proxies()
+        return list(proxies) if proxies else [None]
+
+    async def _http_get_with_failover(
+        self,
+        url: str,
+        *,
+        headers: dict[str, str],
+        timeout: float,
+    ) -> httpx.Response:
+        pool = get_proxy_pool()
+        proxies = self._proxy_candidates()
+        last_exc: Exception | None = None
+        for current_proxy in proxies:
+            client_kwargs: dict[str, Any] = {"timeout": timeout}
+            if current_proxy:
+                client_kwargs["proxy"] = current_proxy
+            try:
+                async with httpx.AsyncClient(**client_kwargs) as client:
+                    resp = await client.get(url, headers=headers)
+                if resp.status_code == 407:
+                    raise httpx.ProxyError("HTTP 407 Proxy Authentication Required")
+                if current_proxy:
+                    pool.report_success(current_proxy)
+                return resp
+            except Exception as exc:
+                last_exc = exc
+                if current_proxy and is_proxy_error(exc):
+                    pool.report_failure(current_proxy, str(exc))
+                    continue
+                raise
+        if last_exc is not None:
+            raise last_exc
+        raise httpx.ConnectError("No available proxy for LLM GET request")
+
+    async def _http_post_with_failover(
+        self,
+        url: str,
+        *,
+        headers: dict[str, str],
+        json_body: dict[str, Any],
+        timeout: float,
+    ) -> httpx.Response:
+        pool = get_proxy_pool()
+        proxies = self._proxy_candidates()
+        last_exc: Exception | None = None
+        for current_proxy in proxies:
+            client_kwargs: dict[str, Any] = {"timeout": timeout}
+            if current_proxy:
+                client_kwargs["proxy"] = current_proxy
+            try:
+                async with httpx.AsyncClient(**client_kwargs) as client:
+                    resp = await client.post(url, headers=headers, json=json_body)
+                if resp.status_code == 407:
+                    raise httpx.ProxyError("HTTP 407 Proxy Authentication Required")
+                if current_proxy:
+                    pool.report_success(current_proxy)
+                return resp
+            except Exception as exc:
+                last_exc = exc
+                if current_proxy and is_proxy_error(exc):
+                    pool.report_failure(current_proxy, str(exc))
+                    continue
+                raise
+        if last_exc is not None:
+            raise last_exc
+        raise httpx.ConnectError("No available proxy for LLM POST request")
+
+    async def _post_chat_completion(
+        self,
+        *,
+        base_url: str,
+        api_key: str,
+        model: str,
+        system_prompt: str,
+        user_prompt: str,
+        timeout: float,
+        compat_retry: bool = False,
+    ) -> tuple[httpx.Response | None, int]:
+        url = f"{base_url}/chat/completions"
+        headers = {"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"}
+        base_messages = [
+            {"role": "system", "content": system_prompt},
+            {"role": "user", "content": user_prompt},
+        ]
+        payload_variants: list[dict[str, Any]] = [
+            {
+                "model": model,
+                "messages": base_messages,
+                "response_format": {"type": "json_object"},
+                "reasoning_effort": "low",
+            }
+        ]
+        if compat_retry:
+            payload_variants.append(
+                {
+                    "model": model,
+                    "messages": base_messages,
+                    "response_format": {"type": "json_object"},
+                }
+            )
+            payload_variants.append(
+                {
+                    "model": model,
+                    "messages": base_messages,
+                }
+            )
+
+        last_resp: httpx.Response | None = None
+        total_ms = 0
+        for idx, payload in enumerate(payload_variants):
+            t0 = time.perf_counter()
+            resp = await self._http_post_with_failover(url, headers=headers, json_body=payload, timeout=timeout)
+            total_ms = int((time.perf_counter() - t0) * 1000)
+            last_resp = resp
+            if resp.status_code == 200:
+                return resp, total_ms
+            if resp.status_code in (400, 422) and idx + 1 < len(payload_variants):
+                continue
+            return resp, total_ms
+        return last_resp, total_ms
+
+    async def _probe_models_endpoint(
+        self,
+        base_url: str,
+        api_key: str,
+    ) -> tuple[bool, int | None, list[str], int, str]:
+        t0 = time.perf_counter()
+        try:
+            resp = await self._http_get_with_failover(
+                f"{base_url}/models",
+                headers={"Authorization": f"Bearer {api_key}"},
+                timeout=12.0,
+            )
+            ms = int((time.perf_counter() - t0) * 1000)
+            if resp.status_code == 200:
+                raw = resp.json()
+                raw_items = raw.get("data") or raw.get("models") or [] if isinstance(raw, dict) else (raw if isinstance(raw, list) else [])
+                ids = [
+                    str(m.get("id") if isinstance(m, dict) else m).strip()
+                    for m in raw_items
+                    if (isinstance(m, dict) and m.get("id")) or isinstance(m, str)
+                ]
+                return True, 200, [i for i in ids if i], ms, ""
+            return False, resp.status_code, [], ms, f"HTTP {resp.status_code}"
+        except Exception as exc:
+            ms = int((time.perf_counter() - t0) * 1000)
+            return False, None, [], ms, type(exc).__name__
 
     async def check_health(self) -> ProviderHealthResult:
         if not self.is_configured:
             return ProviderHealthResult(provider="llm", status="unconfigured", latency_ms=0, message="Missing LLM credentials")
+
         active = self.model
-        t0 = time.perf_counter()
-        try:
-            async with httpx.AsyncClient(timeout=12.0) as client:
-                resp = await client.get(f"{self.base_url}/models", headers={"Authorization": f"Bearer {self.api_key}"})
-            ms = int((time.perf_counter() - t0) * 1000)
-            if resp.status_code == 200:
-                ids = {m.get("id", "") for m in resp.json().get("data", [])}
+        if not self.has_fallback:
+            ok, status_code, ids_list, ms, err = await self._probe_models_endpoint(self.base_url, self.api_key)
+            if ok:
+                ids = set(ids_list)
                 chosen = active if (not ids or active in ids) else next((m for m in PREFERRED_LLM_MODELS if m in ids), active)
                 return ProviderHealthResult(provider="llm", status="healthy", latency_ms=ms, model=chosen, message=f"Reasoning model {chosen} online")
-            return ProviderHealthResult(provider="llm", status="degraded", latency_ms=ms, model=active, message=f"LLM HTTP {resp.status_code}")
-        except Exception as exc:
-            ms = int((time.perf_counter() - t0) * 1000)
-            return ProviderHealthResult(provider="llm", status="offline", latency_ms=ms, model=active, message=f"LLM error: {type(exc).__name__}")
+            if status_code is not None:
+                return ProviderHealthResult(provider="llm", status="degraded", latency_ms=ms, model=active, message=f"LLM HTTP {status_code}")
+            return ProviderHealthResult(provider="llm", status="offline", latency_ms=ms, model=active, message=f"LLM error: {err}")
+
+        primary_coro = (
+            self._probe_models_endpoint(self.base_url, self.api_key)
+            if self.has_primary
+            else asyncio.sleep(0, result=(False, None, [], 0, "unconfigured"))
+        )
+        fallback_coro = self._probe_models_endpoint(self.fallback_base_url, self.fallback_api_key)
+        (p_ok, p_code, p_ids, p_ms, p_err), (f_ok, f_code, f_ids, f_ms, f_err) = await asyncio.gather(
+            primary_coro,
+            fallback_coro,
+        )
+
+        if f_ok and f_ids and not self._discovered_fallback_model:
+            self._discovered_fallback_model = f_ids[0]
+
+        p_id_set = set(p_ids)
+        chosen_primary = active if (not p_id_set or active in p_id_set) else next((m for m in PREFERRED_LLM_MODELS if m in p_id_set), active)
+        chosen_fallback = self.fallback_model
+
+        if p_ok and f_ok:
+            return ProviderHealthResult(
+                provider="llm",
+                status="healthy",
+                latency_ms=p_ms,
+                model=chosen_primary,
+                message=f"Primary {chosen_primary} online | Fallback {chosen_fallback} ready",
+            )
+        if p_ok and not f_ok:
+            return ProviderHealthResult(
+                provider="llm",
+                status="healthy",
+                latency_ms=p_ms,
+                model=chosen_primary,
+                message=f"Primary {chosen_primary} online (Fallback lỗi)",
+            )
+        if not p_ok and f_ok:
+            return ProviderHealthResult(
+                provider="llm",
+                status="degraded",
+                latency_ms=f_ms,
+                model=chosen_fallback,
+                message=f"Primary lỗi -> Fallback {chosen_fallback} sẵn sàng",
+            )
+
+        status = "degraded" if (p_code is not None or f_code is not None) else "offline"
+        return ProviderHealthResult(
+            provider="llm",
+            status=status,
+            latency_ms=max(p_ms, f_ms),
+            model=active,
+            message=f"Primary ({p_err}) & Fallback ({f_err}) lỗi",
+        )
 
     async def evaluate_match_context(
         self,
@@ -150,11 +417,14 @@ class LlmClient:
             "pre_10m_kills": {"team_a": round(ctx.team_a.pre_10m_kills_avg, 2), "team_b": round(ctx.team_b.pre_10m_kills_avg, 2)},
             "candidates": candidate_picks[:12],
         }
-        cache_key = _build_llm_cache_key(active_model, payload_summary)
+        fb_cache_tag = f"{self.fallback_base_url}|{self.fallback_model}" if self.has_fallback else ""
+        cache_model_identity = f"{self.base_url}|{active_model}|{fb_cache_tag}"
+        cache_key = _build_llm_cache_key(cache_model_identity, payload_summary)
         hit, cached = _lru_get(_LLM_CACHE, cache_key, _LLM_CACHE_TTL_SEC)
         if hit:
             return cached
 
+        system_prompt = "You are an institutional esports quantitative analyst. Output valid JSON only."
         user_prompt = (
             "Analyze this pre-match League of Legends dataset and return a strict JSON object with keys: "
             "\"is_anomaly\" (boolean: true if showmatch/caster cup/zero pro history), "
@@ -164,32 +434,32 @@ class LlmClient:
             f"Dataset JSON:\n{json.dumps(payload_summary, ensure_ascii=False)}"
         )
 
-        models_to_try = [active_model] + [m for m in PREFERRED_LLM_MODELS[:2] if m != active_model]
-        for cand_model in models_to_try:
-            t0 = time.perf_counter()
+        attempts: list[tuple[str, str, str, bool]] = []
+        if self.has_primary:
+            models_to_try = [active_model] + [m for m in PREFERRED_LLM_MODELS[:2] if m != active_model]
+            for cand_model in models_to_try:
+                attempts.append((self.base_url, self.api_key, cand_model, False))
+        if self.has_fallback:
+            attempts.append((self.fallback_base_url, self.fallback_api_key, self.fallback_model, True))
+
+        for target_base, target_key, cand_model, use_compat_retry in attempts:
             try:
-                async with httpx.AsyncClient(timeout=self.timeout_sec) as client:
-                    resp = await client.post(
-                        f"{self.base_url}/chat/completions",
-                        headers={"Authorization": f"Bearer {self.api_key}", "Content-Type": "application/json"},
-                        json={
-                            "model": cand_model,
-                            "messages": [
-                                {"role": "system", "content": "You are an institutional esports quantitative analyst. Output valid JSON only."},
-                                {"role": "user", "content": user_prompt},
-                            ],
-                            "response_format": {"type": "json_object"},
-                            "reasoning_effort": "low",
-                        },
-                    )
-                ms = int((time.perf_counter() - t0) * 1000)
-                if resp.status_code != 200:
+                resp, ms = await self._post_chat_completion(
+                    base_url=target_base,
+                    api_key=target_key,
+                    model=cand_model,
+                    system_prompt=system_prompt,
+                    user_prompt=user_prompt,
+                    timeout=self.timeout_sec,
+                    compat_retry=use_compat_retry,
+                )
+                if resp is None or resp.status_code != 200:
                     continue
                 body = resp.json()
                 resolved_model = str(body.get("model") or cand_model)
                 await _record_llm_usage(body, resp.headers, resolved_model, match.match_id, ms)
 
-                parsed = json.loads(body["choices"][0]["message"]["content"])
+                parsed = _parse_json_object(body["choices"][0]["message"]["content"])
                 notes = {
                     str(sid): LlmMarketNote(
                         log_odds_delta=max(-0.25, min(0.25, float(item.get("log_odds_delta") or 0.0))),
@@ -229,6 +499,7 @@ class LlmClient:
         if hit:
             return cached_val
 
+        system_prompt = "You resolve esports team names. Output valid JSON only."
         prompt = (
             "Select the single matching canonical League of Legends team from Candidates for the sportsbook Raw team name, "
             "or null if none refer to the same team.\n"
@@ -239,31 +510,32 @@ class LlmClient:
         )
         cand_by_lower = {c.lower(): c for c in clean_cands}
         active_model = self.model
-        models_to_try = [active_model] + [m for m in PREFERRED_LLM_MODELS[:2] if m != active_model]
-        for cand_model in models_to_try:
-            t0 = time.perf_counter()
+        attempts: list[tuple[str, str, str, bool]] = []
+        if self.has_primary:
+            models_to_try = [active_model] + [m for m in PREFERRED_LLM_MODELS[:2] if m != active_model]
+            for cand_model in models_to_try:
+                attempts.append((self.base_url, self.api_key, cand_model, False))
+        if self.has_fallback:
+            attempts.append((self.fallback_base_url, self.fallback_api_key, self.fallback_model, True))
+
+        req_timeout = min(15.0, self.timeout_sec)
+        for target_base, target_key, cand_model, use_compat_retry in attempts:
             try:
-                async with httpx.AsyncClient(timeout=min(15.0, self.timeout_sec)) as client:
-                    resp = await client.post(
-                        f"{self.base_url}/chat/completions",
-                        headers={"Authorization": f"Bearer {self.api_key}", "Content-Type": "application/json"},
-                        json={
-                            "model": cand_model,
-                            "messages": [
-                                {"role": "system", "content": "You resolve esports team names. Output valid JSON only."},
-                                {"role": "user", "content": prompt},
-                            ],
-                            "response_format": {"type": "json_object"},
-                            "reasoning_effort": "low",
-                        },
-                    )
-                ms = int((time.perf_counter() - t0) * 1000)
-                if resp.status_code != 200:
+                resp, ms = await self._post_chat_completion(
+                    base_url=target_base,
+                    api_key=target_key,
+                    model=cand_model,
+                    system_prompt=system_prompt,
+                    user_prompt=prompt,
+                    timeout=req_timeout,
+                    compat_retry=use_compat_retry,
+                )
+                if resp is None or resp.status_code != 200:
                     continue
                 body = resp.json()
                 resolved_model = str(body.get("model") or cand_model)
                 await _record_llm_usage(body, resp.headers, resolved_model, "", ms)
-                parsed = json.loads(body["choices"][0]["message"]["content"])
+                parsed = _parse_json_object(body["choices"][0]["message"]["content"])
                 picked = parsed.get("matched")
                 resolved: str | None = None
                 if isinstance(picked, str):
@@ -328,4 +600,11 @@ def build_default_reasoning_vi(
     return " ".join(parts)
 
 
-__all__ = ["LlmBatchEvaluation", "LlmClient", "LlmMarketNote", "build_default_reasoning_vi", "list_available_llm_models"]
+__all__ = [
+    "LlmBatchEvaluation",
+    "LlmClient",
+    "LlmMarketNote",
+    "build_default_reasoning_vi",
+    "list_available_fallback_llm_models",
+    "list_available_llm_models",
+]

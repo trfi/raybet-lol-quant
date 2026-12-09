@@ -5,7 +5,7 @@
 - **Single Source of Truth**: Both backend FastAPI routes (`backend/app/`) and frontend React clients (`frontend/src/api/`) strictly conform to this JSON contract.
 - **Currency Unit (`K`)**: All monetary amounts (`balance_k`, `stake_k`, `kelly_stake_k`, `max_stake_k`, `min_stake_k`, `potential_payout_k`, `profit_k`, `bankroll_k`) represent thousands of VND matching Raybet UI (for example `206` = `206 K` = 206,000 VND; `34` = `34 K`).
 - **Safety-First Dry-Run Default**: Bet placement requires explicit `mode` (`"dry_run"` or `"live"`) plus matching `dry_run` boolean and `confirm_live` guard. The backend rejects live execution unless explicitly armed and odds drift is within tolerance.
-- **Zero Secret Leakage**: API responses never include raw JWTs, passwords, TypeSafe Jev API keys, or LLM API keys. Only masked status indicators (`configured`, `healthy`, `expires_in_sec`) are exposed.
+- **Zero Secret Leakage**: API responses never include raw JWTs, passwords, proxy credentials, TypeSafe Jev API keys, or LLM API keys (primary or fallback). Only masked status indicators (`configured`, `healthy`, `expires_in_sec`, `****` proxy masks) are exposed.
 - **Base URL & Proxy**: Frontend calls `/api/*` relative paths; Vite dev proxy forwards `/api` to `http://127.0.0.1:8000`.
 
 ---
@@ -119,11 +119,26 @@ Streams real-time pipeline status updates (`text/event-stream`). Each `data:` JS
 ```
 
 ### `GET /api/config` & `PATCH /api/config`
-Reads or updates runtime settings (persisted in SQLite settings table; never returns raw secrets — `telegram_bot_token` is masked with `****` on GET and only updated on PATCH when non-empty and not containing `****`).
+Reads or updates runtime settings (persisted in SQLite settings table; never returns raw secrets — `proxy_url`, every item in `proxy_urls`, `proxy_pool_status[*].proxy`, and `telegram_bot_token` are masked with `****` on GET, and untouched masked entries containing `****` are preserved on PATCH without overwriting stored credentials). Proxy entries accept `http://user:pass@host:port`, `socks5://user:pass@host:port`, `host:port:user:pass` (normalized and URL-encoded automatically), or `host:port`.
 
 ```json
 {
-  "proxy_url": "http://user:****@proxy.example:8080",
+  "proxy_url": "http://demo_user:****@192.0.2.10:8080",
+  "proxy_urls": [
+    "http://demo_user:****@192.0.2.10:8080",
+    "socks5://demo_user:****@192.0.2.11:1080"
+  ],
+  "proxy_pool_status": [
+    {
+      "index": 0,
+      "proxy": "http://demo_user:****@192.0.2.10:8080",
+      "is_active": true,
+      "healthy": true,
+      "failure_count": 0,
+      "cooldown_remaining_sec": 0,
+      "last_error": ""
+    }
+  ],
   "proxy_enabled": false,
   "scan_interval_minutes": 5,
   "scheduler_enabled": true,
@@ -135,6 +150,10 @@ Reads or updates runtime settings (persisted in SQLite settings table; never ret
   "max_odds_drift_pct": 3.0,
   "allow_live_execution": false,
   "llm_model": "gpt-6.2-astra",
+  "llm_fallback_enabled": true,
+  "llm_fallback_model": "",
+  "llm_fallback_configured": true,
+  "llm_fallback_base_url": "https://fallback.example.invalid/v1",
   "auto_bet_enabled": false,
   "auto_bet_mode": "dry_run",
   "daily_max_stake_k": 200.0,
@@ -168,7 +187,7 @@ Reads or updates runtime settings (persisted in SQLite settings table; never ret
 ```
 
 ### `GET /api/config/llm-models`
-Lists available reasoning models from the configured LLM endpoint alongside pricing metadata per 1M tokens.
+Lists available reasoning models from both the primary LLM endpoint (`data/llm-api.txt`) and the optional secondary failover LLM endpoint (`data/llm-api-2.txt`) alongside pricing metadata per 1M tokens.
 
 ```json
 {
@@ -187,6 +206,19 @@ Lists available reasoning models from the configured LLM endpoint alongside pric
       "input_price_per_1m_usd": 0.60,
       "output_price_per_1m_usd": 2.40,
       "is_default": false
+    }
+  ],
+  "fallback_enabled": true,
+  "fallback_configured": true,
+  "fallback_base_url": "https://fallback.example.invalid/v1",
+  "fallback_current_model": "gpt-4o-mini",
+  "fallback_available_models": [
+    {
+      "id": "gpt-4o-mini",
+      "label": "gpt-4o-mini",
+      "input_price_per_1m_usd": 0.0,
+      "output_price_per_1m_usd": 0.0,
+      "is_default": true
     }
   ]
 }
@@ -262,6 +294,27 @@ Returns aggregated token usage, question count, and USD cost across LLM and Type
 
 ### `POST /api/system/refresh-auth`
 Validates Raybet session/balance and tests connectivity for all 4 providers (passing `force_ai_ping=True` to Jev healthcheck). Returns updated `account` and `providers` objects. Note: when live validation explicitly fails (`account_session_valid = false`), `GET /api/system/status` always returns `session_valid: false` and never masks it with on-disk credential presence.
+
+### `POST /api/system/proxies/reset`
+Resets all proxy cooldowns, failure counters, and `last_error` fields in `ProxyPoolManager`, returning the active proxy index to `0`.
+
+Response (`200 OK`):
+```json
+{
+  "status": "ok",
+  "proxy_pool_status": [
+    {
+      "index": 0,
+      "proxy": "http://demo_user:****@192.0.2.10:8080",
+      "is_active": true,
+      "healthy": true,
+      "failure_count": 0,
+      "cooldown_remaining_sec": 0,
+      "last_error": ""
+    }
+  ]
+}
+```
 
 ### `POST /api/system/backup`
 Triggers an immediate SQLite online backup (`sqlite3 .backup` + `PRAGMA optimize`, pruning backups older than 7 days) under `backups/` next to the active SQLite database.

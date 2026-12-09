@@ -301,11 +301,12 @@ async def test_socketcluster_frame_parser_bankroll_sync_and_cached_lol_service(o
     await pipe._sync_bankroll_if_enabled()
     assert store.settings.bankroll_k == 100.0
 
-    # Cached singleton LolStatsService per proxy_url
+    # Cached singleton LolStatsService updates proxy_url smoothly on failover without recreating DiskCache
     clear_lol_stats_service_cache()
     s1 = get_lol_stats_service(proxy_url=None)
     s2 = get_lol_stats_service(proxy_url="")
     s3 = get_lol_stats_service(proxy_url="http://127.0.0.1:9999")
     assert s1 is not None and s1 is s2
-    assert s3 is not None and s3 is not s1
+    assert s3 is not None and s3 is s1
+    assert s3.http.proxy_url == "http://127.0.0.1:9999"
     clear_lol_stats_service_cache()

@@ -3,12 +3,18 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+import re
 import sqlite3
 import time
 from pathlib import Path
 from typing import Any
 
 import httpx
+
+from backend.config import get_config_store
+from backend.proxy_pool import get_proxy_pool, is_proxy_error
+
+_UNSET = object()
 
 
 DEFAULT_CACHE_PATH = Path(__file__).resolve().parents[3] / "data" / "cache" / "lol_stats_cache.db"
@@ -105,14 +111,31 @@ class RateLimitedHttpClient:
             self._locks[host] = asyncio.Lock()
         return self._locks[host]
 
-    def build_client(self) -> httpx.AsyncClient:
+    def _resolve_proxy_candidates(self) -> list[str | None]:
+        store = get_config_store()
+        pool = get_proxy_pool()
+        if self.proxy_url:
+            ordered = pool.get_ordered_proxies()
+            if not ordered and store.settings.proxy_enabled:
+                ordered = store.effective_proxies()
+            if self.proxy_url in ordered:
+                return list(ordered)
+            return [self.proxy_url, *(p for p in ordered if p != self.proxy_url)]
+        if store.settings.proxy_enabled:
+            ordered = store.effective_proxies()
+            if ordered:
+                return list(ordered)
+        return [None]
+
+    def build_client(self, proxy_url: Any = _UNSET) -> httpx.AsyncClient:
+        effective = self.proxy_url if proxy_url is _UNSET else (proxy_url or None)
         kwargs: dict[str, Any] = {
             "timeout": self.timeout,
             "follow_redirects": True,
             "headers": {"User-Agent": "RaybetLoLIntel/1.0 (esports-analytics)"},
         }
-        if self.proxy_url:
-            kwargs["proxy"] = self.proxy_url
+        if effective:
+            kwargs["proxy"] = effective
         return httpx.AsyncClient(**kwargs)
 
     async def get_text(
@@ -136,6 +159,7 @@ class RateLimitedHttpClient:
                 return cached
 
         lock = self._get_lock(host_key)
+        pool = get_proxy_pool()
         last_err: Exception | None = None
 
         async with lock:
@@ -149,29 +173,47 @@ class RateLimitedHttpClient:
                 if elapsed < min_interval_sec:
                     await asyncio.sleep(min_interval_sec - elapsed)
 
-                try:
-                    async with self.build_client() as client:
-                        self._last_request_ts[host_key] = time.monotonic()
-                        resp = await client.get(url, headers=headers, params=params)
-                    if resp.status_code in (429, 502, 503, 504):
-                        wait = min(30.0, (2.0 ** attempt) * max(1.5, min_interval_sec))
-                        await asyncio.sleep(wait)
-                        continue
-                    resp.raise_for_status()
-                    text = resp.text
-                    if cache_namespace:
-                        self.cache.set(cache_namespace, cache_raw, text, ttl_sec=ttl_sec)
-                    return text
-                except httpx.HTTPError as exc:
-                    last_err = exc
-                    if attempt < max_retries - 1:
-                        await asyncio.sleep((2.0 ** attempt) * 1.5)
+                proxies = self._resolve_proxy_candidates()
+                should_backoff = False
+                for p_idx, current_proxy in enumerate(proxies):
+                    try:
+                        async with self.build_client(current_proxy) as client:
+                            self._last_request_ts[host_key] = time.monotonic()
+                            resp = await client.get(url, headers=headers, params=params)
+                        if resp.status_code == 407:
+                            raise httpx.ProxyError("HTTP 407 Proxy Authentication Required")
+                        if current_proxy:
+                            pool.report_success(current_proxy)
+                            self.proxy_url = current_proxy
+                        if resp.status_code in (429, 502, 503, 504):
+                            wait = min(30.0, (2.0 ** attempt) * max(1.5, min_interval_sec))
+                            await asyncio.sleep(wait)
+                            break
+                        resp.raise_for_status()
+                        text = resp.text
+                        if cache_namespace:
+                            self.cache.set(cache_namespace, cache_raw, text, ttl_sec=ttl_sec)
+                        return text
+                    except Exception as exc:
+                        last_err = exc
+                        if current_proxy and is_proxy_error(exc):
+                            pool.report_failure(current_proxy, str(exc))
+                            if p_idx + 1 < len(proxies):
+                                continue
+                        if isinstance(exc, httpx.HTTPError) or is_proxy_error(exc):
+                            should_backoff = True
+                            break
+                        raise
+
+                if should_backoff and attempt < max_retries - 1:
+                    await asyncio.sleep((2.0 ** attempt) * 1.5)
 
         if cache_namespace:
             stale = self.cache.get(cache_namespace, cache_raw, allow_stale=True)
             if isinstance(stale, str):
                 return stale
-        raise RuntimeError(f"HTTP fetch failed for {url}: {last_err}")
+        safe_err = re.sub(r"(://[^:/@\s]*:)([^\s@]+)(@)", r"\1****\3", str(last_err or ""))
+        raise RuntimeError(f"HTTP fetch failed for {url}: {safe_err}")
 
     async def get_json(
         self,

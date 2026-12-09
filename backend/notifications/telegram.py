@@ -8,7 +8,8 @@ from typing import Any
 
 import httpx
 
-from backend.config import get_config_store
+from backend.config import get_config_store, mask_proxy_entry
+from backend.proxy_pool import get_proxy_pool, is_proxy_error
 
 TELEGRAM_API_BASE = "https://api.telegram.org"
 SESSION_EXPIRY_COOLDOWN_SEC = 30 * 60
@@ -43,15 +44,29 @@ class TelegramNotifier:
             "parse_mode": "HTML",
             "disable_web_page_preview": True,
         }
-        try:
-            async with httpx.AsyncClient(proxy=store.effective_proxy(), timeout=12.0) as client:
-                resp = await client.post(url, json=payload)
-            if resp.status_code == 200 and resp.json().get("ok"):
-                return True, "Đã gửi tin nhắn Telegram thành công"
-            desc = resp.json().get("description", resp.text) if resp.text else f"HTTP {resp.status_code}"
-            return False, f"Telegram từ chối ({resp.status_code}): {desc}"
-        except Exception as exc:
-            return False, f"Lỗi kết nối Telegram: {exc}"
+        proxies: list[str | None] = store.effective_proxies() or [None]
+        pool = get_proxy_pool()
+        last_exc: Exception | None = None
+        for current_proxy in proxies:
+            try:
+                async with httpx.AsyncClient(proxy=current_proxy, timeout=12.0) as client:
+                    resp = await client.post(url, json=payload)
+                if resp.status_code == 407:
+                    raise httpx.ProxyError("HTTP 407 Proxy Authentication Required")
+                if current_proxy:
+                    pool.report_success(current_proxy)
+                if resp.status_code == 200 and resp.json().get("ok"):
+                    return True, "Đã gửi tin nhắn Telegram thành công"
+                desc = resp.json().get("description", resp.text) if resp.text else f"HTTP {resp.status_code}"
+                return False, f"Telegram từ chối ({resp.status_code}): {desc}"
+            except Exception as exc:
+                last_exc = exc
+                if current_proxy and is_proxy_error(exc):
+                    pool.report_failure(current_proxy, type(exc).__name__)
+                    continue
+                return False, f"Lỗi kết nối Telegram: {type(exc).__name__}"
+        err_lbl = type(last_exc).__name__ if last_exc is not None else "ConnectionError"
+        return False, f"Lỗi kết nối Telegram ({mask_proxy_entry(proxies[-1]) if proxies[-1] else 'direct'}): {err_lbl}"
 
     async def send_test_message(self) -> dict[str, Any]:
         cfg = get_config_store().settings
@@ -278,6 +293,32 @@ class TelegramCommandPoller:
                 pass
             self._task = None
 
+    async def _get_updates(self, token: str, params: dict[str, Any]) -> list[dict[str, Any]] | None:
+        store = get_config_store()
+        pool = get_proxy_pool()
+        proxies: list[str | None] = store.effective_proxies() or [None]
+        url = f"{TELEGRAM_API_BASE}/bot{token}/getUpdates"
+        for current_proxy in proxies:
+            try:
+                async with httpx.AsyncClient(proxy=current_proxy, timeout=30.0) as client:
+                    resp = await client.get(url, params=params)
+                if resp.status_code == 407:
+                    raise httpx.ProxyError("HTTP 407 Proxy Authentication Required")
+                if current_proxy:
+                    pool.report_success(current_proxy)
+                if resp.status_code == 200:
+                    data = resp.json()
+                    return list(data.get("result") or [])
+                return None
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                if current_proxy and is_proxy_error(exc):
+                    pool.report_failure(current_proxy, type(exc).__name__)
+                    continue
+                return None
+        return None
+
     async def _poll_loop(self) -> None:
         while not self._stop_event.is_set():
             store = get_config_store()
@@ -288,17 +329,14 @@ class TelegramCommandPoller:
                 await self._sleep_cancelable(10.0)
                 continue
 
-            url = f"{TELEGRAM_API_BASE}/bot{token}/getUpdates"
             params: dict[str, Any] = {"timeout": 20, "allowed_updates": ["message"]}
             if self._offset > 0:
                 params["offset"] = self._offset
 
             try:
-                async with httpx.AsyncClient(proxy=store.effective_proxy(), timeout=30.0) as client:
-                    resp = await client.get(url, params=params)
-                if resp.status_code == 200:
-                    data = resp.json()
-                    for upd in data.get("result") or []:
+                updates = await self._get_updates(token, params)
+                if updates is not None:
+                    for upd in updates:
                         uid = int(upd.get("update_id") or 0)
                         if uid >= self._offset:
                             self._offset = uid + 1

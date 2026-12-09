@@ -1,13 +1,14 @@
 """Central application configuration, secret masking, and runtime settings store."""
 from __future__ import annotations
 
-import re
+import json
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import Annotated, Any
+from urllib.parse import urlsplit
 
-from pydantic import Field
-from pydantic_settings import BaseSettings, SettingsConfigDict
+from pydantic import Field, field_validator
+from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 
 from backend.credentials import (
     DATA_DIR,
@@ -17,7 +18,17 @@ from backend.credentials import (
     RaybetCredentials,
     load_jev_credentials as _load_jev_raw,
     load_llm_credentials,
+    load_llm_fallback_credentials,
+    load_proxy_file_entries,
     load_raybet_credentials,
+)
+from backend.proxy_pool import (
+    ProxyPoolManager,
+    get_proxy_pool,
+    is_proxy_error,
+    mask_proxy_entry,
+    normalize_proxy_entry,
+    parse_proxy_list,
 )
 
 DEFAULT_DB_PATH = DATA_DIR / "runtime" / "raybet.sqlite3"
@@ -29,12 +40,20 @@ __all__ = [
     "RaybetCredentials",
     "LlmCredentials",
     "JevCredentials",
+    "ProxyPoolManager",
     "Settings",
     "RuntimeConfigStore",
     "mask_proxy_url",
+    "mask_proxy_entry",
+    "normalize_proxy_entry",
+    "parse_proxy_list",
+    "is_proxy_error",
+    "get_proxy_pool",
     "mask_secret_token",
     "load_raybet_credentials",
     "load_llm_credentials",
+    "load_llm_fallback_credentials",
+    "load_proxy_file_entries",
     "load_jev_credentials",
     "get_config_store",
     "get_settings",
@@ -51,6 +70,7 @@ class Settings(BaseSettings):
     dashboard_password: str = Field(default="", alias="DASHBOARD_PASSWORD")
 
     proxy_url: str = Field(default="", alias="PROXY_URL")
+    proxy_urls: Annotated[list[str], NoDecode] = Field(default_factory=list, alias="PROXY_URLS")
     proxy_enabled: bool = Field(default=False, alias="PROXY_ENABLED")
     scheduler_enabled: bool = Field(default=True, alias="SCHEDULER_ENABLED")
     scan_interval_minutes: int = Field(default=5, alias="SCAN_INTERVAL_MINUTES")
@@ -100,6 +120,8 @@ class Settings(BaseSettings):
     snapshot_retention_days: int = Field(default=21, alias="SNAPSHOT_RETENTION_DAYS")
 
     llm_model: str = Field(default="", alias="LLM_MODEL")
+    llm_fallback_enabled: bool = Field(default=True, alias="LLM_FALLBACK_ENABLED")
+    llm_fallback_model: str = Field(default="", alias="LLM_FALLBACK_MODEL")
     jev_base_url: str = Field(default="https://api.typesafe.ai", alias="JEV_BASE_URL")
     jev_model: str = Field(default="jev-latest", alias="JEV_MODEL")
 
@@ -109,9 +131,47 @@ class Settings(BaseSettings):
         default_factory=lambda: ["http://localhost:5173", "http://127.0.0.1:5173", "http://localhost:3000", "http://127.0.0.1:3000"]
     )
 
+    @field_validator("proxy_url", mode="before")
+    @classmethod
+    def _coerce_proxy_url(cls, value: Any) -> str:
+        if value is None:
+            return ""
+        return normalize_proxy_entry(str(value))
+
+    @field_validator("proxy_urls", mode="before")
+    @classmethod
+    def _coerce_proxy_urls(cls, value: Any) -> list[str]:
+        if value is None or value == "":
+            return []
+        if isinstance(value, str):
+            stripped = value.strip()
+            if stripped.startswith("["):
+                try:
+                    loaded = json.loads(stripped)
+                    if isinstance(loaded, list):
+                        return parse_proxy_list([str(x) for x in loaded])
+                except Exception:
+                    pass
+            return parse_proxy_list(stripped)
+        if isinstance(value, (list, tuple, set)):
+            return parse_proxy_list([str(x) for x in value])
+        return []
+
 
 def mask_proxy_url(url: str) -> str:
-    return re.sub(r"(://[^:/@]+:)([^@]+)(@)", r"\1****\3", url) if url else ""
+    return mask_proxy_entry(url)
+
+
+def _safe_base_url(url: str) -> str:
+    s = (url or "").strip().rstrip("/")
+    if not s:
+        return ""
+    parts = urlsplit(s)
+    if parts.scheme and parts.hostname:
+        netloc = parts.hostname if parts.port is None else f"{parts.hostname}:{parts.port}"
+        path = parts.path.rstrip("/")
+        return f"{parts.scheme}://{netloc}{path}"
+    return mask_proxy_entry(s)
 
 
 def mask_secret_token(token: str) -> str:
@@ -129,6 +189,7 @@ def load_jev_credentials(data_dir: Path = DATA_DIR, settings: Settings | None = 
 
 PERSISTED_SETTING_KEYS: tuple[str, ...] = (
     "proxy_url",
+    "proxy_urls",
     "proxy_enabled",
     "scan_interval_minutes",
     "scheduler_enabled",
@@ -140,6 +201,8 @@ PERSISTED_SETTING_KEYS: tuple[str, ...] = (
     "max_odds_drift_pct",
     "allow_live_execution",
     "llm_model",
+    "llm_fallback_enabled",
+    "llm_fallback_model",
     "auto_bet_enabled",
     "auto_bet_mode",
     "daily_max_stake_k",
@@ -176,16 +239,36 @@ PERSISTED_SETTING_KEYS: tuple[str, ...] = (
 class RuntimeConfigStore:
     settings: Settings = field(default_factory=Settings)
 
+    def all_configured_proxies(self) -> list[str]:
+        combined = parse_proxy_list([self.settings.proxy_url, *self.settings.proxy_urls])
+        if not combined and self.settings.proxy_enabled:
+            combined = load_proxy_file_entries(self.settings.data_dir)
+        return combined
+
+    def effective_proxies(self) -> list[str]:
+        if not self.settings.proxy_enabled:
+            return []
+        pool = get_proxy_pool()
+        pool.sync_proxies(self.all_configured_proxies())
+        return pool.get_ordered_proxies()
+
     def effective_proxy(self) -> str | None:
-        return self.settings.proxy_url if (self.settings.proxy_enabled and self.settings.proxy_url) else None
+        proxies = self.effective_proxies()
+        return proxies[0] if proxies else None
 
     def persist_dict(self) -> dict[str, Any]:
         return {k: getattr(self.settings, k) for k in PERSISTED_SETTING_KEYS}
 
     def public_config_dict(self) -> dict[str, Any]:
         s = self.settings
+        configured_proxies = self.all_configured_proxies()
+        pool = get_proxy_pool()
+        pool.sync_proxies(configured_proxies)
+        fb_creds = load_llm_fallback_credentials(s.data_dir)
         return {
-            "proxy_url": mask_proxy_url(s.proxy_url),
+            "proxy_url": mask_proxy_entry(configured_proxies[0]) if configured_proxies else mask_proxy_entry(s.proxy_url),
+            "proxy_urls": [mask_proxy_entry(p) for p in configured_proxies],
+            "proxy_pool_status": pool.status_payload(),
             "proxy_enabled": s.proxy_enabled,
             "scan_interval_minutes": s.scan_interval_minutes,
             "scheduler_enabled": s.scheduler_enabled,
@@ -197,6 +280,10 @@ class RuntimeConfigStore:
             "max_odds_drift_pct": s.max_odds_drift_pct,
             "allow_live_execution": s.allow_live_execution,
             "llm_model": s.llm_model,
+            "llm_fallback_enabled": s.llm_fallback_enabled,
+            "llm_fallback_model": s.llm_fallback_model,
+            "llm_fallback_configured": fb_creds.is_configured,
+            "llm_fallback_base_url": _safe_base_url(fb_creds.base_url),
             "auto_bet_enabled": s.auto_bet_enabled,
             "auto_bet_mode": s.auto_bet_mode,
             "daily_max_stake_k": s.daily_max_stake_k,

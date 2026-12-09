@@ -7,6 +7,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from backend.proxy_pool import parse_proxy_list
+
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 DATA_DIR = PROJECT_ROOT / "data"
 
@@ -33,6 +35,7 @@ class RaybetCredentials:
 class LlmCredentials:
     base_url: str = ""
     api_key: str = ""
+    model: str = ""
 
     @property
     def is_configured(self) -> bool:
@@ -50,6 +53,13 @@ class JevCredentials:
         return bool(self.api_key)
 
 
+def _strip_outer_quotes(val: str) -> str:
+    s = val.strip()
+    if len(s) >= 2 and s[0] == s[-1] and s[0] in {'"', "'"}:
+        return s[1:-1].strip()
+    return s
+
+
 def _parse_kv_file(path: Path) -> dict[str, str]:
     if not path.exists():
         return {}
@@ -59,15 +69,35 @@ def _parse_kv_file(path: Path) -> dict[str, str]:
         if not s or s.startswith("#"):
             continue
         for sep in ("=", ":"):
-            if sep in s and " " not in s.split(sep, 1)[0]:
-                k, v = s.split(sep, 1)
-                out[k.strip()] = v.strip()
-                break
+            if sep in s:
+                head, tail = s.split(sep, 1)
+                k = head.strip()
+                if k and " " not in k and k.lower() not in {"http", "https"}:
+                    out[k] = _strip_outer_quotes(tail)
+                    break
         else:
             parts = s.split(None, 1)
             if len(parts) == 2:
-                out[parts[0].strip()] = parts[1].strip()
+                out[parts[0].strip()] = _strip_outer_quotes(parts[1])
     return out
+
+
+def _lookup_kv_ci(kv: dict[str, str], *keys: str) -> str:
+    if not kv:
+        return ""
+    lower_map = {k.strip().lower(): str(v).strip() for k, v in kv.items() if k and v is not None}
+    for key in keys:
+        val = lower_map.get(key.strip().lower(), "")
+        if val:
+            return val
+    return ""
+
+
+def _normalize_llm_base_url(url: str) -> str:
+    cleaned = (url or "").strip().rstrip("/")
+    if cleaned.lower().endswith("/chat/completions"):
+        cleaned = cleaned[: -len("/chat/completions")].rstrip("/")
+    return cleaned
 
 
 def _loads_if_str(val: Any) -> dict[str, Any]:
@@ -142,9 +172,54 @@ def load_raybet_credentials(data_dir: Path = DATA_DIR) -> RaybetCredentials:
 
 def load_llm_credentials(data_dir: Path = DATA_DIR) -> LlmCredentials:
     kv = _parse_kv_file(data_dir / "llm-api.txt")
-    base_url = kv.get("baseUrl", kv.get("base_url", "")) or os.getenv("LLM_BASE_URL", "").strip()
-    api_key = kv.get("apiKey", kv.get("api_key", "")) or os.getenv("LLM_API_KEY", "").strip()
-    return LlmCredentials(base_url=base_url, api_key=api_key)
+    base_url = _normalize_llm_base_url(
+        _lookup_kv_ci(kv, "baseUrl", "base_url", "url", "endpoint")
+        or os.getenv("LLM_BASE_URL", "").strip()
+    )
+    api_key = (
+        _lookup_kv_ci(kv, "apiKey", "api_key", "key", "token")
+        or os.getenv("LLM_API_KEY", "").strip()
+    )
+    model = (
+        _lookup_kv_ci(kv, "model", "default_model")
+        or os.getenv("LLM_MODEL", "").strip()
+    )
+    return LlmCredentials(base_url=base_url, api_key=api_key, model=model)
+
+
+def load_llm_fallback_credentials(data_dir: Path = DATA_DIR) -> LlmCredentials:
+    kv = _parse_kv_file(data_dir / "llm-api-2.txt")
+    base_url = _normalize_llm_base_url(
+        _lookup_kv_ci(kv, "baseUrl", "base_url", "url", "endpoint")
+        or os.getenv("LLM_FALLBACK_BASE_URL", "").strip()
+    )
+    api_key = (
+        _lookup_kv_ci(kv, "apiKey", "api_key", "key", "token")
+        or os.getenv("LLM_FALLBACK_API_KEY", "").strip()
+    )
+    model = (
+        _lookup_kv_ci(kv, "model", "default_model")
+        or os.getenv("LLM_FALLBACK_MODEL", "").strip()
+    )
+    return LlmCredentials(base_url=base_url, api_key=api_key, model=model)
+
+
+def load_proxy_file_entries(data_dir: Path = DATA_DIR) -> list[str]:
+    raw_lines: list[str] = []
+    for filename in ("rotate-proxy.txt", "proxies.txt"):
+        path = data_dir / filename
+        if not path.exists():
+            continue
+        for line in path.read_text(encoding="utf-8", errors="ignore").splitlines():
+            s = line.strip()
+            if not s or s.startswith("#"):
+                continue
+            if "=" in s:
+                head, tail = s.split("=", 1)
+                if head.strip().lower() in {"proxy", "proxy_url", "url", "proxies"}:
+                    s = _strip_outer_quotes(tail)
+            raw_lines.append(s)
+    return parse_proxy_list(raw_lines)
 
 
 def load_jev_credentials(data_dir: Path = DATA_DIR, settings: Any | None = None) -> JevCredentials:

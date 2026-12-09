@@ -16,14 +16,29 @@ from backend.db.repository import replace_match_predictions, upsert_match
 
 @pytest_asyncio.fixture
 async def api_client(tmp_path: Path):
+    from backend.proxy_pool import get_proxy_pool
+
     db_file = tmp_path / "test_raybet.sqlite3"
     store = get_config_store()
     old_db = store.settings.db_path
     old_sched = store.settings.scheduler_enabled
     old_live = store.settings.allow_live_execution
+    old_proxy_url = store.settings.proxy_url
+    old_proxy_urls = list(store.settings.proxy_urls)
+    old_proxy_enabled = store.settings.proxy_enabled
+    old_scan_interval = store.settings.scan_interval_minutes
+    old_fb_enabled = store.settings.llm_fallback_enabled
+    old_fb_model = store.settings.llm_fallback_model
+    old_llm_model = store.settings.llm_model
+
     store.settings.db_path = db_file
     store.settings.scheduler_enabled = False
     store.settings.allow_live_execution = False
+    store.settings.proxy_url = ""
+    store.settings.proxy_urls = []
+    store.settings.proxy_enabled = False
+    get_proxy_pool().sync_proxies([])
+    get_proxy_pool().reset()
 
     await close_db()
     await init_db(db_file)
@@ -36,6 +51,15 @@ async def api_client(tmp_path: Path):
     store.settings.db_path = old_db
     store.settings.scheduler_enabled = old_sched
     store.settings.allow_live_execution = old_live
+    store.settings.proxy_url = old_proxy_url
+    store.settings.proxy_urls = old_proxy_urls
+    store.settings.proxy_enabled = old_proxy_enabled
+    store.settings.scan_interval_minutes = old_scan_interval
+    store.settings.llm_fallback_enabled = old_fb_enabled
+    store.settings.llm_fallback_model = old_fb_model
+    store.settings.llm_model = old_llm_model
+    get_proxy_pool().sync_proxies([])
+    get_proxy_pool().reset()
 
 
 async def _seed_sample_match() -> None:

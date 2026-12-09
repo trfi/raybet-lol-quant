@@ -13,6 +13,7 @@ class PipelineRunRequest(BaseModel):
 
 class ConfigPatchRequest(BaseModel):
     proxy_url: str | None = None
+    proxy_urls: list[str] | None = None
     proxy_enabled: bool | None = None
     scan_interval_minutes: int | None = Field(default=None, ge=1, le=120)
     scheduler_enabled: bool | None = None
@@ -24,6 +25,8 @@ class ConfigPatchRequest(BaseModel):
     max_odds_drift_pct: float | None = Field(default=None, ge=0.0, le=50.0)
     allow_live_execution: bool | None = None
     llm_model: str | None = None
+    llm_fallback_enabled: bool | None = None
+    llm_fallback_model: str | None = None
     auto_bet_enabled: bool | None = None
     auto_bet_mode: Literal["dry_run", "live"] | None = None
     daily_max_stake_k: float | None = Field(default=None, ge=0.0)

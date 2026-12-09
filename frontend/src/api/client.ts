@@ -18,6 +18,7 @@ import type {
   MatchDetailResponse,
   MatchesResponse,
   PipelineEvent,
+  ProxyPoolResetResponse,
   RaybetCredentialsRequest,
   RaybetCredentialsResponse,
   SignalsResponse,
@@ -134,6 +135,11 @@ export const api = {
 
   triggerDbBackup: () =>
     requestJson<DbBackupResponse>('/api/system/backup', {
+      method: 'POST',
+    }),
+
+  resetProxyPool: () =>
+    requestJson<ProxyPoolResetResponse>('/api/system/proxies/reset', {
       method: 'POST',
     }),
 

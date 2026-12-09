@@ -4,7 +4,7 @@
 
 The backend is a modular async Python stack built on FastAPI, SQLAlchemy 2.0 (async SQLite in WAL mode), and APScheduler. It coordinates four layers without coupling HTTP handlers to data scraping or quantitative modeling:
 
-1. Configuration and credential loading: backend/config.py, backend/credentials.py
+1. Configuration, multi-proxy pool, and credential loading: backend/config.py, backend/credentials.py, backend/proxy_pool.py
 2. Persistent SQLite storage: backend/db/engine.py, backend/db/models.py, backend/db/repository.py
 3. Notifications and 24/7 Auto-Bet engine: backend/notifications/telegram.py, backend/autobet/locks.py, backend/autobet/settlement.py, backend/autobet/engine.py
 4. Background pre-match pipeline, steam detector, and SSE event bus: backend/scheduler/events.py, backend/scheduler/adapters.py, backend/scheduler/normalizer.py, backend/scheduler/steam_detector.py, backend/scheduler/pipeline.py
@@ -12,8 +12,9 @@ The backend is a modular async Python stack built on FastAPI, SQLAlchemy 2.0 (as
 
 ## Why These Design Decisions Were Made
 
-### Safe Credential Isolation
-Raybet session tokens, login credentials, TypeSafe Jev API keys, and LLM API keys live locally in data/localStorage.json, data/account-login.txt, data/typesafe-api-key.txt, and data/llm-api.txt. The loaders load_raybet_credentials, load_llm_credentials, and load_jev_credentials read these files server-side only. API routes expose masked status indicators via RuntimeConfigStore.public_config_dict and mask_proxy_url so raw keys, JWTs, and proxy passwords never enter API responses or the frontend bundle.
+### Safe Credential Isolation & Multi-Proxy Failover Pool
+Raybet session tokens, login credentials, TypeSafe Jev API keys, primary/fallback LLM API keys, and optional proxy lists live locally in data/localStorage.json, data/account-login.txt, data/typesafe-api-key.txt, data/llm-api.txt, data/llm-api-2.txt, and data/rotate-proxy.txt (or data/proxies.txt). The loaders load_raybet_credentials, load_llm_credentials, load_llm_fallback_credentials, load_proxy_file_entries, and load_jev_credentials read these files server-side only (falling back to environment variables on Dokploy). API routes expose masked status indicators via RuntimeConfigStore.public_config_dict and mask_proxy_entry so raw keys, JWTs, bot tokens, and proxy passwords never enter API responses, error logs, or the frontend bundle.
+- Multi-Proxy Failover (backend/proxy_pool.py): normalize_proxy_entry accepts standard http/https/socks5/socks5h URLs, user:pass@host:port, host:port:user:pass (URL-encoding special characters/colons in passwords), and host:port. ProxyPoolManager maintains an ordered static/rotating/backup proxy pool with 300s failure cooldowns and credential-sanitized last_error tracking. RaybetClient, RateLimitedHttpClient (LoL Stats), TelegramNotifier / TelegramCommandPoller, and LlmClient automatically report proxy/407 errors and fail over to the next healthy proxy; POST /api/system/proxies/reset clears cooldowns on demand.
 
 ### SQLite WAL Mode Persistence, Migrations, Delta Snapshots & Online Backups
 SQLite with PRAGMA journal_mode=WAL, synchronous=NORMAL, foreign_keys=ON, and busy_timeout=5000 (configured in _configure_sqlite_pragma) allows the background APScheduler scan pipeline to write match records, market odds snapshots, and prediction signals concurrently while the FastAPI server serves dashboard reads and SSE streams without database lock contention.
@@ -47,13 +48,13 @@ Full JSON schemas are specified in docs/api_contract.md. Key endpoints:
 - GET /health and GET /api/health: unauthenticated liveness probes for Docker/Dokploy
 - GET /api/auth/status and POST /api/auth/login: HMAC-signed Bearer authentication middleware (backend/app/auth_guard.py) enforced whenever DASHBOARD_PASSWORD is set
 - GET /api/system/status: account balance, 4-provider health, scheduler state, safety settings, and dashboard KPIs
-- POST /api/system/refresh-auth, POST /api/system/credentials/raybet, and POST /api/system/backup: live session validation (with force_ai_ping=True), 4-provider checks, hot Raybet localStorage/token updates, and on-demand SQLite online backup
+- POST /api/system/refresh-auth, POST /api/system/credentials/raybet, POST /api/system/proxies/reset, and POST /api/system/backup: live session validation (with force_ai_ping=True), 4-provider checks, hot Raybet localStorage/token updates, proxy pool cooldown reset, and on-demand SQLite online backup
 - GET /api/autobet/status and POST /api/autobet/run: 24/7 Auto-Bet state, bankroll safety locks (anti-duplicate + Option 1 correlation haircut metadata, UTC+7 daily max stake and daily stop-loss, Tier/reliability/time-window/steam guards), persisted decision log, and manual evaluation trigger
 - POST /api/notifications/telegram/test: Telegram Bot alert connectivity test (backend/notifications/telegram.py)
 - POST /api/pipeline/run: asynchronous manual scan trigger
 - GET /api/pipeline/events: Server-Sent Events progress stream
-- GET /api/config and PATCH /api/config: persisted runtime configuration (proxy, interval, bankroll/auto-sync, Kelly, Option 1 haircut, time window, steam guard, Telegram digest/commands, SocketCluster, snapshot retention, risk caps, live arming, llm_model)
-- GET /api/config/llm-models: dynamic LLM model catalog with per-1M token pricing metadata from backend/engine/llm_client.py
+- GET /api/config and PATCH /api/config: persisted runtime configuration (ordered proxy_urls failover list, proxy_pool_status, interval, bankroll/auto-sync, Kelly, Option 1 haircut, time window, steam guard, Telegram digest/commands, SocketCluster, snapshot retention, risk caps, live arming, llm_model, llm_fallback_enabled, llm_fallback_model)
+- GET /api/config/llm-models: dynamic primary & fallback LLM model catalogs with per-1M token pricing metadata from backend/engine/llm_models.py
 - GET /api/usage/ai: aggregated LLM and TypeSafe Jev token usage, question counts, USD spend totals, 24h cost, per-model breakdown, and recent 50 API call logs persisted in ai_usage_logs via backend/app/services/usage_service.py
 - GET /api/signals: ranked pre-match bet recommendations filterable by win probability, EV, market category, tier, search, tournament, hide_low_data, and sort_by, annotated with already_placed / placed_modes
 - GET /api/matches and GET /api/matches/{match_id}: upcoming pre-match LOL slate and full per-round market explorer with odds movement and historical stats

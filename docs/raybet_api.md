@@ -17,7 +17,7 @@ Raybet's Vietnamese portal (`https://www.rbvn6.com`) separates account/wallet op
 3. **Opt-In Real-Time SocketCluster Push** (wss://vncfsocket.365raylines.com:443/socketcluster/):
    - Public channels match.list and match.<match_id> stream incremental odds deltas (last_update epoch comparisons).
    - Private channel R.<user_id> (authenticated via #handshake and user.login with JWT) pushes settlement notifications (guess.win, guess.refund).
-   - Pre-match scanning still relies on scheduled HTTP polling plus pre-bet live /v2/odds verification to avoid persistent WebSocket odds drift across rotating proxies. When socketcluster_enabled is turned on in runtime settings and websockets is installed, RaybetSocketListener (backend/providers/raybet/socket_listener.py) maintains a resilient private R.<user_id> listener with #1/#2 keepalive and exponential backoff to trigger immediate settlement via settle_single_bet_by_order_id / auto_settle_pending_bets.
+   - Pre-match scanning relies on scheduled HTTP polling plus pre-bet live /v2/odds verification backed by ProxyPoolManager multi-proxy failover (supporting static residential, rotating, or backup proxies in http/socks5 or host:port:user:pass format) to avoid persistent WebSocket odds drift across proxy failovers. When socketcluster_enabled is turned on in runtime settings and websockets is installed, RaybetSocketListener (backend/providers/raybet/socket_listener.py) maintains a resilient private R.<user_id> listener with #1/#2 keepalive and exponential backoff to trigger immediate settlement via settle_single_bet_by_order_id / auto_settle_pending_bets.
 
 ## Authentication Lifecycle, Dokploy Env Fallback & Hot Token Updater
 
