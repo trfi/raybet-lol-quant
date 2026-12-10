@@ -1,6 +1,5 @@
-import { AlertTriangle, Clock, Layers } from 'lucide-react';
 import type { MatchSummary } from '../../types/api';
-import { formatOdds, formatPct, formatTimeVi, tierBadgeClass } from '../../utils/format';
+import { formatOdds, formatPct, formatShortTime, formatUntil, tierTextClass } from '../../utils/format';
 
 interface MatchListSidebarProps {
   matches: MatchSummary[];
@@ -10,92 +9,60 @@ interface MatchListSidebarProps {
 
 export function MatchListSidebar({ matches, selectedMatchId, onSelectMatch }: MatchListSidebarProps) {
   return (
-    <aside className="space-y-2">
-      <div className="flex items-center justify-between px-1">
-        <h3 className="text-xs font-bold uppercase tracking-wider text-slate-400">
-          Trận LOL Trước Trận ({matches.length})
-        </h3>
-      </div>
-
+    <nav aria-label="Danh sách trận">
+      <h2 className="m-0 mb-2 font-display text-lg font-bold">
+        Trận sắp đấu <span className="num text-muted">({matches.length})</span>
+      </h2>
       {matches.length === 0 ? (
-        <div className="rounded-xl border border-slate-800 bg-[#0e1622] p-5 text-center text-xs text-slate-400">
-          Chưa có trận LOL pre-match nào. Bấm &quot;Quét &amp; Phân Tích Ngay&quot; để đồng bộ từ Raybet.
-        </div>
+        <p className="m-0 bg-panel p-4 text-[13.5px] text-muted">Chưa có trận LoL pre-match nào. Bấm Quét ngay để đồng bộ từ Raybet.</p>
       ) : (
-        <div className="space-y-2">
+        <ul className="m-0 grid list-none gap-1 p-0">
           {matches.map((m) => {
-            const active = m.match_id === selectedMatchId;
-            const isOutright = m.bo_format?.toUpperCase() === 'OUTRIGHT';
+            const outright = m.bo_format?.toUpperCase() === 'OUTRIGHT';
+            const hasTier = m.best_tier && m.best_tier !== 'SKIP';
             return (
-              <button
-                key={m.match_id}
-                type="button"
-                onClick={() => onSelectMatch(m.match_id)}
-                className={`w-full rounded-xl border p-3 text-left transition ${
-                  active
-                    ? 'border-cyan-400/70 bg-[#122031] shadow-md shadow-cyan-950/40'
-                    : 'border-slate-800/90 bg-[#0e1622] hover:border-slate-700 hover:bg-[#111b2a]'
-                }`}
-              >
-                <div className="flex items-center justify-between gap-2 text-[11px] text-slate-400">
-                  <span className="truncate font-medium text-slate-300">{m.tournament}</span>
-                  <span
-                    className={`shrink-0 rounded px-1.5 py-0.5 font-mono-num text-[10px] ${
-                      isOutright
-                        ? 'border border-violet-500/45 bg-violet-500/15 font-bold text-violet-300'
-                        : 'bg-slate-800 text-cyan-300'
-                    }`}
-                  >
-                    {isOutright ? 'CHUNG CUỘC' : m.bo_format}
+              <li key={m.match_id}>
+                <button
+                  type="button"
+                  aria-current={m.match_id === selectedMatchId ? 'true' : undefined}
+                  onClick={() => onSelectMatch(m.match_id)}
+                  className="grid w-full gap-1 bg-panel px-3 py-2.5 text-left transition hover:bg-raise aria-[current=true]:bg-raise aria-[current=true]:shadow-[inset_3px_0_0_var(--color-cobalt-text)]"
+                >
+                  <span className="flex justify-between gap-2 text-[12.5px] text-muted">
+                    <span className="truncate">{m.tournament}</span>
+                    <span className="num shrink-0">{outright ? 'Chung cuộc' : m.bo_format}</span>
                   </span>
-                </div>
-
-                {isOutright ? (
-                  <div className="mt-2 space-y-0.5">
-                    <div className="truncate text-xs font-bold text-slate-100">{m.team_a.name}</div>
-                    <div className="text-[10.5px] text-violet-300/80">Kèo Chung cuộc / Đặc biệt giải đấu</div>
-                  </div>
-                ) : (
-                  <div className="mt-2 space-y-1.5">
-                    <div className="flex items-center justify-between gap-2 text-xs">
-                      <span className="truncate font-bold text-slate-100">{m.team_a.name}</span>
-                      <span className="font-mono-num font-bold text-cyan-300">{formatOdds(m.team_a.match_odds)}</span>
-                    </div>
-                    <div className="flex items-center justify-between gap-2 text-xs">
-                      <span className="truncate font-bold text-slate-100">{m.team_b.name}</span>
-                      <span className="font-mono-num font-bold text-cyan-300">{formatOdds(m.team_b.match_odds)}</span>
-                    </div>
-                  </div>
-                )}
-
-                <div className="mt-2.5 flex flex-wrap items-center justify-between gap-1.5 border-t border-slate-800/80 pt-2 text-[11px]">
-                  <span className="inline-flex items-center gap-1 font-mono-num text-slate-400">
-                    <Clock className="h-3 w-3" />
-                    {formatTimeVi(m.start_time)}
-                  </span>
-                  <div className="flex items-center gap-1.5">
-                    <span className="inline-flex items-center gap-1 text-slate-400">
-                      <Layers className="h-3 w-3" />+{m.market_count}
+                  {outright ? (
+                    <span className="truncate font-display text-[17px] font-bold">{m.team_a.name}</span>
+                  ) : (
+                    [m.team_a, m.team_b].map((t) => (
+                      <span key={t.name} className="flex items-baseline justify-between gap-2">
+                        <span className="truncate font-display text-[17px] font-bold leading-tight">{t.name}</span>
+                        <span className="num font-display text-[17px] font-semibold">{formatOdds(t.match_odds)}</span>
+                      </span>
+                    ))
+                  )}
+                  <span className="num flex flex-wrap justify-between gap-x-2 text-[12.5px] text-muted">
+                    <span>
+                      {formatShortTime(m.start_time)} · {formatUntil(m.start_time)}
                     </span>
-                    {m.best_tier && m.best_tier !== 'SKIP' && (
-                      <span
-                        className={`rounded border px-1.5 py-0.5 text-[10px] font-bold ${tierBadgeClass(m.best_tier)}`}
-                      >
-                        {m.best_tier} • {formatPct(m.best_win_prob, 0)}
-                      </span>
-                    )}
-                    {m.is_low_data_warning && (
-                      <span title="Dữ liệu lịch sử mỏng (Showmatch / giải mới)" className="text-amber-400">
-                        <AlertTriangle className="h-3.5 w-3.5" />
-                      </span>
-                    )}
-                  </div>
-                </div>
-              </button>
+                    <span>
+                      {m.market_count} kèo
+                      {hasTier && (
+                        <>
+                          {' · '}
+                          <b className={`font-display ${tierTextClass(m.best_tier)}`}>{m.best_tier}</b> {formatPct(m.best_win_prob, 0)}
+                        </>
+                      )}
+                      {m.is_low_data_warning && ' · dữ liệu mỏng'}
+                    </span>
+                  </span>
+                </button>
+              </li>
             );
           })}
-        </div>
+        </ul>
       )}
-    </aside>
+    </nav>
   );
 }

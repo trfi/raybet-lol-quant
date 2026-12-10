@@ -333,7 +333,12 @@ export default function App() {
               />
             )}
             {route.page === 'matches' && (
-              <MatchExplorerTab initialMatchId={route.matchId} refreshTick={refreshTick} onSelectBet={openTarget} />
+              <MatchExplorerTab
+                matchId={route.matchId}
+                refreshTick={refreshTick}
+                selectedSelectionId={selection?.target.selection_id ?? null}
+                onSelectBet={openTarget}
+              />
             )}
             {route.page === 'autobet' && <StateView kind="loading" title="Trang Auto-Bet đang được dựng lại." />}
             {route.page === 'ledger' && <LedgerTab refreshTick={refreshTick} onBetMutated={loadStatus} />}
