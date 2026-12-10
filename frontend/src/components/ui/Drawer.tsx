@@ -12,6 +12,8 @@ interface DrawerProps {
 export function Drawer({ open, onClose, label, live = false, children }: DrawerProps) {
   const ref = useRef<HTMLElement>(null);
   const returnFocusRef = useRef<HTMLElement | null>(null);
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
 
   useEffect(() => {
     if (!open) return;
@@ -20,7 +22,7 @@ export function Drawer({ open, onClose, label, live = false, children }: DrawerP
     const onKey = (e: KeyboardEvent) => {
       if (e.key !== 'Escape') return;
       if (document.querySelector('[role="dialog"][aria-modal="true"]')) return;
-      onClose();
+      onCloseRef.current();
     };
     document.addEventListener('keydown', onKey);
     return () => {
@@ -28,7 +30,7 @@ export function Drawer({ open, onClose, label, live = false, children }: DrawerP
       const back = returnFocusRef.current;
       if (back && document.contains(back)) back.focus();
     };
-  }, [open, onClose]);
+  }, [open]);
 
   if (!open) return null;
 

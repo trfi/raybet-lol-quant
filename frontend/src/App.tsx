@@ -6,17 +6,20 @@ import { StatusBanners } from './components/layout/StatusBanners';
 import { TopBar } from './components/layout/TopBar';
 import { StateView } from './components/ui/StateView';
 import { Toast } from './components/ui/Toast';
-import { navigate, useHashRoute } from './routing';
+import { useHashRoute } from './routing';
 import { SignalsTab } from './components/signals/SignalsTab';
 import { MatchExplorerTab } from './components/explorer/MatchExplorerTab';
 import { LedgerTab } from './components/ledger/LedgerTab';
 import { SettingsTab } from './components/settings/SettingsTab';
-import { BetConfirmModal } from './components/modals/BetConfirmModal';
+import { BetDrawerContent, type BetSelection } from './components/betslip/BetDrawerContent';
+import { signalToBetTarget } from './components/signals/signalTarget';
+import { Drawer } from './components/ui/Drawer';
 import { LiveModeConfirmModal } from './components/modals/LiveModeConfirmModal';
 import type {
   AutoBetStatusResponse,
   BetMode,
   BetTarget,
+  SignalItem,
   PipelineEvent,
   SignalsFilterState,
   SystemStatusResponse,
@@ -30,7 +33,6 @@ const DEFAULT_FILTERS: SignalsFilterState = {
   minEvPct: 1.0,
   category: 'all',
   tiers: ['S', 'A', 'B'],
-  viewMode: 'cards',
   sortBy: 'score',
   search: '',
   tournament: '',
@@ -53,7 +55,6 @@ function loadSavedFilters(): SignalsFilterState {
       minEvPct: typeof parsed.minEvPct === 'number' ? parsed.minEvPct : DEFAULT_FILTERS.minEvPct,
       category: parsed.category === 'main' || parsed.category === 'prop' ? parsed.category : 'all',
       tiers: Array.isArray(parsed.tiers) && parsed.tiers.length > 0 ? parsed.tiers : DEFAULT_FILTERS.tiers,
-      viewMode: parsed.viewMode === 'table' ? 'table' : 'cards',
       sortBy,
       search: '',
       tournament: '',
@@ -75,7 +76,8 @@ export default function App() {
   const [signalsFilters, setSignalsFilters] = useState<SignalsFilterState>(loadSavedFilters);
   const [betMode, setBetMode] = useState<BetMode>('dry_run');
   const [showLiveConfirm, setShowLiveConfirm] = useState(false);
-  const [betTarget, setBetTarget] = useState<BetTarget | null>(null);
+  const [selection, setSelection] = useState<BetSelection | null>(null);
+  const slipBusyRef = useRef(false);
   const [status, setStatus] = useState<SystemStatusResponse | null>(null);
   const [autoBetStatus, setAutoBetStatus] = useState<AutoBetStatusResponse | null>(null);
   const [aiTotalCostUsd, setAiTotalCostUsd] = useState<number | null>(null);
@@ -124,7 +126,6 @@ export default function App() {
         minEvPct: next.minEvPct,
         category: next.category,
         tiers: next.tiers,
-        viewMode: next.viewMode,
         sortBy: next.sortBy,
         hideLowData: next.hideLowData,
       };
@@ -209,6 +210,13 @@ export default function App() {
       />
     );
   }
+
+  const openSignal = (signal: SignalItem) => setSelection({ target: signalToBetTarget(signal), signal });
+  const openTarget = (target: BetTarget) => setSelection({ target });
+  const closeSelection = () => {
+    if (slipBusyRef.current) return;
+    setSelection(null);
+  };
 
   const handleLogout = () => {
     api.logout();
@@ -316,17 +324,16 @@ export default function App() {
           >
             {route.page === 'signals' && (
               <SignalsTab
-                betMode={betMode}
                 kpis={status?.kpis}
                 refreshTick={refreshTick}
                 filters={signalsFilters}
+                selectedSignalId={selection?.signal?.signal_id ?? null}
                 onFiltersChange={handleFiltersChange}
-                onSelectBet={setBetTarget}
-                onInspectMatch={(matchId) => navigate({ page: 'matches', matchId })}
+                onSelectSignal={openSignal}
               />
             )}
             {route.page === 'matches' && (
-              <MatchExplorerTab initialMatchId={route.matchId} refreshTick={refreshTick} onSelectBet={setBetTarget} />
+              <MatchExplorerTab initialMatchId={route.matchId} refreshTick={refreshTick} onSelectBet={openTarget} />
             )}
             {route.page === 'autobet' && <StateView kind="loading" title="Trang Auto-Bet đang được dựng lại." />}
             {route.page === 'ledger' && <LedgerTab refreshTick={refreshTick} onBetMutated={loadStatus} />}
@@ -344,23 +351,36 @@ export default function App() {
               />
             )}
           </main>
+          {selection && (
+            <div className="contents lg:block lg:w-[440px] lg:shrink-0 lg:overflow-hidden">
+              <Drawer
+                key={`${selection.target.market_id}:${selection.target.selection_id}`}
+                open
+                label="Chi tiết kèo và bet slip"
+                live={isLive}
+                onClose={closeSelection}
+              >
+                <BetDrawerContent
+                  selection={selection}
+                  betMode={betMode}
+                  maxOddsDriftPct={status?.safety.max_odds_drift_pct ?? 3.0}
+                  onBusyChange={(busy) => {
+                    slipBusyRef.current = busy;
+                  }}
+                  onPlaced={(res) => {
+                    setToast(res.message);
+                    loadStatus();
+                    setRefreshTick((t) => t + 1);
+                  }}
+                  onDone={closeSelection}
+                />
+              </Drawer>
+            </div>
+          )}
         </div>
       </div>
 
       <Toast message={toast} />
-
-      <BetConfirmModal
-        target={betTarget}
-        betMode={betMode}
-        balanceK={status?.account.balance_k ?? 0}
-        maxOddsDriftPct={status?.safety.max_odds_drift_pct ?? 3.0}
-        onClose={() => setBetTarget(null)}
-        onPlaced={(res) => {
-          setToast(res.message);
-          loadStatus();
-          setRefreshTick((t) => t + 1);
-        }}
-      />
 
       <LiveModeConfirmModal
         open={showLiveConfirm}

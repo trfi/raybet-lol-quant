@@ -1,36 +1,27 @@
 import { useEffect, useMemo, useState } from 'react';
-import { RefreshCw } from 'lucide-react';
 import { api } from '../../api/client';
-import type { BetMode, BetTarget, DashboardKpis, SignalItem, SignalsFilterState } from '../../types/api';
-import { KpiStrip } from './KpiStrip';
-import { SignalCard } from './SignalCard';
-import { SignalsFilterBar } from './SignalsFilterBar';
-import { SignalsTable } from './SignalsTable';
+import type { DashboardKpis, SignalItem, SignalsFilterState } from '../../types/api';
+import { formatPct, formatSignedPct } from '../../utils/format';
+import { StateView } from '../ui/StateView';
+import { FeaturedSignal, SignalStrip } from './SignalRows';
+import { SignalsFilters } from './SignalsFilters';
 
 interface SignalsTabProps {
-  betMode: BetMode;
   kpis: DashboardKpis | undefined;
   refreshTick: number;
   filters: SignalsFilterState;
+  selectedSignalId: string | null;
   onFiltersChange: (next: SignalsFilterState) => void;
-  onSelectBet: (target: BetTarget) => void;
-  onInspectMatch: (matchId: string) => void;
+  onSelectSignal: (signal: SignalItem) => void;
 }
 
-export function SignalsTab({
-  betMode,
-  kpis,
-  refreshTick,
-  filters,
-  onFiltersChange,
-  onSelectBet,
-  onInspectMatch,
-}: SignalsTabProps) {
+export function SignalsTab({ kpis, refreshTick, filters, selectedSignalId, onFiltersChange, onSelectSignal }: SignalsTabProps) {
   const [signals, setSignals] = useState<SignalItem[]>([]);
   const [knownTournaments, setKnownTournaments] = useState<string[]>([]);
   const [debouncedSearch, setDebouncedSearch] = useState(filters.search);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [retryTick, setRetryTick] = useState(0);
 
   useEffect(() => {
     const timer = window.setTimeout(() => setDebouncedSearch(filters.search), 250);
@@ -56,14 +47,15 @@ export function SignalsTab({
         if (!active) return;
         setSignals(res.items);
         if (!filters.tournament) {
-          const unique = Array.from(
-            new Set(res.items.map((item) => item.tournament).filter((t): t is string => Boolean(t))),
-          ).sort((a, b) => a.localeCompare(b));
-          setKnownTournaments(unique);
+          setKnownTournaments(
+            Array.from(new Set(res.items.map((i) => i.tournament).filter((t): t is string => Boolean(t)))).sort((a, b) =>
+              a.localeCompare(b),
+            ),
+          );
         }
       })
       .catch((err) => {
-        if (active) setError(err instanceof Error ? err.message : 'Không thể tải danh sách tín hiệu');
+        if (active) setError(err instanceof Error ? err.message : 'Không tải được danh sách signal');
       })
       .finally(() => {
         if (active) setLoading(false);
@@ -81,85 +73,58 @@ export function SignalsTab({
     filters.tournament,
     filters.hideLowData,
     refreshTick,
+    retryTick,
   ]);
 
   const tournaments = useMemo(() => {
     const merged = new Set(knownTournaments);
-    for (const s of signals) {
-      if (s.tournament) merged.add(s.tournament);
-    }
+    for (const s of signals) if (s.tournament) merged.add(s.tournament);
     if (filters.tournament) merged.add(filters.tournament);
     return Array.from(merged).sort((a, b) => a.localeCompare(b));
   }, [knownTournaments, signals, filters.tournament]);
 
-  const toggleTier = (t: string) => {
-    const nextTiers = filters.tiers.includes(t)
-      ? filters.tiers.length > 1
-        ? filters.tiers.filter((x) => x !== t)
-        : filters.tiers
-      : [...filters.tiers, t];
-    onFiltersChange({ ...filters, tiers: nextTiers });
-  };
+  const [top, ...rest] = signals;
 
   return (
-    <div className="space-y-4">
-      <KpiStrip kpis={kpis} fallbackCount={signals.length} />
-
-      <SignalsFilterBar
-        minWinProb={filters.minWinProb}
-        minEvPct={filters.minEvPct}
-        category={filters.category}
-        tiers={filters.tiers}
-        viewMode={filters.viewMode}
-        sortBy={filters.sortBy}
-        search={filters.search}
-        tournament={filters.tournament}
-        tournaments={tournaments}
-        hideLowData={filters.hideLowData}
-        onMinWinProbChange={(minWinProb) => onFiltersChange({ ...filters, minWinProb })}
-        onMinEvPctChange={(minEvPct) => onFiltersChange({ ...filters, minEvPct })}
-        onCategoryChange={(category) => onFiltersChange({ ...filters, category })}
-        onToggleTier={toggleTier}
-        onViewModeChange={(viewMode) => onFiltersChange({ ...filters, viewMode })}
-        onSortByChange={(sortBy) => onFiltersChange({ ...filters, sortBy })}
-        onSearchChange={(search) => onFiltersChange({ ...filters, search })}
-        onTournamentChange={(tournament) => onFiltersChange({ ...filters, tournament })}
-        onHideLowDataChange={(hideLowData) => onFiltersChange({ ...filters, hideLowData })}
-      />
-
-      {error && (
-        <div className="rounded-xl border border-rose-500/40 bg-rose-950/30 p-4 text-xs text-rose-200">
-          Lỗi tải tín hiệu: {error}
-        </div>
-      )}
-
-      {loading ? (
-        <div className="flex items-center justify-center gap-2 rounded-xl border border-slate-800 bg-[#0e1622] py-16 text-sm text-slate-400">
-          <RefreshCw className="h-4 w-4 animate-spin text-cyan-400" />
-          <span>Đang tải danh sách đơn cược tỉ lệ thắng cao...</span>
-        </div>
-      ) : signals.length === 0 ? (
-        <div className="rounded-xl border border-slate-800 bg-[#0e1622] px-6 py-14 text-center">
-          <p className="text-sm font-semibold text-slate-200">Chưa có kèo đạt bộ lọc hiện tại</p>
-          <p className="mt-1 text-xs text-slate-400">
-            Thử hạ ngưỡng Min Winrate / Min EV% hoặc bấm &quot;Quét &amp; Phân Tích Ngay&quot; để cập nhật kèo mới từ Raybet.
+    <section aria-labelledby="signals-h">
+      <div className="mb-3 flex flex-wrap items-baseline gap-x-5 gap-y-1">
+        <h1 id="signals-h" className="m-0 font-display text-[34px] font-extrabold italic leading-none">
+          Signals
+        </h1>
+        {kpis && (
+          <p className="num m-0 text-[13.5px] text-muted">
+            {kpis.upcoming_matches} trận sắp tới · {kpis.total_markets_analyzed} kèo đã phân tích · {kpis.tier_s_signals} Tier S · Win TB{' '}
+            {formatPct(kpis.avg_top_win_prob, 1)} · EV TB {formatSignedPct(kpis.avg_top_ev_pct, 1)}
           </p>
-        </div>
-      ) : filters.viewMode === 'cards' ? (
-        <div className="grid grid-cols-1 gap-4 lg:grid-cols-2 2xl:grid-cols-3">
-          {signals.map((sig) => (
-            <SignalCard
-              key={sig.signal_id}
-              signal={sig}
-              betMode={betMode}
-              onSelectBet={onSelectBet}
-              onInspectMatch={onInspectMatch}
-            />
-          ))}
-        </div>
+        )}
+      </div>
+
+      <SignalsFilters filters={filters} tournaments={tournaments} onChange={onFiltersChange} />
+
+      {loading && signals.length === 0 ? (
+        <StateView kind="loading" title="Đang tải signal..." />
+      ) : error ? (
+        <StateView kind="error" title="Không tải được signal" detail={error} onRetry={() => setRetryTick((t) => t + 1)} />
+      ) : !top ? (
+        <StateView
+          kind="empty"
+          title="Chưa có kèo nào đạt bộ lọc"
+          detail="Hạ Win hoặc EV tối thiểu trong Bộ lọc khác, bật thêm tier, hoặc bấm Quét ngay để lấy kèo mới từ Raybet."
+        />
       ) : (
-        <SignalsTable signals={signals} betMode={betMode} onSelectBet={onSelectBet} onInspectMatch={onInspectMatch} />
+        <div aria-busy={loading} className={loading ? 'opacity-60 transition-opacity' : 'transition-opacity'}>
+          <FeaturedSignal signal={top} selected={selectedSignalId === top.signal_id} onSelect={onSelectSignal} />
+          {rest.length > 0 && (
+            <ul className="m-0 grid list-none grid-cols-1 gap-2.5 p-0 2xl:grid-cols-2">
+              {rest.map((s) => (
+                <li key={s.signal_id}>
+                  <SignalStrip signal={s} selected={selectedSignalId === s.signal_id} onSelect={onSelectSignal} />
+                </li>
+              ))}
+            </ul>
+          )}
+        </div>
       )}
-    </div>
+    </section>
   );
 }

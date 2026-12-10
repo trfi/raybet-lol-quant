@@ -364,7 +364,6 @@ export interface SignalsFilterState {
   minEvPct: number;
   category: 'all' | 'main' | 'prop';
   tiers: string[];
-  viewMode: 'cards' | 'table';
   sortBy: SignalSortBy;
   search: string;
   tournament: string;
