@@ -1,3 +1,4 @@
+import { useEffect, useState } from 'react';
 import {
   Activity,
   AlertTriangle,
@@ -15,7 +16,7 @@ import {
   Wallet,
 } from 'lucide-react';
 import type { AutoBetStatusResponse, BetMode, PipelineEvent, ProviderHealth, SystemStatusResponse } from '../../types/api';
-import { formatK, formatUsd } from '../../utils/format';
+import { formatCountdown, formatK, formatShortTime, formatUsd } from '../../utils/format';
 
 interface TopBarProps {
   status: SystemStatusResponse | null;
@@ -88,6 +89,43 @@ export function TopBar({
   const isRunning = scanning || status?.scheduler.running || false;
   const sessionExpired = status !== null && status.account.session_valid === false;
   const abPill = autoBetBadge(autoBetStatus);
+
+  const nextRunAt = status?.scheduler.next_run_at ?? null;
+  const serverTime = status?.server_time ?? null;
+  const [clockSync, setClockSync] = useState<{ nowMs: number; offsetMs: number }>({ nowMs: Date.now(), offsetMs: 0 });
+
+  useEffect(() => {
+    const now = Date.now();
+    const parsedServer = serverTime ? Date.parse(serverTime) : Number.NaN;
+    setClockSync({
+      nowMs: now,
+      offsetMs: Number.isFinite(parsedServer) ? parsedServer - now : 0,
+    });
+  }, [serverTime, nextRunAt]);
+
+  useEffect(() => {
+    if (!schedulerEnabled || isRunning || !nextRunAt) return;
+    const id = window.setInterval(() => {
+      setClockSync((prev) => ({ ...prev, nowMs: Date.now() }));
+    }, 1000);
+    return () => window.clearInterval(id);
+  }, [schedulerEnabled, isRunning, nextRunAt]);
+
+  const nextRunMs = nextRunAt ? Date.parse(nextRunAt) : Number.NaN;
+  const remainingSec =
+    schedulerEnabled && !isRunning && Number.isFinite(nextRunMs)
+      ? Math.max(0, Math.ceil((nextRunMs - (clockSync.nowMs + clockSync.offsetMs)) / 1000))
+      : null;
+  const countdownText = remainingSec !== null ? formatCountdown(remainingSec) : '';
+  const scanTooltip = schedulerEnabled
+    ? [
+        'Bật/tắt tự động quét kèo theo lịch',
+        nextRunAt ? `Lần tới: ${formatShortTime(nextRunAt)}${countdownText ? ` (còn ${countdownText})` : ''}` : null,
+        status?.scheduler.last_run_at ? `Lần cuối: ${formatShortTime(status.scheduler.last_run_at)}` : null,
+      ]
+        .filter(Boolean)
+        .join(' • ')
+    : 'Bật/tắt tự động quét kèo theo lịch (đang tắt)';
 
   return (
     <header
@@ -173,12 +211,18 @@ export function TopBar({
                 ? 'border-cyan-500/40 bg-cyan-500/10 text-cyan-200 hover:bg-cyan-500/20'
                 : 'border-slate-700 bg-slate-900 text-slate-400 hover:border-slate-600'
             }`}
-            title="Bật/tắt tự động quét kèo theo lịch"
+            title={scanTooltip}
           >
             <span
               className={`h-1.5 w-1.5 rounded-full ${schedulerEnabled ? 'animate-pulse bg-cyan-400' : 'bg-slate-600'}`}
             />
             <span>Scan {schedulerEnabled ? `${status?.scheduler.interval_minutes ?? 5}p` : 'Tắt'}</span>
+            {countdownText && (
+              <>
+                <span className="text-cyan-400/50">•</span>
+                <span className="font-mono-num text-cyan-100">{countdownText}</span>
+              </>
+            )}
           </button>
 
           <button

@@ -75,6 +75,17 @@ export function formatShortTime(iso: string | null | undefined): string {
   return dt.toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit' });
 }
 
+export function formatCountdown(totalSeconds: number | null | undefined): string {
+  if (totalSeconds === null || totalSeconds === undefined || Number.isNaN(totalSeconds)) return '';
+  const sec = Math.max(0, Math.floor(totalSeconds));
+  const hrs = Math.floor(sec / 3600);
+  const mins = Math.floor((sec % 3600) / 60);
+  const secs = sec % 60;
+  const mm = String(mins).padStart(2, '0');
+  const ss = String(secs).padStart(2, '0');
+  return hrs > 0 ? `${hrs}:${mm}:${ss}` : `${mm}:${ss}`;
+}
+
 export function tierBadgeClass(tier: string | null | undefined): string {
   switch (tier) {
     case 'S':
