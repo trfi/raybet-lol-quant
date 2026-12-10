@@ -1,98 +1,63 @@
 import { useState } from 'react';
-import { BarChart3 } from 'lucide-react';
 import type { BetLedgerBreakdowns, LedgerBreakdownRow } from '../../types/api';
-import { clvTextClass, formatClv, formatK, formatPct, formatSignedPct } from '../../utils/format';
+import { formatClv, formatK, formatPct, formatSignedK, formatSignedPct, signedTextClass } from '../../utils/format';
+import { Segmented } from '../ui/Segmented';
 
-interface LedgerBreakdownPanelProps {
-  breakdowns: BetLedgerBreakdowns | undefined;
-}
+type TabKey = keyof BetLedgerBreakdowns;
 
-type BreakdownTabKey = keyof BetLedgerBreakdowns;
-
-const BREAKDOWN_TABS: { key: BreakdownTabKey; label: string }[] = [
-  { key: 'by_tier', label: 'Tier' },
-  { key: 'by_category', label: 'Nhóm Kèo (Chính/Phụ)' },
-  { key: 'by_market_type', label: 'Loại Kèo' },
-  { key: 'by_tournament', label: 'Giải Đấu' },
-  { key: 'by_source', label: 'Nguồn (Auto-Bet / 1-Click)' },
+const TABS: { value: TabKey; label: string }[] = [
+  { value: 'by_tier', label: 'Tier' },
+  { value: 'by_category', label: 'Nhóm kèo' },
+  { value: 'by_market_type', label: 'Loại kèo' },
+  { value: 'by_tournament', label: 'Giải đấu' },
+  { value: 'by_source', label: 'Nguồn' },
 ];
 
-export function LedgerBreakdownPanel({ breakdowns }: LedgerBreakdownPanelProps) {
-  const [activeTab, setActiveTab] = useState<BreakdownTabKey>('by_tier');
+const th = 'py-2 font-normal text-muted';
+const td = 'num py-2 text-right';
 
-  const rows: LedgerBreakdownRow[] = breakdowns?.[activeTab] ?? [];
+export function LedgerBreakdownPanel({ breakdowns }: { breakdowns: BetLedgerBreakdowns | undefined }) {
+  const [tab, setTab] = useState<TabKey>('by_tier');
+  const rows: LedgerBreakdownRow[] = breakdowns?.[tab] ?? [];
 
   return (
-    <section className="rounded-xl border border-slate-800/90 bg-[#0e1622] p-4">
-      <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
-        <div className="flex items-center gap-2 text-xs font-bold uppercase tracking-wider text-slate-200">
-          <BarChart3 className="h-4 w-4 text-cyan-400" />
-          <span>Phân Tích Hiệu Suất Theo Chiều Dữ Liệu</span>
-        </div>
-
-        <div className="flex flex-wrap rounded-lg border border-slate-800 bg-slate-950 p-0.5 text-[11px]">
-          {BREAKDOWN_TABS.map((tab) => (
-            <button
-              key={tab.key}
-              type="button"
-              onClick={() => setActiveTab(tab.key)}
-              className={`rounded-md px-2.5 py-1 font-semibold transition ${
-                activeTab === tab.key ? 'bg-cyan-500 text-slate-950' : 'text-slate-400 hover:text-white'
-              }`}
-            >
-              {tab.label}
-            </button>
-          ))}
-        </div>
+    <section aria-labelledby="breakdown-h" className="bg-panel p-4 max-md:p-3">
+      <div className="mb-3 flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
+        <h2 id="breakdown-h" className="m-0 font-display text-lg font-bold">
+          Hiệu suất theo nhóm
+        </h2>
+        <Segmented ariaLabel="Nhóm theo" value={tab} onChange={setTab} options={TABS} />
       </div>
-
       {rows.length === 0 ? (
-        <div className="rounded-lg border border-slate-800/80 bg-[#0a1019] py-6 text-center text-xs text-slate-500">
-          Chưa có dữ liệu phân tích cho nhóm này.
-        </div>
+        <p className="m-0 py-4 text-[13.5px] text-muted">Chưa có dữ liệu cho nhóm này.</p>
       ) : (
         <div className="overflow-x-auto">
-          <table className="w-full min-w-[680px] text-left text-xs">
+          <table className="w-full min-w-[640px] text-left text-[14px]">
             <thead>
-              <tr className="border-b border-slate-800 text-[11px] uppercase text-slate-400">
-                <th className="py-2">Phân Loại</th>
-                <th className="py-2 text-right">Tổng Đơn</th>
-                <th className="py-2 text-right">W / L</th>
-                <th className="py-2 text-right">Hit Rate</th>
-                <th className="py-2 text-right">Tổng Vốn</th>
-                <th className="py-2 text-right">Lãi / Lỗ</th>
-                <th className="py-2 text-right">ROI%</th>
-                <th className="py-2 text-right">CLV TB%</th>
+              <tr className="border-b border-line-2">
+                <th className={th}>Nhóm</th>
+                <th className={`${th} text-right`}>Đơn</th>
+                <th className={`${th} text-right`}>W / L</th>
+                <th className={`${th} text-right`}>Hit rate</th>
+                <th className={`${th} text-right`}>Vốn</th>
+                <th className={`${th} text-right`}>Lãi / lỗ</th>
+                <th className={`${th} text-right`}>ROI</th>
+                <th className={`${th} text-right`}>CLV TB</th>
               </tr>
             </thead>
-            <tbody className="divide-y divide-slate-800/60 font-mono-num">
-              {rows.map((row) => (
-                <tr key={row.key} className="hover:bg-slate-900/50">
-                  <td className="py-2 font-sans font-semibold text-slate-100">{row.label || row.key}</td>
-                  <td className="py-2 text-right text-slate-200">{row.bets}</td>
-                  <td className="py-2 text-right text-slate-300">
-                    {row.won}W / {row.lost}L
+            <tbody className="divide-y divide-line">
+              {rows.map((r) => (
+                <tr key={r.key}>
+                  <td className="py-2 font-semibold">{r.label || r.key}</td>
+                  <td className={td}>{r.bets}</td>
+                  <td className={`${td} text-muted`}>
+                    {r.won} / {r.lost}
                   </td>
-                  <td className="py-2 text-right font-semibold text-emerald-300">{formatPct(row.hit_rate, 1)}</td>
-                  <td className="py-2 text-right text-amber-300">{formatK(row.staked_k)}</td>
-                  <td
-                    className={`py-2 text-right font-bold ${
-                      row.profit_k > 0 ? 'text-emerald-300' : row.profit_k < 0 ? 'text-rose-400' : 'text-slate-400'
-                    }`}
-                  >
-                    {row.profit_k > 0 ? '+' : ''}
-                    {formatK(row.profit_k, 1)}
-                  </td>
-                  <td
-                    className={`py-2 text-right font-semibold ${
-                      row.roi_pct > 0 ? 'text-cyan-300' : row.roi_pct < 0 ? 'text-rose-400' : 'text-slate-400'
-                    }`}
-                  >
-                    {formatSignedPct(row.roi_pct, 1)}
-                  </td>
-                  <td className={`py-2 text-right font-semibold ${clvTextClass(row.avg_clv_pct)}`}>
-                    {formatClv(row.avg_clv_pct)}
-                  </td>
+                  <td className={td}>{formatPct(r.hit_rate, 1)}</td>
+                  <td className={`${td} text-muted`}>{formatK(r.staked_k)}</td>
+                  <td className={`${td} font-semibold ${signedTextClass(r.profit_k)}`}>{formatSignedK(r.profit_k, 1)}</td>
+                  <td className={`${td} ${signedTextClass(r.roi_pct)}`}>{formatSignedPct(r.roi_pct, 1)}</td>
+                  <td className={`${td} ${signedTextClass(r.avg_clv_pct)}`}>{formatClv(r.avg_clv_pct)}</td>
                 </tr>
               ))}
             </tbody>
