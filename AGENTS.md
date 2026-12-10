@@ -48,3 +48,4 @@ Consult the relevant file in `docs/` before modifying a subsystem, and update it
 - Keep HTTP routing (`backend/app/routes_*.py`), business logic (`backend/app/services/`), persistence (`backend/db/`), external providers (`backend/providers/`), and modeling (`backend/engine/`) strictly decoupled.
 - Keep `backend/app/` schemas/routes and `frontend/src/api/` clients in lockstep with `docs/api_contract.md`.
 - For TypeSafe Jev integration or Dokploy/Docker Compose tasks, load the corresponding workspace skill (`typesafe-ai` or `dokploy-docker-compose`) when available.
+- **Autonomous Local Commits Only (No Auto-Push)**: Manage git commits proactively—stage only task-scoped files (never `data/` or `.env`) and create clean conventional commits once changes are verified. Never run `git push` unless the user explicitly asks to push (pushing to `main` triggers Dokploy auto-deploy).
