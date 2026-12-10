@@ -56,8 +56,10 @@ def _matches_tournament(game_tournament: str, target_tournament: str) -> bool:
     if not game_tournament or not target_tournament:
         return False
     clean_t = _BO_CLEAN_RE.sub("", target_tournament).strip()
-    nt = normalize_name(clean_t)
-    ng = normalize_name(game_tournament)
+    nt = re.sub(r"\band\b", " ", normalize_name(clean_t.replace("&", " "))).strip()
+    ng = re.sub(r"\band\b", " ", normalize_name(game_tournament.replace("&", " "))).strip()
+    nt = re.sub(r"\s+", " ", nt)
+    ng = re.sub(r"\s+", " ", ng)
     if not nt or not ng:
         return False
     if nt in ng or ng in nt:
@@ -126,6 +128,7 @@ def aggregate_team_stats(
     now: datetime | None = None,
     latest_patch_prefix: str = "",
     tournament_name: str = "",
+    canonical_tournament: str = "",
     is_showmatch: bool = False,
 ) -> TeamAggregateStats:
     ref_now = now or datetime.now(timezone.utc)
@@ -185,7 +188,12 @@ def aggregate_team_stats(
 
     resolved_patch = latest_patch_prefix or next((_patch_prefix(g.patch) for g in games if _patch_prefix(g.patch)), "")
     patch_games_count = sum(1 for g in games if resolved_patch and _patch_prefix(g.patch) == resolved_patch)
-    in_tournament_games = sum(1 for g in games if _matches_tournament(g.tournament, tournament_name))
+    in_tournament_games = sum(
+        1
+        for g in games
+        if _matches_tournament(g.tournament, tournament_name)
+        or (canonical_tournament and _matches_tournament(g.tournament, canonical_tournament))
+    )
 
     wins: list[float] = []
     weights: list[float] = []
@@ -672,6 +680,7 @@ def build_match_historical_context(
     gol_b: GolTeamSummary | None = None,
     sources_used: list[str] | None = None,
     tournament_games: list[GameRecord] | None = None,
+    canonical_tournament: str = "",
     now: datetime | None = None,
 ) -> MatchHistoricalContext:
     combined_games = _dedupe_games(games_a + games_b)
@@ -679,10 +688,12 @@ def build_match_historical_context(
     target_patch, _ = resolve_tournament_patch(tourn_games, combined_games)
     is_showmatch = res_a.is_showmatch_or_amateur or res_b.is_showmatch_or_amateur
     stats_a = aggregate_team_stats(
-        res_a, games_a, players_a, gol_a, now=now, latest_patch_prefix=target_patch, tournament_name=tournament, is_showmatch=is_showmatch,
+        res_a, games_a, players_a, gol_a, now=now, latest_patch_prefix=target_patch,
+        tournament_name=tournament, canonical_tournament=canonical_tournament, is_showmatch=is_showmatch,
     )
     stats_b = aggregate_team_stats(
-        res_b, games_b, players_b, gol_b, now=now, latest_patch_prefix=target_patch, tournament_name=tournament, is_showmatch=is_showmatch,
+        res_b, games_b, players_b, gol_b, now=now, latest_patch_prefix=target_patch,
+        tournament_name=tournament, canonical_tournament=canonical_tournament, is_showmatch=is_showmatch,
     )
     h2h = build_h2h_summary(res_a, res_b, combined_games)
     tourn_meta = build_tournament_meta_snapshot(

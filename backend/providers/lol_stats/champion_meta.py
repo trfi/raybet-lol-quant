@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from collections import Counter, defaultdict
 from datetime import datetime, timezone
+import math
 from typing import Any
 
 from .models import (
@@ -162,11 +163,14 @@ def compute_team_champion_metrics(
             sup_scores.append(1.45 if k in _HIGH_KILL_SUPPORTS else (1.08 if k in _ENGAGE_SUPPORTS else (0.72 if k in _ENCHANTER_SUPPORTS else 1.0)))
 
     if champ_freq:
-        depth = sum(
-            weight * (0.50 if not role_champs[role] else max(0.2, min(1.0, sum(1.0 if (any(ws) or len(ws) >= 2) else 0.65 for ws in role_champs[role].values()) / 5.0)))
-            for role, weight in ROLE_POOL_WEIGHTS.items()
-        )
-        pool_depth = round(max(0.2, min(1.0, depth)), 3)
+        def _role_depth(role: RoleType) -> float:
+            if not role_champs[role]:
+                return 0.50
+            eff = sum(1.0 if (any(ws) or len(ws) >= 2) else 0.65 for ws in role_champs[role].values())
+            return max(0.20, min(0.98, 1.0 - math.exp(-eff / 6.5)))
+
+        depth = sum(weight * _role_depth(role) for role, weight in ROLE_POOL_WEIGHTS.items())
+        pool_depth = round(max(0.20, min(0.98, depth)), 3)
     else:
         pool_depth = 0.5
 

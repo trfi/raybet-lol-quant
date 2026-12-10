@@ -62,6 +62,8 @@ class PredictionEngine:
                 jev_candidates.append({
                     "priority": priority,
                     "market_id": mkt.market_id,
+                    "market_category": spec.market_category,
+                    "eff_reliability": round(_reliability_for_market(spec, match, main_rel, prop_rel), 3),
                     "round_label": spec.round_label,
                     "market_name": mkt.market_name,
                     "labels": [s.name for s in mkt.selections],

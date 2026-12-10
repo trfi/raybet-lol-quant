@@ -6,9 +6,10 @@ import time
 from pathlib import Path
 from typing import Any
 
-from .aggregator import build_match_historical_context
+from .aggregator import _matches_alias, _matches_tournament, build_match_historical_context
 from .cache import DiskCache, RateLimitedHttpClient
 from .entity_resolver import LLMDisambiguator, TeamEntityResolver, is_showmatch_tournament
+from .tournament_meta import parse_utc
 from .models import (
     EntityResolutionResult,
     GameRecord,
@@ -21,6 +22,99 @@ from .sources.leaguepedia import LeaguepediaClient
 from .sources.liquipedia import LiquipediaClient
 from .sources.lolesports import LoLEsportsClient
 from .sources.oracles_elixir import OraclesElixirSource
+
+
+_TOURN_STOPWORDS = frozenset({
+    "the", "of", "and", "in", "for", "at", "on", "to", "lol", "league",
+    "main", "event", "stage", "playoffs", "playoff", "finals", "final",
+    "group", "groups", "swiss", "knockout", "bracket", "play", "regular", "season",
+})
+_INTL_TAGS = frozenset({"worlds", "world", "msi"})
+_REGIONAL_TAGS = frozenset({"lck", "lpl", "lec", "lcs", "lta", "pcs", "vcs", "cblol", "lla", "prm", "prime", "lfl", "nlc"})
+_BO_STRIP_RE = re.compile(r"/\s*(BO\d|OUTRIGHT)\b.*$", re.I)
+
+
+def _tournament_tokens(name: str) -> set[str]:
+    clean = _BO_STRIP_RE.sub("", name or "").replace("&", " ").lower()
+    raw = re.findall(r"[a-z0-9]+", clean)
+    out: set[str] = set()
+    for tok in raw:
+        if tok in _TOURN_STOPWORDS or len(tok) <= 1:
+            continue
+        if tok.isdigit() or re.fullmatch(r"s\d{1,2}", tok):
+            continue
+        out.add(tok)
+    return out
+
+
+def _is_subseq_acronym(short: str, full: str) -> bool:
+    if not (2 <= len(short) <= 4 and len(full) > len(short) and short[0] == full[0]):
+        return False
+    it = iter(full)
+    return all(ch in it for ch in short)
+
+
+def _has_acronym_match(toks_a: set[str], toks_b: set[str]) -> bool:
+    for a in toks_a:
+        for b in toks_b:
+            if a != b and (_is_subseq_acronym(a, b) or _is_subseq_acronym(b, a)):
+                return True
+    return False
+
+
+def infer_canonical_tournament(
+    raybet_tournament: str,
+    lp_games: list[GameRecord],
+    aliases_a: list[str],
+    aliases_b: list[str],
+) -> str:
+    if not raybet_tournament or not lp_games:
+        return ""
+    r_toks = _tournament_tokens(raybet_tournament)
+    r_intl = r_toks & _INTL_TAGS
+
+    parsed_dates = [dt for g in lp_games if (dt := parse_utc(g.date_utc)) is not None]
+    anchor = max(parsed_dates) if parsed_dates else None
+
+    stats: dict[str, dict[str, Any]] = {}
+    for g in lp_games:
+        t_name = (g.tournament or "").strip()
+        if not t_name:
+            continue
+        if anchor is not None and (dt := parse_utc(g.date_utc)) is not None:
+            if (anchor - dt).total_seconds() > 60.0 * 86400.0:
+                continue
+        is_a = _matches_alias(g.blue_team, aliases_a) or _matches_alias(g.red_team, aliases_a)
+        is_b = _matches_alias(g.blue_team, aliases_b) or _matches_alias(g.red_team, aliases_b)
+        if not (is_a or is_b):
+            continue
+        rec = stats.setdefault(t_name, {"a": False, "b": False, "count": 0, "latest": ""})
+        rec["a"] = rec["a"] or is_a
+        rec["b"] = rec["b"] or is_b
+        rec["count"] += 1
+        if g.date_utc > rec["latest"]:
+            rec["latest"] = g.date_utc
+
+    best_name = ""
+    best_key: tuple[int, int, str, int] = (-1, -1, "", -1)
+    for cand, rec in stats.items():
+        c_toks = _tournament_tokens(cand)
+        if r_intl and not (c_toks & _INTL_TAGS) and (c_toks & _REGIONAL_TAGS):
+            continue
+        overlap = len(r_toks & c_toks)
+        acro = _has_acronym_match(r_toks, c_toks)
+        shared = bool(rec["a"] and rec["b"])
+        if shared:
+            if overlap < 1 and not acro:
+                continue
+        else:
+            if overlap < 2 and not (overlap >= 1 and acro):
+                continue
+        rank_key = (1 if shared else 0, overlap + (1 if acro else 0), rec["latest"], rec["count"])
+        if rank_key > best_key:
+            best_key = rank_key
+            best_name = cand
+    return best_name
 
 
 class LolStatsService:
@@ -163,15 +257,30 @@ class LolStatsService:
         except Exception:
             lp_players = []
 
+        canonical_tournament = ""
         if tournament:
             try:
                 tourn_games = await self.leaguepedia.fetch_tournament_games(
                     tournament, limit=160, force_refresh=force_refresh
                 )
-                if tourn_games and "leaguepedia" not in sources_used:
-                    sources_used.append("leaguepedia")
             except Exception:
                 tourn_games = []
+            if not tourn_games and lp_games:
+                aliases_a = list(dict.fromkeys([res_a.canonical_name, res_a.raw_name, *res_a.leaguepedia_aliases]))
+                aliases_b = list(dict.fromkeys([res_b.canonical_name, res_b.raw_name, *res_b.leaguepedia_aliases]))
+                inferred = infer_canonical_tournament(tournament, lp_games, aliases_a, aliases_b)
+                if inferred:
+                    canonical_tournament = inferred
+                    try:
+                        tourn_games = await self.leaguepedia.fetch_tournament_games(
+                            inferred, limit=160, force_refresh=force_refresh
+                        )
+                    except Exception:
+                        tourn_games = []
+                    if not tourn_games:
+                        tourn_games = [g for g in lp_games if _matches_tournament(g.tournament, inferred)]
+            if tourn_games and "leaguepedia" not in sources_used:
+                sources_used.append("leaguepedia")
 
         oe_games_a = self.oe_source.get_games_for_team(res_a.canonical_name) or self.oe_source.get_games_for_team(res_a.raw_name)
         oe_games_b = self.oe_source.get_games_for_team(res_b.canonical_name) or self.oe_source.get_games_for_team(res_b.raw_name)
@@ -202,6 +311,7 @@ class LolStatsService:
             gol_b=gol_b,
             sources_used=sources_used,
             tournament_games=tourn_games,
+            canonical_tournament=canonical_tournament,
         )
 
     async def _fetch_gol_safe(self, res: EntityResolutionResult) -> GolTeamSummary | None:

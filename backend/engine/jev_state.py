@@ -3,9 +3,11 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 from typing import Any
 
 from backend.engine.schemas import EngineMatchInput, MatchQuantitativeContext
+from backend.engine.series_models import logit, sigmoid
 from backend.engine.usage_tracker import AiUsageEvent, emit_usage_event, estimate_usage_cost, extract_api_reported_cost
 
 
@@ -62,6 +64,7 @@ def _build_jev_cache_key(model: str, state: dict[str, Any], questions: dict[str,
     q_markets = [
         {
             **m,
+            "eff_reliability": _quantize(float(m.get("eff_reliability", state.get("data_reliability", 0.0))), 0.02),
             "devig_p": [_quantize(x, 0.02) for x in m.get("devig_p", [])],
             "stat_p": [_quantize(x, 0.02) for x in m.get("stat_p", [])],
         }
@@ -104,7 +107,16 @@ def _build_jev_state(match: EngineMatchInput, ctx: MatchQuantitativeContext, mar
         },
         "h2h": ctx.h2h.model_dump(),
         "markets": [
-            {"id": m["market_id"], "round": m["round_label"], "market": m["market_name"], "options": m["labels"], "devig_p": [round(x, 4) for x in m["devig_probs"]], "stat_p": [round(x, 4) for x in m["stat_probs"]]}
+            {
+                "id": m["market_id"],
+                "category": m.get("market_category", "main"),
+                "eff_reliability": round(float(m.get("eff_reliability", main_rel)), 3),
+                "round": m["round_label"],
+                "market": m["market_name"],
+                "options": m["labels"],
+                "devig_p": [round(x, 4) for x in m["devig_probs"]],
+                "stat_p": [round(x, 4) for x in m["stat_probs"]],
+            }
             for m in markets
         ],
     }
@@ -128,12 +140,50 @@ def _build_jev_questions(match: EngineMatchInput, markets: list[dict[str, Any]])
         if len(labels) == 2:
             questions[q_key] = {
                 "type": "noul",
-                "instructions": f"In {match.team_a} vs {match.team_b} ({m['round_label']} - {m['market_name']}), will '{labels[0]}' win over '{labels[1]}'?",
+                "instructions": (
+                    f"In {match.team_a} vs {match.team_b} ({m['round_label']} - {m['market_name']}), "
+                    f"will '{labels[0]}' beat '{labels[1]}'? Anchor conservatively between devig_p and stat_p "
+                    "without double-counting team stats already priced into stat_p."
+                ),
             }
         elif 2 < len(labels) <= 12:
             questions[q_key] = {
                 "type": "choice",
-                "instructions": f"Which outcome wins {m['round_label']} {m['market_name']} in {match.team_a} vs {match.team_b}?",
+                "instructions": (
+                    f"Which outcome wins {m['round_label']} {m['market_name']} in {match.team_a} vs {match.team_b}? "
+                    "Anchor conservatively between devig_p and stat_p."
+                ),
                 "criteria": {lbl: f"Outcome {lbl}" for lbl in labels},
             }
     return questions
+
+
+def calibrate_jev_market_probs(
+    raw_probs: list[float],
+    devig_probs: list[float] | None,
+    stat_probs: list[float] | None,
+    *,
+    eff_reliability: float = 1.0,
+    max_overshoot_log_odds: float = 0.12,
+) -> list[float]:
+    n = len(raw_probs)
+    if n < 2 or not devig_probs or not stat_probs or len(devig_probs) != n or len(stat_probs) != n:
+        tot = sum(raw_probs) or 1.0
+        return [p / tot for p in raw_probs]
+    margin = max(0.02, max_overshoot_log_odds * max(0.25, min(1.0, float(eff_reliability))))
+
+    def _damp(p_raw: float, p_mkt: float, p_stat: float) -> float:
+        lo_raw, lo_mkt, lo_stat = logit(p_raw), logit(p_mkt), logit(p_stat)
+        lo_low, lo_high = min(lo_mkt, lo_stat), max(lo_mkt, lo_stat)
+        if lo_raw > lo_high:
+            return lo_high + margin * math.tanh((lo_raw - lo_high) / (2.0 * margin))
+        if lo_raw < lo_low:
+            return lo_low - margin * math.tanh((lo_low - lo_raw) / (2.0 * margin))
+        return lo_raw
+
+    if n == 2:
+        p0 = min(0.99, max(0.01, sigmoid(_damp(raw_probs[0], devig_probs[0], stat_probs[0]))))
+        return [p0, 1.0 - p0]
+    cal = [sigmoid(_damp(pr, pm, ps)) for pr, pm, ps in zip(raw_probs, devig_probs, stat_probs)]
+    tot = sum(cal) or 1.0
+    return [v / tot for v in cal]

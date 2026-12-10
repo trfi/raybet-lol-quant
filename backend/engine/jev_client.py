@@ -14,6 +14,7 @@ from backend.engine.jev_state import (
     _build_jev_cache_key,
     _build_jev_questions,
     _build_jev_state,
+    calibrate_jev_market_probs,
     record_jev_usage,
 )
 from backend.engine.schemas import EngineMatchInput, MatchQuantitativeContext, ProviderHealthResult
@@ -162,19 +163,24 @@ class JevClient:
             rel_score = float(rel_ans["score"]) / 3.0 if "score" in rel_ans else None
 
             market_probs: dict[str, list[float]] = {}
+            default_rel = float(ctx.data_reliability or 0.5)
             for item in selected:
                 mid = item["market_id"]
                 ans = answers.get(f"m_{mid}")
                 if not isinstance(ans, dict):
                     continue
+                eff_rel = float(item.get("eff_reliability", default_rel))
                 if ans.get("type") == "noul" and "noul" in ans:
                     p0 = min(0.99, max(0.01, float(ans["noul"])))
-                    market_probs[mid] = [p0, 1.0 - p0]
+                    raw_vec = [p0, 1.0 - p0]
                 elif ans.get("type") == "choice" and isinstance(ans.get("probabilities"), dict):
                     probs_map = ans["probabilities"]
                     raw_vec = [max(1e-4, float(probs_map.get(lbl, 0.0))) for lbl in item["labels"]]
-                    tot = sum(raw_vec) or 1.0
-                    market_probs[mid] = [v / tot for v in raw_vec]
+                else:
+                    continue
+                market_probs[mid] = calibrate_jev_market_probs(
+                    raw_vec, item.get("devig_probs"), item.get("stat_probs"), eff_reliability=eff_rel
+                )
 
             out = JevBatchEvaluation(available=True, model_version=resolved, latency_ms=ms, reliability_score=rel_score, market_probs=market_probs)
             _cache_set(cache_key, out)

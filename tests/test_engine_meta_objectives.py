@@ -197,3 +197,27 @@ def test_dynamic_vig_hurdle_bo1_chalk_guard_correlation_and_ai_payloads() -> Non
     for blob in (js, lp):
         assert blob["tournament_patch"] == "16.18" and blob["is_fearless_draft"] is True
         assert blob["prop_reliability"] == 0.54 and "Azir" in blob["top_meta_champions"]
+
+
+def test_jev_overshoot_calibration_and_anchored_questions() -> None:
+    from backend.engine.jev_state import _build_jev_questions, calibrate_jev_market_probs
+
+    # Inside [devig_p, stat_p] -> untouched
+    in_range = calibrate_jev_market_probs([0.68, 0.32], [0.557, 0.443], [0.758, 0.242], eff_reliability=0.91)
+    assert in_range[0] == pytest.approx(0.68, abs=1e-4) and math.isclose(sum(in_range), 1.0, abs_tol=1e-9)
+
+    # Wild overshoot past both devig_p (58.6%) and stat_p (73.3%) on thin prop (rel=0.50) -> tightly damped
+    damped_prop = calibrate_jev_market_probs([0.85, 0.15], [0.586, 0.414], [0.733, 0.267], eff_reliability=0.50)
+    assert 0.733 < damped_prop[0] < 0.750 and math.isclose(sum(damped_prop), 1.0, abs_tol=1e-9)
+
+    # Wild overshoot on main winner (devig=55.7%, stat=75.8%, raw=82.0%, rel=0.91) -> damped below 78%
+    damped_main = calibrate_jev_market_probs([0.82, 0.18], [0.557, 0.443], [0.758, 0.242], eff_reliability=0.91)
+    assert 0.758 < damped_main[0] < 0.782 and math.isclose(sum(damped_main), 1.0, abs_tol=1e-9)
+
+    # Multi-way (choice) market normalization + damping
+    damped_4 = calibrate_jev_market_probs([0.60, 0.15, 0.15, 0.10], [0.25, 0.25, 0.25, 0.25], [0.35, 0.25, 0.22, 0.18], eff_reliability=0.80)
+    assert math.isclose(sum(damped_4), 1.0, abs_tol=1e-9) and damped_4[0] < 0.42
+
+    m = coerce_match_input({"match_id": "ai2", "tournament": "PRM", "bo_format": "BO5", "team_a": "DKB", "team_b": "Bandits"})
+    qs = _build_jev_questions(m, [{"market_id": "w1", "round_label": "Toàn trận", "market_name": "Đội thắng", "labels": ["DKB", "Bandits"]}])
+    assert "devig_p" in qs["m_w1"]["instructions"] and "stat_p" in qs["m_w1"]["instructions"]

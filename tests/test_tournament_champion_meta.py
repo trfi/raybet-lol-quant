@@ -163,3 +163,84 @@ async def test_service_outright_skips_two_team_lookup_and_scores_from_tournament
     ctx_thin = await svc.get_match_context("Worlds 2026 Main Event", "Chung cuộc", tournament="Worlds 2026 Main Event", bo_format="OUTRIGHT", match_id="m_thin")
     assert ctx_thin.data_reliability == pytest.approx(2.0 / 20.0, abs=0.01)
     assert ctx_thin.is_low_data_warning is True and not any("Chung cuộc" in w for w in ctx_thin.warnings)
+
+
+@pytest.mark.asyncio
+async def test_leaguepedia_canonical_tournament_fallback_and_pool_depth_discrimination(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from backend.providers.lol_stats.service import infer_canonical_tournament
+
+    # 1. Abbreviation mismatch: Raybet "Prime League 2nd Division Fall Playoffs" -> LP "PRM 2nd Division 26-27 Fall Playoffs"
+    prm_games = [
+        _g(f"PRM_{i}", tournament="PRM 2nd Division 26-27 Fall Playoffs", league="PRM", tier=2,
+           date_utc=f"2026-12-{1 + i:02d} 18:00:00", patch="26.23", blue_kills=12 + i, red_kills=8 + (i % 5),
+           blue_team="DKB XPERION NXT" if i % 2 == 0 else "The Bandits Prime",
+           red_team="The Bandits Prime" if i % 2 == 0 else "Eintracht Spandau",
+           blue_picks=["Ambessa", "Wukong", "Orianna", "Lucian", "Rell"], blue_bans=["Aurora", "Skarner"])
+        for i in range(12)
+    ]
+    assert infer_canonical_tournament(
+        "Prime League 2nd Division Fall Playoffs", prm_games, ["DKB XPERION NXT"], ["The Bandits Prime"]
+    ) == "PRM 2nd Division 26-27 Fall Playoffs"
+
+    # 2. Day-1 Worlds guard: T1 & GEN sharing recent LCK Summer games must NOT map "Worlds 2026 Main Event" to "LCK 2026 Summer"
+    lck_games = [
+        _g(f"LCK_{i}", tournament="LCK 2026 Summer", league="LCK", tier=1,
+           date_utc=f"2026-09-2{i} 10:00:00", blue_team="T1", red_team="Gen.G")
+        for i in range(4)
+    ]
+    assert infer_canonical_tournament("Worlds 2026 Main Event", lck_games, ["T1"], ["Gen.G"]) == ""
+
+    # 3. End-to-end LolStatsService fallback populates tournament_meta, champion_meta, and in_tournament_games
+    svc = LolStatsService(cache_db_path=tmp_path / "cache_fb.db", oe_csv_dir=tmp_path / "missing_oe")
+    res_a = EntityResolutionResult(raw_name="DKB XPERION NXT", canonical_name="DKB XPERION NXT", confidence=0.98, method="exact_alias", is_low_data=False)
+    res_b = EntityResolutionResult(raw_name="The Bandits Prime", canonical_name="The Bandits Prime", confidence=0.98, method="exact_alias", is_low_data=False)
+
+    async def fake_resolve(name: str, **_kw):
+        return res_a if "DKB" in name else res_b
+
+    async def fake_fetch_games(_names, **_kw):
+        return prm_games
+
+    async def fake_fetch_players(_names, **_kw):
+        return []
+
+    async def fake_fetch_tourn(t_name: str, **_kw):
+        return prm_games if t_name.startswith("PRM 2nd Division") else []
+
+    async def fake_tourn_teams(_kw):
+        return []
+
+    monkeypatch.setattr(svc.resolver, "resolve_team", fake_resolve)
+    monkeypatch.setattr(svc.leaguepedia, "fetch_games_for_teams", fake_fetch_games)
+    monkeypatch.setattr(svc.leaguepedia, "fetch_players_for_teams", fake_fetch_players)
+    monkeypatch.setattr(svc.leaguepedia, "fetch_tournament_games", fake_fetch_tourn)
+    monkeypatch.setattr(svc.leaguepedia, "fetch_tournament_teams", fake_tourn_teams)
+    ctx = await svc.get_match_context("DKB XPERION NXT", "The Bandits Prime", tournament="Prime League 2nd Division Fall Playoffs", bo_format="BO5", match_id="m_prm")
+    assert ctx.tournament_meta.games_played == 12
+    assert ctx.champion_meta.sample_games == 12
+    assert ctx.team_a.in_tournament_games == 6 and ctx.team_b.in_tournament_games == 12
+    assert ctx.tournament_meta.meta_maturity > 0.60
+
+    # 4. Ampersand vs "and" fallback in LeaguepediaClient.fetch_tournament_games
+    lp_client = LeaguepediaClient(RateLimitedHttpClient(cache=DiskCache(tmp_path / "cache_amp.db")))
+    seen_wheres: list[str] = []
+
+    async def fake_amp_cargo(**kwargs):
+        seen_wheres.append(kwargs["where"])
+        if "&" in kwargs["where"]:
+            return [{"GameId": "CH1", "Tournament": "LoL Caster & Host Championship 2026", "DateTime UTC": "2026-12-08 12:00:00", "Team1": "WEG", "Team2": "OIG", "WinTeam": "WEG", "Team1Kills": "18", "Team2Kills": "12", "Gamelength Number": "30.0", "Patch": "26.23"}]
+        return []
+
+    monkeypatch.setattr(lp_client, "cargo_query", fake_amp_cargo)
+    amp_games = await lp_client.fetch_tournament_games("LOL Caster and Host Championship")
+    assert len(amp_games) == 1 and len(seen_wheres) == 2
+
+    # 5. champion_pool_depth separates 5-champ/role from 12-champ/role rosters without saturating at 1.0
+    roles = ("TOP", "JUNGLE", "MID", "BOT", "SUPPORT")
+    p5 = [PlayerGameStat(game_id=f"P5_{i}", player_name=r, team="FivePool", role=r, champion=f"C{i}", won=True) for r in roles for i in range(5)]
+    p12 = [PlayerGameStat(game_id=f"P12_{i}", player_name=r, team="DeepPool", role=r, champion=f"C{i}", won=True) for r in roles for i in range(12)]
+    d5 = compute_team_champion_metrics([], p5)["champion_pool_depth"]
+    d12 = compute_team_champion_metrics([], p12)["champion_pool_depth"]
+    assert 0.45 < d5 < 0.65
+    assert 0.78 < d12 < 0.95
+    assert (d12 - d5) > 0.25

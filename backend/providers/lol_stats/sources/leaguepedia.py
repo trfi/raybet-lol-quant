@@ -276,23 +276,32 @@ class LeaguepediaClient:
         cleaned = _BO_SUFFIX_RE.sub("", (tournament_name or "").strip()).strip(" /-")
         if not cleaned:
             return []
-        base = _STAGE_SUFFIX_RE.sub("", cleaned).strip(" /-")
-        esc_full = _sql_escape(cleaned)
-        if base and len(base) >= 4 and base.lower() != cleaned.lower():
-            esc_base = _sql_escape(base)
-            where = f'Tournament="{esc_full}" OR Tournament LIKE "{esc_base}%"'
-        else:
-            where = f'Tournament="{esc_full}" OR Tournament LIKE "{esc_full}%"'
-        rows = await self.cargo_query(
-            tables="ScoreboardGames",
-            fields=_SCOREBOARD_GAME_FIELDS,
-            where=where,
-            order_by="DateTime_UTC DESC",
-            limit=limit,
-            ttl_sec=TTL_TOURNAMENT_GAMES_SEC,
-            force_refresh=force_refresh,
-        )
-        return [_row_to_game_record(r) for r in rows]
+        variants = [cleaned]
+        if re.search(r"\band\b", cleaned, re.I):
+            variants.append(re.sub(r"\band\b", "&", cleaned, flags=re.I))
+        elif "&" in cleaned:
+            variants.append(re.sub(r"\s*&\s*", " and ", cleaned))
+
+        for cand in variants:
+            base = _STAGE_SUFFIX_RE.sub("", cand).strip(" /-")
+            esc_full = _sql_escape(cand)
+            if base and len(base) >= 4 and base.lower() != cand.lower():
+                esc_base = _sql_escape(base)
+                where = f'Tournament="{esc_full}" OR Tournament LIKE "{esc_base}%"'
+            else:
+                where = f'Tournament="{esc_full}" OR Tournament LIKE "{esc_full}%"'
+            rows = await self.cargo_query(
+                tables="ScoreboardGames",
+                fields=_SCOREBOARD_GAME_FIELDS,
+                where=where,
+                order_by="DateTime_UTC DESC",
+                limit=limit,
+                ttl_sec=TTL_TOURNAMENT_GAMES_SEC,
+                force_refresh=force_refresh,
+            )
+            if rows:
+                return [_row_to_game_record(r) for r in rows]
+        return []
 
     async def fetch_recent_games(self, limit: int = 80) -> list[GameRecord]:
         rows = await self.cargo_query(
