@@ -89,3 +89,51 @@ export const ArrowRightIcon = (p: IconProps) => (
     <path d="M3 8h10M9.5 4.5L13 8l-3.5 3.5" />
   </Svg>
 );
+
+export const SignalsIcon = (p: IconProps) => (
+  <Svg {...p}>
+    <path d="M3 13.5v-3M6.5 13.5v-6M10 13.5V5M13.5 13.5v-11" />
+  </Svg>
+);
+
+export const MatchesIcon = (p: IconProps) => (
+  <Svg {...p}>
+    <path d="M2.5 3.5l4 4.5-4 4.5M13.5 3.5l-4 4.5 4 4.5" />
+  </Svg>
+);
+
+export const AutoBetIcon = (p: IconProps) => (
+  <Svg {...p}>
+    <path d="M13 8a5 5 0 11-1.6-3.7M13 2.5v2.8h-2.8" />
+    <path d="M7 6.2v3.6L10 8z" />
+  </Svg>
+);
+
+export const LedgerIcon = (p: IconProps) => (
+  <Svg {...p}>
+    <path d="M3 12V3.5A1 1 0 014 2.5h9v9H4.5A1.5 1.5 0 003 13a1.5 1.5 0 001.5 1.5H13v-3" />
+    <path d="M6 5.5h4" />
+  </Svg>
+);
+
+export const SettingsIcon = (p: IconProps) => (
+  <Svg {...p}>
+    <path d="M2.5 4.5h6M11.5 4.5h2M2.5 11.5h2M7.5 11.5h6" />
+    <circle cx="10" cy="4.5" r="1.5" />
+    <circle cx="6" cy="11.5" r="1.5" />
+  </Svg>
+);
+
+export const SidebarCollapseIcon = (p: IconProps) => (
+  <Svg {...p}>
+    <rect x="2.5" y="2.5" width="11" height="11" rx="1" />
+    <path d="M6 2.5v11M10.5 6l-2 2 2 2" />
+  </Svg>
+);
+
+export const SidebarExpandIcon = (p: IconProps) => (
+  <Svg {...p}>
+    <rect x="2.5" y="2.5" width="11" height="11" rx="1" />
+    <path d="M6 2.5v11M8.5 6l2 2-2 2" />
+  </Svg>
+);

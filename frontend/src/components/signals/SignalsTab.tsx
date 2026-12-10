@@ -89,7 +89,7 @@ export function SignalsTab({ kpis, refreshTick, filters, selectedSignalId, onFil
     <section aria-labelledby="signals-h">
       <div className="mb-3 flex flex-wrap items-baseline gap-x-5 gap-y-1">
         <h1 id="signals-h" className="m-0 font-display text-[34px] font-extrabold italic leading-none">
-          Signals
+          Tín hiệu
         </h1>
         {kpis && (
           <p className="num m-0 text-[13.5px] text-muted">

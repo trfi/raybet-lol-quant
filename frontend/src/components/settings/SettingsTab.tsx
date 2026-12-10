@@ -199,7 +199,7 @@ export function SettingsTab({ section, status, autoBetStatus, refreshTick, onCon
     }
   };
 
-  const title = SETTINGS_SECTIONS.find((s) => s.id === section)?.label ?? 'Settings';
+  const title = SETTINGS_SECTIONS.find((s) => s.id === section)?.label ?? 'Cài đặt';
 
   if (!config) {
     return loadError ? (
@@ -212,7 +212,7 @@ export function SettingsTab({ section, status, autoBetStatus, refreshTick, onCon
   return (
     <div className="grid grid-cols-1 gap-4 pb-4">
       <header>
-        <p className="m-0 text-[13px] text-muted">Settings</p>
+        <p className="m-0 text-[13px] text-muted">Cài đặt</p>
         <h1 className="m-0 font-display text-[34px] font-extrabold italic leading-none">{title}</h1>
       </header>
 

@@ -32,7 +32,7 @@ Charts take their palette from frontend/src/components/charts/chartTheme.ts (pri
 ## Shape and motion
 
 - `slant` (parallelogram) for primary actions and mode toggles; `cut-corner` / `cut-corner-lg` for cards; no rounded corners except status dots.
-- Motion is limited to the drawer slide-in, modal fade and bar width transitions; `prefers-reduced-motion` disables them globally in index.css.
+- Motion is limited to the drawer slide-in, modal fade, bar width transitions and the sidebar collapse (200ms width, labels fade in 150ms, icons stay on one 28px axis so nothing jumps); `prefers-reduced-motion` disables them globally in index.css.
 
 ## Interaction rules
 
@@ -41,4 +41,4 @@ Charts take their palette from frontend/src/components/charts/chartTheme.ts (pri
 - Toggle groups use `aria-pressed`; selected rows and nav items use `aria-current`.
 - Modal (components/ui/Modal.tsx) traps focus, closes on Escape and restores focus. Drawer moves focus to its heading and returns it on close; below the lg breakpoint it covers the screen, so it also becomes an aria-modal dialog with the same Tab trap (components/ui/focusTrap.ts). On desktop it stays a non-modal side panel so the list beside it remains usable. A Modal opened over the drawer owns Escape and Tab until it closes.
 - Every data view uses StateView for loading, empty and error-with-retry.
-- UI copy is Vietnamese with English quant terms (EV, Kelly, CLV, Tier) and contains no em dashes.
+- UI copy is Vietnamese with English quant terms (EV, Kelly, CLV, Tier) and contains no em dashes. Navigation and page titles are Vietnamese (Tín hiệu, Trận đấu, Sổ lệnh, Cài đặt); Auto-Bet keeps its product name.

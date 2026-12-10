@@ -8,11 +8,11 @@ export function LogoMark({ size = 32 }: { size?: number }) {
   );
 }
 
-export function Logo() {
+export function Logo({ wordmarkClassName = '' }: { wordmarkClassName?: string }) {
   return (
     <span className="flex items-center gap-2.5">
       <LogoMark size={26} />
-      <span className="leading-none">
+      <span className={`whitespace-nowrap leading-none ${wordmarkClassName}`}>
         <span className="block font-display text-[21px] font-extrabold italic">RAYBET</span>
         <span className="block text-xs text-muted">Quant Desk</span>
       </span>
