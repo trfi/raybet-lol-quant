@@ -11,6 +11,7 @@ import { SignalsTab } from './components/signals/SignalsTab';
 import { MatchExplorerTab } from './components/explorer/MatchExplorerTab';
 import { LedgerTab } from './components/ledger/LedgerTab';
 import { SettingsTab } from './components/settings/SettingsTab';
+import { AutoBetPage } from './components/autobet/AutoBetPage';
 import { BetDrawerContent, type BetSelection } from './components/betslip/BetDrawerContent';
 import { signalToBetTarget } from './components/signals/signalTarget';
 import { Drawer } from './components/ui/Drawer';
@@ -340,7 +341,7 @@ export default function App() {
                 onSelectBet={openTarget}
               />
             )}
-            {route.page === 'autobet' && <StateView kind="loading" title="Trang Auto-Bet đang được dựng lại." />}
+            {route.page === 'autobet' && <AutoBetPage status={autoBetStatus} onRefresh={loadStatus} />}
             {route.page === 'ledger' && <LedgerTab refreshTick={refreshTick} onBetMutated={loadStatus} />}
             {route.page === 'settings' && (
               <SettingsTab

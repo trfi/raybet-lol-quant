@@ -1,17 +1,10 @@
 import type { AutoBetStatusResponse } from '../../types/api';
 import { formatK, formatSignedK, signedTextClass } from '../../utils/format';
+import { autoBetState } from '../autobet/autoBetState';
 import { SegmentBar } from '../ui/SegmentBar';
 
 interface AutoBetSummaryProps {
   status: AutoBetStatusResponse | null;
-}
-
-function stateLabel(ab: AutoBetStatusResponse): { text: string; alert: boolean } {
-  if (!ab.enabled) return { text: 'Đang tắt', alert: false };
-  if (ab.active_locks.stop_loss_tripped) return { text: 'Dừng: chạm stop-loss', alert: true };
-  if (ab.active_locks.daily_cap_reached) return { text: 'Dừng: hết hạn mức', alert: true };
-  if (ab.paused_reason) return { text: 'Tạm dừng', alert: true };
-  return { text: ab.mode === 'live' ? 'Đang chạy LIVE' : 'Đang chạy Dry-Run', alert: ab.mode === 'live' };
 }
 
 export function AutoBetSummary({ status }: AutoBetSummaryProps) {
@@ -23,7 +16,7 @@ export function AutoBetSummary({ status }: AutoBetSummaryProps) {
     );
   }
   const l = status.active_locks;
-  const st = stateLabel(status);
+  const st = autoBetState(status);
   const capRatio = l.daily_max_stake_k > 0 ? l.today_staked_k / l.daily_max_stake_k : 0;
 
   return (
