@@ -1,6 +1,7 @@
-import { useState } from 'react';
-import { Lock, LogIn, ShieldCheck } from 'lucide-react';
-import { api, ApiError } from '../../api/client';
+import { useId, useState, type FormEvent } from 'react';
+import { api } from '../../api/client';
+import { Button } from '../ui/Button';
+import { LogoMark } from '../ui/Logo';
 
 interface LoginGateProps {
   onAuthenticated: () => void;
@@ -10,11 +11,13 @@ export function LoginGate({ onAuthenticated }: LoginGateProps) {
   const [password, setPassword] = useState('');
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const inputId = useId();
+  const errorId = useId();
 
-  const handleSubmit = async (e: React.FormEvent) => {
+  const submit = async (e: FormEvent) => {
     e.preventDefault();
     if (!password.trim()) {
-      setError('Vui lòng nhập mật khẩu quản trị.');
+      setError('Nhập mật khẩu dashboard.');
       return;
     }
     setLoading(true);
@@ -24,64 +27,54 @@ export function LoginGate({ onAuthenticated }: LoginGateProps) {
       setPassword('');
       onAuthenticated();
     } catch (err) {
-      setError(err instanceof ApiError || err instanceof Error ? err.message : 'Mật khẩu không đúng');
+      setError(err instanceof Error ? err.message : 'Mật khẩu không đúng');
     } finally {
       setLoading(false);
     }
   };
 
   return (
-    <div className="flex min-h-screen items-center justify-center bg-[#080d14] p-4">
-      <div className="w-full max-w-md rounded-2xl border border-slate-800/90 bg-[#0e1622] p-6 shadow-2xl shadow-cyan-950/30">
+    <main className="grid min-h-dvh place-items-center bg-bg p-4">
+      <div className="cut-corner-lg w-full max-w-sm bg-panel p-7 max-sm:p-5">
         <div className="flex items-center gap-3">
-          <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-gradient-to-br from-cyan-400 to-teal-600 font-black text-slate-950 shadow-lg shadow-cyan-500/20">
-            RB
-          </div>
+          <LogoMark size={40} />
           <div>
-            <h1 className="text-base font-bold tracking-wide text-white">RAYBET QUANT DESK</h1>
-            <p className="text-xs text-slate-400">Đăng nhập quản trị 24/7 VPS</p>
+            <h1 className="m-0 font-display text-[28px] font-extrabold italic leading-none">RAYBET</h1>
+            <p className="m-0 text-[13px] text-muted">Quant Desk</p>
           </div>
         </div>
 
-        <form onSubmit={handleSubmit} className="mt-6 space-y-4">
-          <label className="block space-y-1.5 text-xs">
-            <span className="flex items-center gap-1.5 font-semibold text-slate-300">
-              <Lock className="h-3.5 w-3.5 text-cyan-400" />
-              <span>Mật khẩu Dashboard (DASHBOARD_PASSWORD)</span>
-            </span>
+        <form onSubmit={submit} className="mt-7 grid gap-4" noValidate>
+          <div className="grid gap-1.5">
+            <label htmlFor={inputId} className="text-[14px] font-semibold">
+              Mật khẩu dashboard
+            </label>
             <input
+              id={inputId}
               type="password"
+              autoComplete="current-password"
               autoFocus
               value={password}
+              aria-invalid={error ? true : undefined}
+              aria-describedby={error ? errorId : undefined}
               onChange={(e) => setPassword(e.target.value)}
-              placeholder="Nhập mật khẩu bảo vệ..."
-              className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3.5 py-2.5 text-sm text-white focus:border-cyan-400 focus:outline-none"
+              className="min-h-11 border border-line-2 bg-bg px-3 text-[15px] text-fg"
             />
-          </label>
-
-          {error && (
-            <div className="rounded-lg border border-rose-500/40 bg-rose-950/40 px-3 py-2 text-xs text-rose-200">
-              {error}
-            </div>
-          )}
-
-          <button
-            type="submit"
-            disabled={loading}
-            className="flex w-full items-center justify-center gap-2 rounded-lg bg-cyan-500 px-4 py-2.5 text-sm font-bold text-slate-950 shadow-md shadow-cyan-500/20 transition hover:bg-cyan-400 disabled:opacity-60"
-          >
-            <LogIn className="h-4 w-4" />
-            <span>{loading ? 'Đang xác thực...' : 'Mở Khóa Dashboard'}</span>
-          </button>
+            {error && (
+              <p id={errorId} role="alert" className="m-0 text-[13.5px] text-live-text">
+                {error}
+              </p>
+            )}
+          </div>
+          <Button type="submit" variant="primary" size="lg" disabled={loading}>
+            {loading ? 'Đang xác thực...' : 'Đăng nhập'}
+          </Button>
         </form>
 
-        <div className="mt-5 flex items-start gap-2 rounded-lg border border-slate-800 bg-slate-950/60 p-3 text-[11px] text-slate-400">
-          <ShieldCheck className="mt-0.5 h-4 w-4 shrink-0 text-emerald-400" />
-          <span>
-            Phiên đăng nhập được ký bảo mật bằng Bearer Token. Mọi lệnh Live và thông tin ví Raybet chỉ chạy phía máy chủ.
-          </span>
-        </div>
+        <p className="m-0 mt-5 text-[12.5px] text-muted">
+          Phiên được ký bằng Bearer token. Lệnh LIVE và thông tin ví Raybet chỉ chạy trên máy chủ.
+        </p>
       </div>
-    </div>
+    </main>
   );
 }

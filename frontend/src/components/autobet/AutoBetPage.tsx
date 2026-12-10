@@ -12,15 +12,22 @@ import { DecisionLog } from './DecisionLog';
 
 interface AutoBetPageProps {
   status: AutoBetStatusResponse | null;
+  error: string | null;
   onRefresh: () => void;
 }
 
-export function AutoBetPage({ status, onRefresh }: AutoBetPageProps) {
+export function AutoBetPage({ status, error, onRefresh }: AutoBetPageProps) {
   const [running, setRunning] = useState(false);
   const [confirmLive, setConfirmLive] = useState(false);
   const [msg, setMsg] = useState<{ text: string; error: boolean } | null>(null);
 
-  if (!status) return <StateView kind="loading" title="Đang tải trạng thái Auto-Bet..." />;
+  if (!status) {
+    return error ? (
+      <StateView kind="error" title="Không tải được trạng thái Auto-Bet" detail={error} onRetry={onRefresh} />
+    ) : (
+      <StateView kind="loading" title="Đang tải trạng thái Auto-Bet..." />
+    );
+  }
 
   const l = status.active_locks;
   const st = autoBetState(status);

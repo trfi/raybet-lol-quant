@@ -81,6 +81,7 @@ export default function App() {
   const slipBusyRef = useRef(false);
   const [status, setStatus] = useState<SystemStatusResponse | null>(null);
   const [autoBetStatus, setAutoBetStatus] = useState<AutoBetStatusResponse | null>(null);
+  const [autoBetError, setAutoBetError] = useState<string | null>(null);
   const [aiTotalCostUsd, setAiTotalCostUsd] = useState<number | null>(null);
   const [pipelineEvent, setPipelineEvent] = useState<PipelineEvent | null>(null);
   const [scanning, setScanning] = useState(false);
@@ -140,7 +141,13 @@ export default function App() {
     if (!authenticated) return;
     api.getSystemStatus().then(setStatus).catch(() => {});
     api.getAiUsage().then((res) => setAiTotalCostUsd(res.total_cost_usd)).catch(() => {});
-    api.getAutoBetStatus().then(setAutoBetStatus).catch(() => {});
+    api
+      .getAutoBetStatus()
+      .then((res) => {
+        setAutoBetStatus(res);
+        setAutoBetError(null);
+      })
+      .catch((err) => setAutoBetError(err instanceof Error ? err.message : 'Không tải được trạng thái Auto-Bet'));
   }, [authenticated]);
 
   useEffect(() => {
@@ -342,7 +349,7 @@ export default function App() {
                 onSelectBet={openTarget}
               />
             )}
-            {route.page === 'autobet' && <AutoBetPage status={autoBetStatus} onRefresh={loadStatus} />}
+            {route.page === 'autobet' && <AutoBetPage status={autoBetStatus} error={autoBetError} onRefresh={loadStatus} />}
             {route.page === 'ledger' && <LedgerTab refreshTick={refreshTick} onBetMutated={loadStatus} />}
             {route.page === 'settings' && (
               <SettingsTab

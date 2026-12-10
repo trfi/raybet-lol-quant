@@ -15,13 +15,6 @@ export function formatClv(value: number | null | undefined, digits = 2): string 
   return `${sign}${value.toFixed(digits)}%`;
 }
 
-export function clvTextClass(value: number | null | undefined): string {
-  if (value === null || value === undefined || Number.isNaN(value)) return 'text-slate-400';
-  if (value > 0) return 'text-emerald-300';
-  if (value < 0) return 'text-rose-400';
-  return 'text-slate-300';
-}
-
 export function formatPlacedModesLabel(modes?: string[]): string {
   if (!modes || modes.length === 0) return 'Đã vào lệnh';
   const hasLive = modes.includes('live');
@@ -84,30 +77,6 @@ export function formatCountdown(totalSeconds: number | null | undefined): string
   const mm = String(mins).padStart(2, '0');
   const ss = String(secs).padStart(2, '0');
   return hrs > 0 ? `${hrs}:${mm}:${ss}` : `${mm}:${ss}`;
-}
-
-export function tierBadgeClass(tier: string | null | undefined): string {
-  switch (tier) {
-    case 'S':
-      return 'bg-emerald-500/15 text-emerald-300 border-emerald-400/40';
-    case 'A':
-      return 'bg-cyan-500/15 text-cyan-300 border-cyan-400/40';
-    case 'B':
-      return 'bg-amber-500/15 text-amber-300 border-amber-400/40';
-    default:
-      return 'bg-slate-700/40 text-slate-400 border-slate-600/40';
-  }
-}
-
-export function reliabilityBadgeClass(label: string): string {
-  switch (label) {
-    case 'high':
-      return 'bg-emerald-500/10 text-emerald-300 border-emerald-500/30';
-    case 'medium':
-      return 'bg-amber-500/10 text-amber-300 border-amber-500/30';
-    default:
-      return 'bg-rose-500/15 text-rose-300 border-rose-500/35';
-  }
 }
 
 export function reliabilityLabelVi(label: string): string {
