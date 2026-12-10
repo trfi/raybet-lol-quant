@@ -182,6 +182,7 @@ export default function App() {
   useEffect(() => {
     setNavOpen(false);
     mainRef.current?.scrollTo({ top: 0 });
+    if (route.page !== 'signals' && route.page !== 'matches' && !slipBusyRef.current) setSelection(null);
   }, [route]);
 
   useEffect(() => {
@@ -345,11 +346,10 @@ export default function App() {
             {route.page === 'ledger' && <LedgerTab refreshTick={refreshTick} onBetMutated={loadStatus} />}
             {route.page === 'settings' && (
               <SettingsTab
+                section={route.section}
                 status={status}
                 autoBetStatus={autoBetStatus}
                 refreshTick={refreshTick}
-                focusSection={null}
-                onFocusHandled={() => {}}
                 onConfigSaved={() => {
                   loadStatus();
                   setRefreshTick((t) => t + 1);

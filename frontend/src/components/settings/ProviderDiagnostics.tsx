@@ -1,5 +1,6 @@
-import { RefreshCw, Shield } from 'lucide-react';
-import type { ProviderName, SystemStatusResponse } from '../../types/api';
+import type { ProviderName, ProviderStatus, SystemStatusResponse } from '../../types/api';
+import { Button } from '../ui/Button';
+import { SettingsBlock } from './fields';
 
 interface ProviderDiagnosticsProps {
   status: SystemStatusResponse | null;
@@ -9,86 +10,48 @@ interface ProviderDiagnosticsProps {
   onCheckProvider: (provider: ProviderName) => void;
 }
 
-export function ProviderDiagnostics({
-  status,
-  testingAuth,
-  checkingProvider,
-  onRefreshAuth,
-  onCheckProvider,
-}: ProviderDiagnosticsProps) {
+const STATUS: Record<ProviderStatus, { label: string; cls: string }> = {
+  healthy: { label: 'Ổn', cls: 'text-fg' },
+  degraded: { label: 'Chập chờn', cls: 'text-muted' },
+  offline: { label: 'Mất kết nối', cls: 'text-neg' },
+  unconfigured: { label: 'Chưa cấu hình', cls: 'text-dim' },
+};
+
+export function ProviderDiagnostics({ status, testingAuth, checkingProvider, onRefreshAuth, onCheckProvider }: ProviderDiagnosticsProps) {
+  const busy = testingAuth || checkingProvider !== null;
+  const providers = status ? (Object.entries(status.providers) as [ProviderName, SystemStatusResponse['providers']['raybet']][]) : [];
+
   return (
-    <section className="space-y-4 rounded-xl border border-slate-800/90 bg-[#0e1622] p-5">
-      <div className="flex items-center justify-between gap-2 border-b border-slate-800 pb-3">
-        <div className="flex items-center gap-2">
-          <Shield className="h-4 w-4 text-emerald-400" />
-          <h2 className="text-sm font-bold text-white">Chẩn Đoán Kết Nối &amp; Phiên Raybet</h2>
-        </div>
-        <button
-          type="button"
-          onClick={onRefreshAuth}
-          disabled={testingAuth || checkingProvider !== null}
-          className="flex items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 text-xs font-semibold text-slate-200 hover:bg-slate-800 disabled:opacity-50"
-        >
-          <RefreshCw className={`h-3.5 w-3.5 ${testingAuth ? 'animate-spin' : ''}`} />
-          <span>Kiểm Tra &amp; Làm Mới Token</span>
-        </button>
-      </div>
-
-      <div className="space-y-2.5 text-xs">
-        {status &&
-          (Object.entries(status.providers) as [ProviderName, SystemStatusResponse['providers']['raybet']][]).map(
-            ([name, info]) => {
-              const isChecking = checkingProvider === name;
-              return (
-                <div
-                  key={name}
-                  className="flex items-center justify-between gap-3 rounded-lg border border-slate-800 bg-[#0a1019] px-3 py-2.5"
-                >
-                  <div className="min-w-0 flex-1">
-                    <div className="font-bold uppercase text-slate-200">{name}</div>
-                    <div className="mt-0.5 break-words text-[11px] text-slate-400">{info.message}</div>
-                  </div>
-                  <div className="flex shrink-0 items-center gap-2.5">
-                    <div className="text-right">
-                      <span
-                        className={`inline-block rounded px-2 py-0.5 text-[10px] font-bold uppercase ${
-                          info.status === 'healthy'
-                            ? 'bg-emerald-500/15 text-emerald-300'
-                            : info.status === 'degraded'
-                              ? 'bg-amber-500/15 text-amber-300'
-                              : 'bg-rose-500/15 text-rose-300'
-                        }`}
-                      >
-                        {info.status}
-                      </span>
-                      {info.latency_ms != null && (
-                        <div className="mt-0.5 font-mono-num text-[10px] text-slate-500">{info.latency_ms} ms</div>
-                      )}
-                    </div>
-                    <button
-                      type="button"
-                      onClick={() => onCheckProvider(name)}
-                      disabled={testingAuth || checkingProvider !== null}
-                      title={`Kiểm tra riêng ${name.toUpperCase()}`}
-                      className="inline-flex items-center gap-1 rounded-md border border-slate-700 bg-slate-900 px-2 py-1 text-[10px] font-semibold text-slate-200 transition hover:border-cyan-500/50 hover:bg-slate-800 disabled:opacity-50"
-                    >
-                      <RefreshCw className={`h-3 w-3 ${isChecking ? 'animate-spin text-cyan-300' : ''}`} />
-                      <span>{isChecking ? 'Đang KT...' : 'Kiểm tra'}</span>
-                    </button>
-                  </div>
-                </div>
-              );
-            },
-          )}
-      </div>
-
-      <div className="rounded-lg border border-slate-800 bg-slate-950/60 p-3 text-[11px] text-slate-400">
-        <p className="font-semibold text-slate-200">Bảo mật thông tin đăng nhập</p>
-        <p className="mt-1">
-          Toàn bộ JWT Raybet, mật khẩu, TypeSafe Jev API key và LLM API key chỉ lưu cục bộ trên máy chủ Python và
-          không bao giờ gửi ra trình duyệt.
-        </p>
-      </div>
-    </section>
+    <SettingsBlock
+      title="Kết nối"
+      description="JWT Raybet, mật khẩu và API key chỉ nằm trên máy chủ, không bao giờ gửi ra trình duyệt."
+      actions={
+        <Button variant="outline" size="sm" disabled={busy} onClick={onRefreshAuth}>
+          {testingAuth ? 'Đang kiểm tra...' : 'Kiểm tra tất cả'}
+        </Button>
+      }
+    >
+      {providers.length === 0 ? (
+        <p className="m-0 text-[13.5px] text-muted">Đang tải trạng thái kết nối...</p>
+      ) : (
+        <ul className="m-0 grid list-none gap-1 p-0">
+          {providers.map(([name, info]) => (
+            <li key={name} className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 bg-raise px-3 py-2.5">
+              <div className="min-w-0 flex-1">
+                <p className="m-0 flex items-baseline gap-2">
+                  <b className="font-display text-[17px] uppercase">{name}</b>
+                  <span className={`text-[13.5px] font-semibold ${STATUS[info.status]?.cls ?? 'text-muted'}`}>{STATUS[info.status]?.label ?? info.status}</span>
+                  {info.latency_ms != null && <span className="num text-[12.5px] text-muted">{info.latency_ms} ms</span>}
+                </p>
+                <p className="m-0 break-words text-[13px] text-muted">{info.message}</p>
+              </div>
+              <Button size="sm" disabled={busy} onClick={() => onCheckProvider(name)}>
+                {checkingProvider === name ? 'Đang kiểm tra...' : 'Kiểm tra'}
+              </Button>
+            </li>
+          ))}
+        </ul>
+      )}
+    </SettingsBlock>
   );
 }

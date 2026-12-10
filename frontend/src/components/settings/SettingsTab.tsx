@@ -1,5 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
-import { CheckCircle2, Save, Sliders } from 'lucide-react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { api } from '../../api/client';
 import type {
   AiUsageResponse,
@@ -11,167 +10,173 @@ import type {
   ProxyPoolEntry,
   SystemStatusResponse,
 } from '../../types/api';
+import { SETTINGS_SECTIONS, type SettingsSection } from '../../routing';
+import { Button } from '../ui/Button';
+import { StateView } from '../ui/StateView';
 import { AiUsagePanel } from './AiUsagePanel';
+import { AutoBetAdvancedGuards } from './AutoBetAdvancedGuards';
+import { AutoBetLocksGrid } from './AutoBetLocksGrid';
 import { AutoBetPanel } from './AutoBetPanel';
 import { DataSyncPanel } from './DataSyncPanel';
+import { NoticeLine, type InlineNotice } from './fields';
 import { LlmProvidersPanel } from './LlmProvidersPanel';
 import { ProviderDiagnostics } from './ProviderDiagnostics';
-import {
-  buildProxyTextFromConfig,
-  parseProxyLinesFromText,
-  ProxySettingsPanel,
-} from './ProxySettingsPanel';
+import { buildProxyTextFromConfig, parseProxyLinesFromText, ProxySettingsPanel } from './ProxySettingsPanel';
 import { RiskAndLiveConfigFields } from './RiskAndLiveConfigFields';
 import { SystemOpsPanel } from './SystemOpsPanel';
 import { TelegramAndSessionPanel } from './TelegramAndSessionPanel';
 
 interface SettingsTabProps {
+  section: SettingsSection;
   status: SystemStatusResponse | null;
   autoBetStatus: AutoBetStatusResponse | null;
   refreshTick: number;
-  focusSection: string | null;
-  onFocusHandled: () => void;
   onConfigSaved: () => void;
 }
 
-export function SettingsTab({
-  status,
-  autoBetStatus,
-  refreshTick,
-  focusSection,
-  onFocusHandled,
-  onConfigSaved,
-}: SettingsTabProps) {
+function writable(config: AppConfig): ConfigPatch {
+  const { proxy_pool_status: _a, llm_fallback_configured: _b, llm_fallback_base_url: _c, ...rest } = config;
+  void _a;
+  void _b;
+  void _c;
+  return rest;
+}
+
+function changedKeys(draft: AppConfig, saved: AppConfig): string[] {
+  const a = writable(draft) as Record<string, unknown>;
+  const b = writable(saved) as Record<string, unknown>;
+  return Object.keys(a).filter((k) => k !== 'proxy_url' && k !== 'proxy_urls' && JSON.stringify(a[k]) !== JSON.stringify(b[k]));
+}
+
+const errText = (err: unknown, fallback: string) => (err instanceof Error ? err.message : fallback);
+
+export function SettingsTab({ section, status, autoBetStatus, refreshTick, onConfigSaved }: SettingsTabProps) {
   const [config, setConfig] = useState<AppConfig | null>(null);
+  const [saved, setSaved] = useState<AppConfig | null>(null);
   const [proxyText, setProxyText] = useState('');
+  const [loadError, setLoadError] = useState<string | null>(null);
   const [llmModelsMeta, setLlmModelsMeta] = useState<LlmModelsResponse | null>(null);
   const [usage, setUsage] = useState<AiUsageResponse | null>(null);
   const [loadingUsage, setLoadingUsage] = useState(false);
   const [saving, setSaving] = useState(false);
+  const [saveNotice, setSaveNotice] = useState<InlineNotice | null>(null);
+  const [diagNotice, setDiagNotice] = useState<InlineNotice | null>(null);
   const [testingAuth, setTestingAuth] = useState(false);
   const [checkingProvider, setCheckingProvider] = useState<ProviderName | null>(null);
-  const [notice, setNotice] = useState<string | null>(null);
-  const [error, setError] = useState<string | null>(null);
 
   const loadUsage = useCallback(() => {
     setLoadingUsage(true);
     api
       .getAiUsage()
-      .then((res) => setUsage(res))
+      .then(setUsage)
       .catch(() => {})
       .finally(() => setLoadingUsage(false));
   }, []);
 
   const loadLlmModels = useCallback(() => {
-    api
-      .getLlmModels()
-      .then((res) => setLlmModelsMeta(res))
-      .catch(() => {});
+    api.getLlmModels().then(setLlmModelsMeta).catch(() => {});
   }, []);
 
-  useEffect(() => {
+  const adoptSaved = useCallback((next: AppConfig) => {
+    setConfig(next);
+    setSaved(next);
+    setProxyText(buildProxyTextFromConfig(next));
+  }, []);
+
+  const loadConfig = useCallback(() => {
+    setLoadError(null);
     api
       .getConfig()
-      .then((res) => {
-        setConfig(res);
-        setProxyText(buildProxyTextFromConfig(res));
-      })
-      .catch((err) => setError(err instanceof Error ? err.message : 'Không thể tải cấu hình hệ thống'));
+      .then(adoptSaved)
+      .catch((err) => setLoadError(errText(err, 'Không tải được cấu hình')));
+  }, [adoptSaved]);
+
+  useEffect(() => {
+    loadConfig();
     loadLlmModels();
-  }, [loadLlmModels]);
+  }, [loadConfig, loadLlmModels]);
 
   useEffect(() => {
     loadUsage();
   }, [loadUsage, refreshTick]);
 
   useEffect(() => {
-    if (!focusSection) return;
-    const el = document.getElementById(focusSection);
-    if (el) {
-      el.scrollIntoView({ behavior: 'smooth', block: 'start' });
-      onFocusHandled();
-    }
-  }, [focusSection, config, onFocusHandled]);
+    setDiagNotice(null);
+  }, [section]);
+
+  const dirtyKeys = useMemo(() => (config && saved ? changedKeys(config, saved) : []), [config, saved]);
+  const proxyDirty = saved != null && proxyText !== buildProxyTextFromConfig(saved);
+  const dirtyCount = dirtyKeys.length + (proxyDirty ? 1 : 0);
 
   const patchLocalConfig = (patch: Partial<AppConfig>) => {
+    setSaveNotice(null);
     setConfig((prev) => (prev ? { ...prev, ...patch } : prev));
   };
 
-  const handlePoolStatusUpdated = (entries: ProxyPoolEntry[]) => {
-    setConfig((prev) => (prev ? { ...prev, proxy_pool_status: entries } : prev));
+  const mergeRuntime = (patch: Partial<AppConfig>) => {
+    setConfig((prev) => (prev ? { ...prev, ...patch } : prev));
+    setSaved((prev) => (prev ? { ...prev, ...patch } : prev));
+  };
+
+  const handlePoolStatusUpdated = (entries: ProxyPoolEntry[]) => mergeRuntime({ proxy_pool_status: entries });
+
+  const refreshRuntimeFields = () => {
+    api
+      .getConfig()
+      .then((latest) =>
+        mergeRuntime({
+          proxy_pool_status: latest.proxy_pool_status,
+          llm_fallback_configured: latest.llm_fallback_configured,
+          llm_fallback_base_url: latest.llm_fallback_base_url,
+        }),
+      )
+      .catch(() => {});
   };
 
   const handleDataSynced = (updated: AppConfig) => {
-    setConfig(updated);
-    setProxyText(buildProxyTextFromConfig(updated));
+    adoptSaved(updated);
     onConfigSaved();
     loadLlmModels();
     loadUsage();
   };
 
-  const persistConfig = async (customNotice?: string) => {
+  const save = async () => {
     if (!config) return;
     setSaving(true);
-    setNotice(null);
-    setError(null);
+    setSaveNotice(null);
     try {
-      const proxyLines = parseProxyLinesFromText(proxyText);
-      const {
-        proxy_pool_status: _poolStatus,
-        llm_fallback_configured: _fallbackConfigured,
-        llm_fallback_base_url: _fallbackBaseUrl,
-        ...writableFields
-      } = config;
-      void _poolStatus;
-      void _fallbackConfigured;
-      void _fallbackBaseUrl;
-
-      const payload: ConfigPatch = {
-        ...writableFields,
-        proxy_url: proxyLines[0] ?? '',
-        proxy_urls: proxyLines,
-      };
-      const updated = await api.updateConfig(payload);
-      setConfig(updated);
-      setProxyText(buildProxyTextFromConfig(updated));
-      if (customNotice) setNotice(customNotice);
+      const lines = parseProxyLinesFromText(proxyText);
+      const updated = await api.updateConfig({ ...writable(config), proxy_url: lines[0] ?? '', proxy_urls: lines });
+      adoptSaved(updated);
+      setSaveNotice({ ok: true, text: 'Đã lưu cấu hình.' });
       onConfigSaved();
       loadLlmModels();
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Lưu cấu hình thất bại');
-      throw err;
+      setSaveNotice({ ok: false, text: errText(err, 'Lưu cấu hình thất bại') });
     } finally {
       setSaving(false);
     }
   };
 
+  const discard = () => {
+    if (!saved) return;
+    setConfig(saved);
+    setProxyText(buildProxyTextFromConfig(saved));
+    setSaveNotice(null);
+  };
+
   const handleRefreshAuth = async () => {
     setTestingAuth(true);
-    setNotice(null);
-    setError(null);
+    setDiagNotice(null);
     try {
       await api.refreshAuth();
-      setNotice('Đã kiểm tra phiên đăng nhập Raybet và trạng thái tất cả nhà cung cấp.');
-      api
-        .getConfig()
-        .then((latest) => {
-          setConfig((prev) =>
-            prev
-              ? {
-                  ...prev,
-                  proxy_pool_status: latest.proxy_pool_status,
-                  llm_fallback_configured: latest.llm_fallback_configured,
-                  llm_fallback_base_url: latest.llm_fallback_base_url,
-                }
-              : latest,
-          );
-        })
-        .catch(() => {});
+      setDiagNotice({ ok: true, text: 'Đã kiểm tra phiên Raybet và mọi kết nối.' });
+      refreshRuntimeFields();
       onConfigSaved();
       loadUsage();
       loadLlmModels();
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Kiểm tra kết nối thất bại');
+      setDiagNotice({ ok: false, text: errText(err, 'Kiểm tra kết nối thất bại') });
     } finally {
       setTestingAuth(false);
     }
@@ -179,148 +184,134 @@ export function SettingsTab({
 
   const handleCheckProvider = async (provider: ProviderName) => {
     setCheckingProvider(provider);
-    setNotice(null);
-    setError(null);
+    setDiagNotice(null);
     try {
       const res = await api.checkSingleProvider(provider);
-      setNotice(
-        `Đã kiểm tra ${provider.toUpperCase()}: ${res.health.status.toUpperCase()} — ${res.health.message}`,
-      );
-      if (provider === 'raybet' || provider === 'lol_stats') {
-        api
-          .getConfig()
-          .then((latest) => {
-            setConfig((prev) =>
-              prev ? { ...prev, proxy_pool_status: latest.proxy_pool_status } : latest,
-            );
-          })
-          .catch(() => {});
-      }
+      setDiagNotice({ ok: res.health.status === 'healthy', text: `${provider.toUpperCase()}: ${res.health.message}` });
+      if (provider === 'raybet' || provider === 'lol_stats') refreshRuntimeFields();
       onConfigSaved();
-      if (provider === 'jev' || provider === 'llm') {
-        loadUsage();
-      }
-      if (provider === 'llm') {
-        loadLlmModels();
-      }
+      if (provider === 'jev' || provider === 'llm') loadUsage();
+      if (provider === 'llm') loadLlmModels();
     } catch (err) {
-      setError(err instanceof Error ? err.message : `Kiểm tra ${provider.toUpperCase()} thất bại`);
+      setDiagNotice({ ok: false, text: errText(err, `Kiểm tra ${provider.toUpperCase()} thất bại`) });
     } finally {
       setCheckingProvider(null);
     }
   };
 
+  const title = SETTINGS_SECTIONS.find((s) => s.id === section)?.label ?? 'Settings';
+
   if (!config) {
-    return (
-      <div className="rounded-xl border border-slate-800 bg-[#0e1622] p-10 text-center text-xs text-slate-400">
-        {error ? `Lỗi tải cấu hình: ${error}` : 'Đang tải cấu hình hệ thống...'}
-      </div>
+    return loadError ? (
+      <StateView kind="error" title="Không tải được cấu hình" detail={loadError} onRetry={loadConfig} />
+    ) : (
+      <StateView kind="loading" title="Đang tải cấu hình..." />
     );
   }
 
-  const primaryModels = llmModelsMeta?.available_models ?? [];
-  const fallbackModels = llmModelsMeta?.fallback_available_models ?? [];
-  const fallbackConfigured = Boolean(
-    config.llm_fallback_configured ?? llmModelsMeta?.fallback_configured ?? false,
-  );
-  const fallbackBaseUrl = config.llm_fallback_base_url || llmModelsMeta?.fallback_base_url || '';
-  const fallbackDefaultModel = llmModelsMeta?.fallback_current_model || '';
-
   return (
-    <div className="space-y-4">
-      <AutoBetPanel
-        config={config}
-        autoBetStatus={autoBetStatus}
-        onConfigPatch={patchLocalConfig}
-        onSaveAutoBet={() => persistConfig()}
-        onRefreshStatus={onConfigSaved}
-      />
+    <div className="grid gap-4 pb-4">
+      <header>
+        <p className="m-0 text-[13px] text-muted">Settings</p>
+        <h1 className="m-0 font-display text-[34px] font-extrabold italic leading-none">{title}</h1>
+      </header>
 
-      <TelegramAndSessionPanel
-        config={config}
-        onConfigPatch={patchLocalConfig}
-        onSaveTelegram={() => persistConfig()}
-        onCredentialsUpdated={onConfigSaved}
-      />
+      {section === 'autobet' && (
+        <>
+          <AutoBetPanel config={config} autoBetStatus={autoBetStatus} onConfigPatch={patchLocalConfig} />
+          <AutoBetLocksGrid config={config} status={autoBetStatus} onChange={patchLocalConfig} />
+          <AutoBetAdvancedGuards config={config} onChange={patchLocalConfig} />
+          <RiskAndLiveConfigFields config={config} onConfigPatch={patchLocalConfig} />
+        </>
+      )}
 
-      <div className="grid grid-cols-1 gap-4 xl:grid-cols-[1.2fr_0.8fr]">
-        <form
-          onSubmit={(e) => {
-            e.preventDefault();
-            void persistConfig('Đã lưu cấu hình LLM, Proxy & quản lý vốn thành công.').catch(() => {});
-          }}
-          className="space-y-4 rounded-xl border border-slate-800/90 bg-[#0e1622] p-5"
-        >
-          <div className="flex items-center justify-between border-b border-slate-800 pb-3">
-            <div className="flex items-center gap-2">
-              <Sliders className="h-4 w-4 text-cyan-400" />
-              <h2 className="text-sm font-bold text-white">Cấu Hình LLM, Proxy, Vốn Kelly &amp; Ngưỡng Tín Hiệu</h2>
-            </div>
-            <button
-              type="submit"
-              disabled={saving}
-              className="flex items-center gap-1.5 rounded-lg bg-cyan-500 px-4 py-1.5 text-xs font-bold text-slate-950 hover:bg-cyan-400 disabled:opacity-50"
-            >
-              <Save className="h-3.5 w-3.5" />
-              <span>{saving ? 'Đang lưu...' : 'Lưu Cấu Hình'}</span>
-            </button>
-          </div>
-
-          {notice && (
-            <div className="flex items-center gap-2 rounded-lg border border-emerald-500/40 bg-emerald-950/30 px-3 py-2 text-xs text-emerald-200">
-              <CheckCircle2 className="h-4 w-4 text-emerald-400" />
-              <span>{notice}</span>
-            </div>
-          )}
-          {error && (
-            <div className="rounded-lg border border-rose-500/40 bg-rose-950/30 px-3 py-2 text-xs text-rose-200">
-              {error}
-            </div>
-          )}
-
+      {section === 'llm' && (
+        <>
           <LlmProvidersPanel
             config={config}
-            primaryModels={primaryModels}
-            fallbackModels={fallbackModels}
-            fallbackConfigured={fallbackConfigured}
-            fallbackBaseUrl={fallbackBaseUrl}
-            fallbackDefaultModel={fallbackDefaultModel}
+            primaryModels={llmModelsMeta?.available_models ?? []}
+            fallbackModels={llmModelsMeta?.fallback_available_models ?? []}
+            fallbackConfigured={Boolean(config.llm_fallback_configured ?? llmModelsMeta?.fallback_configured ?? false)}
+            fallbackBaseUrl={config.llm_fallback_base_url || llmModelsMeta?.fallback_base_url || ''}
+            fallbackDefaultModel={llmModelsMeta?.fallback_current_model || ''}
             onConfigPatch={patchLocalConfig}
             onProviderTested={loadUsage}
           />
+          <AiUsagePanel usage={usage} loading={loadingUsage} onRefresh={loadUsage} />
+        </>
+      )}
 
-          <ProxySettingsPanel
-            config={config}
-            proxyText={proxyText}
-            onProxyTextChange={setProxyText}
-            onConfigPatch={patchLocalConfig}
-            onPoolStatusUpdated={handlePoolStatusUpdated}
-          />
-
-          <RiskAndLiveConfigFields config={config} onConfigPatch={patchLocalConfig} />
-        </form>
-
-        <ProviderDiagnostics
-          status={status}
-          testingAuth={testingAuth}
-          checkingProvider={checkingProvider}
-          onRefreshAuth={handleRefreshAuth}
-          onCheckProvider={(p) => void handleCheckProvider(p)}
+      {section === 'proxy' && (
+        <ProxySettingsPanel
+          config={config}
+          proxyText={proxyText}
+          onProxyTextChange={(t) => {
+            setSaveNotice(null);
+            setProxyText(t);
+          }}
+          onConfigPatch={patchLocalConfig}
+          onPoolStatusUpdated={handlePoolStatusUpdated}
         />
-      </div>
+      )}
 
-      <SystemOpsPanel
-        config={config}
-        saving={saving}
-        onConfigPatch={patchLocalConfig}
-        onSaveOps={() => persistConfig()}
-      />
+      {section === 'telegram' && (
+        <TelegramAndSessionPanel config={config} onConfigPatch={patchLocalConfig} onCredentialsUpdated={onConfigSaved} />
+      )}
 
-      <DataSyncPanel onSynced={handleDataSynced} />
+      {section === 'system' && (
+        <>
+          <div>
+            <NoticeLine notice={diagNotice} />
+            <ProviderDiagnostics
+              status={status}
+              testingAuth={testingAuth}
+              checkingProvider={checkingProvider}
+              onRefreshAuth={handleRefreshAuth}
+              onCheckProvider={(p) => void handleCheckProvider(p)}
+            />
+          </div>
+          <SystemOpsPanel config={config} onConfigPatch={patchLocalConfig} />
+          <DataSyncPanel onSynced={handleDataSynced} />
+        </>
+      )}
 
-      <div id="ai-usage-panel">
-        <AiUsagePanel usage={usage} loading={loadingUsage} onRefresh={loadUsage} />
-      </div>
+      {(dirtyCount > 0 || saveNotice) && (
+        <div
+          role="region"
+          aria-label="Lưu cấu hình"
+          className="sticky bottom-0 z-10 -mx-1 flex flex-wrap items-center justify-between gap-3 border-t border-line-2 bg-raise px-4 py-3 shadow-[0_-8px_24px_rgba(0,0,0,0.5)]"
+        >
+          <div className="min-w-0 text-[14px]">
+            {dirtyCount > 0 ? (
+              <p className="m-0">
+                <b className="num">{dirtyCount}</b> thay đổi chưa lưu.{' '}
+                <span className="text-muted">Lưu sẽ ghi mọi mục Settings, không riêng trang này.</span>
+              </p>
+            ) : (
+              saveNotice && (
+                <p role={saveNotice.ok ? 'status' : 'alert'} className={`m-0 ${saveNotice.ok ? 'text-fg' : 'text-live-text'}`}>
+                  {saveNotice.text}
+                </p>
+              )
+            )}
+            {dirtyCount > 0 && saveNotice && !saveNotice.ok && (
+              <p role="alert" className="m-0 text-live-text">
+                {saveNotice.text}
+              </p>
+            )}
+          </div>
+          {dirtyCount > 0 && (
+            <div className="flex gap-2">
+              <Button disabled={saving} onClick={discard}>
+                Hoàn tác
+              </Button>
+              <Button variant="primary" disabled={saving} onClick={save}>
+                {saving ? 'Đang lưu...' : 'Lưu thay đổi'}
+              </Button>
+            </div>
+          )}
+        </div>
+      )}
     </div>
   );
 }

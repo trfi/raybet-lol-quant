@@ -63,7 +63,11 @@ export function LiveModeConfirmModal({
         </p>
         {!backendAllowsLive && (
           <p className="m-0 border-l-2 border-live-text pl-3 text-[13.5px]">
-            Backend đang khóa <code>allow_live_execution</code>. Đơn LIVE vẫn bị chặn cho tới khi bạn bật nó trong Settings, mục Khóa vốn Auto-Bet.
+            Backend đang khóa <code>allow_live_execution</code>. Đơn LIVE vẫn bị chặn cho tới khi bạn bật nó trong{' '}
+            <a href="#/settings/autobet" onClick={cancel} className="font-semibold text-white underline underline-offset-4">
+              Settings, Khóa vốn Auto-Bet
+            </a>
+            .
           </p>
         )}
         <label htmlFor="live-confirm-input" className="mt-1 text-[14px] text-white">
