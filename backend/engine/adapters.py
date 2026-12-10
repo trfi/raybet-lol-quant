@@ -97,8 +97,8 @@ def coerce_match_input(raw_match: Any) -> EngineMatchInput:
         tournament=str(d.get("tournament") or d.get("tournament_name") or d.get("league_name") or ""),
         bo_format=0 if is_out and bo_raw is None else bo_num, is_outright=is_out,
         start_time=d.get("start_time"), team_a=str(ta), team_b=str(tb),
-        team_a_side_map1=str(d.get("team_a_side_map1") or "blue"), status=str(d.get("status") or "pre_match"),
-        markets=markets_out,
+        team_a_side_map1=str(d.get("team_a_side_map1") or "blue"), side_confirmed=bool(d.get("side_confirmed", False)),
+        status=str(d.get("status") or "pre_match"), markets=markets_out,
     )
 
 

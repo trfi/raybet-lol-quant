@@ -43,6 +43,7 @@ class EngineMatchInput(BaseModel):
     team_a: str
     team_b: str
     team_a_side_map1: str = "blue"
+    side_confirmed: bool = False
     status: str = "pre_match"
     markets: list[EngineMarketInput] = Field(default_factory=list)
 

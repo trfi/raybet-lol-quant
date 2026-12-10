@@ -30,6 +30,7 @@ _NUM_RE = re.compile(r"([+-]?\d+(?:\.\d+)?)")
 _SCORE_RE = re.compile(r"(\d)\s*[-:]\s*(\d)")
 _RACE_RE = re.compile(r"(?:đạt|được|first\s+to|race\s+to)\s*(\d+)\s*(?:mạng|kills?)", re.IGNORECASE)
 _MULTIWAY_RAW_OUTCOME = frozenset({"most_picked_champion", "most_banned_champion", "outright_winner"})
+_BARON_BUFF_TOKS = ("bua loi", "hand of baron", "hand_of_baron", "baron buff", "baron_buff", "members to gain", "members_to_gain", "nguoi nhan")
 
 
 def _fold(text: str) -> str:
@@ -60,6 +61,12 @@ def classify_market(
 
     if any(k in f or k in rt for k in ("chan le", "odd/even", "odd_even", "oddeven")):
         return ParsedMarketSpec(r_key, r_lbl, r_idx, "kills_odd_even", "prop", False)
+    if ("thuoc tinh" in f or "attribute" in f or "attribute" in rt) and ("rong" in f or "dragon" in f or "dragon" in rt):
+        return ParsedMarketSpec(r_key, r_lbl, r_idx, "dragon_attribute_rng", "prop", False)
+    if "hinh thai" in f or "baron's form" in f or "baron form" in f or "barons form" in f or "baron_s_form" in rt or "baron_form" in rt:
+        return ParsedMarketSpec(r_key, r_lbl, r_idx, "baron_form_rng", "prop", False)
+    if any(k in f or k in rt for k in _BARON_BUFF_TOKS):
+        return ParsedMarketSpec(r_key, r_lbl, r_idx, "baron_buff_prop", "prop", False)
 
     if rt == "most_picked_champion" or (("tuong" in f or "champion" in f) and ("chon nhieu nhat" in f or "most picked" in f)):
         return ParsedMarketSpec(r_key, r_lbl, r_idx, "most_picked_champion", champ_cat, True)
@@ -142,7 +149,7 @@ def parse_selection(
     explicit_line: float | None = None, selection_index: int = 0,
 ) -> ParsedSelectionSpec:
     raw = (selection_name or "").strip()
-    f = _fold(raw)
+    f, fa, fb = _fold(raw), _fold(team_a), _fold(team_b)
     if spec.market_type == "kills_odd_even":
         return ParsedSelectionSpec(outcome_key="odd" if ("odd" in f or "le" in f) else "even", line=None)
     if spec.market_type in _MULTIWAY_RAW_OUTCOME:
@@ -154,7 +161,6 @@ def parse_selection(
             return ParsedSelectionSpec(outcome_key="no", line=None)
     if spec.market_type == "exact_map_score" and (sm := _SCORE_RE.search(raw)):
         s1, s2 = int(sm.group(1)), int(sm.group(2))
-        fa, fb = _fold(team_a), _fold(team_b)
         pos_a, pos_b = (f.find(fa) if fa else -1), (f.find(fb) if fb else -1)
         if pos_b != -1 and (pos_a == -1 or pos_b < pos_a):
             s1, s2 = s2, s1
@@ -167,9 +173,15 @@ def parse_selection(
             return ParsedSelectionSpec(outcome_key="under", line=line, target_team=spec.target_team)
         return ParsedSelectionSpec(outcome_key="over" if selection_index == 0 else "under", line=line, target_team=spec.target_team)
 
-    side = _identify_team(raw, team_a, team_b, selection_index)
     matches = _NUM_RE.findall(raw)
     line = explicit_line if explicit_line is not None else (float(matches[-1]) if matches else None)
+    if f not in {fa, fb}:
+        if "蓝方" in raw or f in {"blue", "blue side", "ben xanh", "doi xanh"} or any(k in f for k in ("blue side", "ben xanh", "doi xanh")):
+            return ParsedSelectionSpec(outcome_key="blue", line=line, target_team="blue")
+        if "红方" in raw or f in {"red", "red side", "ben do", "doi do"} or any(k in f for k in ("red side", "ben do", "doi do")):
+            return ParsedSelectionSpec(outcome_key="red", line=line, target_team="red")
+
+    side = _identify_team(raw, team_a, team_b, selection_index)
     return ParsedSelectionSpec(outcome_key=side, line=line, target_team=side)
 
 
@@ -177,15 +189,11 @@ def _match_team_prefix(text: str, team_a: str, team_b: str) -> str:
     ft, fa, fb = _fold(text), _fold(team_a), _fold(team_b)
     if fa and (ft.startswith(fa + " ") or f" {fa} " in ft):
         return "A"
-    if fb and (ft.startswith(fb + " ") or f" {fb} " in ft):
-        return "B"
-    return ""
+    return "B" if (fb and (ft.startswith(fb + " ") or f" {fb} " in ft)) else ""
 
 
 def _identify_team(text: str, team_a: str, team_b: str, idx: int) -> str:
     ft, fa, fb = _fold(text), _fold(team_a), _fold(team_b)
     if fa and fa in ft and (not fb or fb not in ft or ft.find(fa) <= ft.find(fb)):
         return "A"
-    if fb and fb in ft:
-        return "B"
-    return "A" if idx == 0 else "B"
+    return "B" if (fb and fb in ft) else ("A" if idx == 0 else "B")

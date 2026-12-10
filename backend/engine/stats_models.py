@@ -4,47 +4,24 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 from backend.engine.count_models import (
-    MapKillDistribution,
-    build_map_kill_distribution,
-    eb_shrink,
-    max_player_stat_over_prob,
-    nb_over_prob,
-    nb_pmf_grid,
-    pre_10m_kills_over_prob,
-    race_to_k_joint,
-    support_total_kills_over_prob,
-    surviving_champions_over_prob,
+    MapKillDistribution, build_map_kill_distribution, eb_shrink, max_player_stat_over_prob,
+    nb_over_prob, nb_pmf_grid, pre_10m_kills_over_prob, race_to_k_joint,
+    support_total_kills_over_prob, surviving_champions_over_prob,
 )
 from backend.engine.market_classifier import ParsedMarketSpec, ParsedSelectionSpec, classify_market, parse_selection
 from backend.engine.objective_models import (
-    dragon_soul_prob,
-    evaluate_champion_or_outright_market,
-    first_baron_prob_a,
-    first_dragon_prob_a,
-    game_duration_over_prob,
-    total_barons_over_prob,
-    total_dragons_over_prob,
-    total_inhibitors_over_prob,
-    total_towers_over_prob,
-    tower_handicap_prob,
+    dragon_soul_prob, evaluate_champion_or_outright_market, first_baron_prob_a, first_dragon_prob_a,
+    game_duration_over_prob, total_barons_over_prob, total_dragons_over_prob,
+    total_inhibitors_over_prob, total_towers_over_prob, tower_handicap_prob,
 )
 from backend.engine.schemas import EngineMarketInput, EngineMatchInput, MatchQuantitativeContext
 from backend.engine.series_models import (
-    SeriesProjection,
-    compute_neutral_map_prob,
-    compute_side_map_probs,
-    logit,
-    project_series,
-    sigmoid,
+    SeriesProjection, compute_neutral_map_prob, compute_side_map_probs, logit, project_series, sigmoid,
 )
 
 _CHAMP_OR_OUTRIGHT_TYPES = frozenset({
-    "most_picked_champion",
-    "most_banned_champion",
-    "champion_pick_ou",
-    "champion_ban_ou",
-    "unique_champions_ou",
-    "outright_winner",
+    "most_picked_champion", "most_banned_champion", "champion_pick_ou",
+    "champion_ban_ou", "unique_champions_ou", "outright_winner",
 })
 
 
@@ -64,11 +41,21 @@ def build_match_stat_bundle(match: EngineMatchInput, ctx: MatchQuantitativeConte
     return MatchStatBundle(series=series, map_kills=map_kills)
 
 
+def _resolve_side_key(outcome_key: str, round_index: int, match: EngineMatchInput) -> str | None:
+    if outcome_key not in {"blue", "red"}:
+        return outcome_key
+    if not match.side_confirmed:
+        return None
+    if round_index == 1 or (round_index == 0 and match.bo_format == 1):
+        a_is_blue = match.team_a_side_map1.lower().startswith("b")
+        if outcome_key == "blue":
+            return "A" if a_is_blue else "B"
+        return "B" if a_is_blue else "A"
+    return None
+
+
 def evaluate_market_stat_probs(
-    market: EngineMarketInput,
-    match: EngineMatchInput,
-    ctx: MatchQuantitativeContext,
-    bundle: MatchStatBundle,
+    market: EngineMarketInput, match: EngineMatchInput, ctx: MatchQuantitativeContext, bundle: MatchStatBundle,
 ) -> tuple[ParsedMarketSpec, list[ParsedSelectionSpec], list[float | None]]:
     spec = classify_market(market.market_name, market.round_label, match.team_a, match.team_b, market.raw_market_type)
     sel_specs = [parse_selection(sel.name, spec, match.team_a, match.team_b, sel.line, idx) for idx, sel in enumerate(market.selections)]
@@ -81,7 +68,7 @@ def evaluate_market_stat_probs(
         r_idx = spec.round_index if spec.round_index in bundle.map_kills else 1
         kill_dist = bundle.map_kills[r_idx]
         p_map_a = bundle.series.map_win_probs_a.get(r_idx, bundle.series.neutral_map_prob_a)
-        raw_probs = [_score_single_selection(spec, s_spec, ctx, bundle, kill_dist, p_map_a) for s_spec in sel_specs]
+        raw_probs = [_score_single_selection(spec, s_spec, match, ctx, bundle, kill_dist, p_map_a) for s_spec in sel_specs]
 
     if any(p is None for p in raw_probs):
         return spec, sel_specs, [None for _ in sel_specs]
@@ -93,14 +80,14 @@ def evaluate_market_stat_probs(
 
 
 def _score_single_selection(
-    m_spec: ParsedMarketSpec,
-    s_spec: ParsedSelectionSpec,
-    ctx: MatchQuantitativeContext,
-    bundle: MatchStatBundle,
-    kill_dist: MapKillDistribution,
-    p_map_a: float,
+    m_spec: ParsedMarketSpec, s_spec: ParsedSelectionSpec, match: EngineMatchInput,
+    ctx: MatchQuantitativeContext, bundle: MatchStatBundle, kill_dist: MapKillDistribution, p_map_a: float,
 ) -> float | None:
-    mt, key, line = m_spec.market_type, s_spec.outcome_key, s_spec.line
+    mt, line = m_spec.market_type, s_spec.line
+    resolved_key = _resolve_side_key(s_spec.outcome_key, m_spec.round_index, match)
+    if resolved_key is None:
+        return None
+    key = resolved_key
 
     if mt == "match_winner":
         return bundle.series.match_win_prob_a if key == "A" else bundle.series.match_win_prob_b

@@ -38,6 +38,11 @@ def _iso_now() -> str:
     return datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
 
 
+def _resolve_validated_token_ttl_sec(session: RaybetSessionState) -> int | None:
+    ttl = estimate_token_ttl_sec(session)
+    return ttl if (ttl is not None and ttl > 0) else None
+
+
 class RaybetAuthManager:
     def __init__(
         self,
@@ -150,7 +155,6 @@ async def check_session_health(
     http_client: httpx.AsyncClient | None = None,
 ) -> dict[str, Any]:
     mgr = RaybetAuthManager(data_dir=data_dir, proxy_url=proxy_url)
-    ttl = estimate_token_ttl_sec(mgr.session)
     if not mgr.session.has_credentials:
         return {
             "username": mgr.session.username or "",
@@ -168,7 +172,7 @@ async def check_session_health(
     client = http_client or httpx.AsyncClient(proxy=proxy_url or None, timeout=15.0, headers=_HTTP_HEADERS)
     try:
         profile = await mgr.ensure_authenticated(client)
-        ttl = estimate_token_ttl_sec(mgr.session)
+        ttl = _resolve_validated_token_ttl_sec(mgr.session)
         return {
             "username": profile.username,
             "balance_k": profile.balance_k,
@@ -255,7 +259,7 @@ async def update_raybet_credentials(
         "balance_k": profile.balance_k,
         "currency": "VND_K",
         "session_valid": True,
-        "token_expires_in_sec": estimate_token_ttl_sec(mgr.session),
+        "token_expires_in_sec": _resolve_validated_token_ttl_sec(mgr.session),
         "user_token_expired": False,
         "captcha_required": False,
         "credential_source": "disk:localStorage.json",

@@ -1,5 +1,8 @@
 from __future__ import annotations
 
+import base64
+import json
+import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
@@ -15,7 +18,7 @@ from backend.config import get_config_store
 from backend.db.engine import close_db, get_session, init_db
 from backend.db.models import AutoBetDecisionRecord, BetLedgerRecord
 from backend.db.repository import add_market_snapshots, replace_match_predictions, upsert_match
-from backend.providers.raybet import RaybetClient, normalize_match_detail
+from backend.providers.raybet import RaybetClient, check_session_health, normalize_match_detail
 from backend.providers.raybet.i18n_catalog import map_stage_to_round, resolve_market_type_and_category
 from backend.scheduler.normalizer import extract_historical_api_payload, extract_match_fields
 from backend.scheduler.steam_detector import build_telegram_steam_batch, classify_steam_movement, clear_steam_cache, detect_steam_moves
@@ -57,8 +60,7 @@ def test_objective_champion_and_outright_market_normalization() -> None:
     assert map_stage_to_round("outright") == ("outright", "Chung cuộc")
 
     raw_outright: dict[str, Any] = {
-        "id": 990001, "game_id": 70, "status": 1, "match_type": 5, "tournament_id": 555,
-        "tournament_short_name": "Worlds 2026", "start_time": "2026-10-15 18:00:00",
+        "id": 990001, "game_id": 70, "status": 1, "match_type": 5, "tournament_id": 555, "tournament_short_name": "Worlds 2026", "start_time": "2026-10-15 18:00:00",
         "team": [{"team_id": 101, "team_short_name": "T1", "pos": 1}, {"team_id": 102, "team_short_name": "Gen.G", "pos": 2}, {"team_id": 103, "team_short_name": "BLG", "pos": 3}],
         "odds": [
             {"id": 1, "odds_group_id": 901, "match_stage": "final", "group_short_name": "Tournament Winner", "tag": "o.select", "team_id": 101, "name": "T1", "value": "", "odds": "3.10", "status": 1, "bet_limit": [10, 500]},
@@ -68,44 +70,28 @@ def test_objective_champion_and_outright_market_normalization() -> None:
     }
     detail = normalize_match_detail(raw_outright, exrate=0.30)
     assert (detail.bo_type, detail.bo_format, detail.team_a, detail.team_b) == (0, "OUTRIGHT", "Worlds 2026", "Chung cuộc")
-    assert {m.market_type for m in detail.markets} == {"outright_winner", "most_picked_champion"}
-    assert all((m.round_key, m.round_label) == ("outright", "Chung cuộc") for m in detail.markets)
+    assert {m.market_type for m in detail.markets} == {"outright_winner", "most_picked_champion"} and all((m.round_key, m.round_label) == ("outright", "Chung cuộc") for m in detail.markets)
     assert {s.name_vi for s in next(m for m in detail.markets if m.market_type == "outright_winner").selections} == {"T1", "Gen.G"}
 
 
 @pytest.mark.asyncio
 async def test_client_outright_fetch_merge_and_graceful_fallback(tmp_path: Path) -> None:
-    regular = {
-        "id": 1001, "game_id": 70, "status": 1, "round": "bo3", "tournament_short_name": "LCK",
-        "start_time": "2026-12-09 17:00:00",
-        "team": [{"team_id": 1, "team_short_name": "T1", "pos": 1}, {"team_id": 2, "team_short_name": "KT", "pos": 2}],
-        "odds": [{"id": 11, "odds_group_id": 1, "match_stage": "final", "group_short_name": "Winner", "tag": "win", "team_id": 1, "odds": "1.60", "status": 1}],
-    }
-    outright = {
-        "id": 2001, "game_id": 70, "status": 1, "tournament_short_name": "Worlds 2026", "team": [],
-        "odds": [{"id": 21, "odds_group_id": 2, "match_stage": "final", "group_short_name": "Outright Winner", "tag": "o.select", "team_id": 0, "name": "T1", "value": "T1", "odds": "3.20", "status": 1}],
-    }
+    regular = {"id": 1001, "game_id": 70, "status": 1, "round": "bo3", "tournament_short_name": "LCK", "start_time": "2026-12-09 17:00:00", "team": [{"team_id": 1, "team_short_name": "T1", "pos": 1}, {"team_id": 2, "team_short_name": "KT", "pos": 2}], "odds": [{"id": 11, "odds_group_id": 1, "match_stage": "final", "group_short_name": "Winner", "tag": "win", "team_id": 1, "odds": "1.60", "status": 1}]}
+    outright = {"id": 2001, "game_id": 70, "status": 1, "tournament_short_name": "Worlds 2026", "team": [], "odds": [{"id": 21, "odds_group_id": 2, "match_stage": "final", "group_short_name": "Outright Winner", "tag": "o.select", "team_id": 0, "name": "T1", "value": "T1", "odds": "3.20", "status": 1}]}
     fail_outright = False
-
     def handler(req: httpx.Request) -> httpx.Response:
         if req.url.path == "/v2/match":
             mt = int(req.url.params.get("match_type") or 0)
             if mt == 2:
                 return httpx.Response(200, json={"code": 200, "result": [regular]})
-            if mt == 5:
-                return httpx.Response(200, json={"code": 500, "desc": "unsupported"} if fail_outright else {"code": 200, "result": [outright]})
-            return httpx.Response(200, json={"code": 200, "result": []})
+            return httpx.Response(200, json=({"code": 500, "desc": "unsupported"} if fail_outright else {"code": 200, "result": [outright]}) if mt == 5 else {"code": 200, "result": []})
         if req.url.path == "/v2/odds":
             return httpx.Response(200, json={"code": 200, "result": regular if req.url.params.get("match_id") == "1001" else outright})
-        if req.url.path == "/v2/currency":
-            return httpx.Response(200, json={"code": 200, "result": {"VND(K)": {"exrate": "0.30"}}})
-        return httpx.Response(200, json={"code": 200, "result": {}})
-
+        return httpx.Response(200, json={"code": 200, "result": {"VND(K)": {"exrate": "0.30"}} if req.url.path == "/v2/currency" else {}})
     async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as http:
         client = RaybetClient(data_dir=tmp_path, http_client=http)
         merged = await client.get_prematch_lol_matches(include_outrights=True)
-        assert [m.match_id for m in merged] == ["1001", "2001"]
-        assert (merged[1].bo_type, merged[1].bo_format) == (0, "OUTRIGHT")
+        assert [m.match_id for m in merged] == ["1001", "2001"] and (merged[1].bo_type, merged[1].bo_format) == (0, "OUTRIGHT")
         assert [m.match_id for m in await client.get_prematch_lol_matches(include_outrights=False)] == ["1001"]
         fail_outright = True
         assert [m.match_id for m in await client.get_prematch_lol_matches(include_outrights=True)] == ["1001"]
@@ -115,19 +101,14 @@ def test_scheduler_normalizer_outright_bo_type_and_meta_passthrough() -> None:
     assert extract_match_fields({"match_id": "o1", "bo_type": 0, "bo_format": "OUTRIGHT"})["bo_type"] == 0
     assert extract_match_fields({"match_id": "o2", "bo_format": "OUTRIGHT"})["bo_type"] == 0
     assert extract_match_fields({"match_id": "m1", "bo_type": 5, "bo_format": "BO5"})["bo_type"] == 5
-
     fake_ctx = SimpleNamespace(
         data_reliability=0.88, is_low_data_warning=False, prop_reliability=0.52,
-        tournament_meta={"patch_version": "16.18", "stage": "early_swiss_group"},
-        champion_meta={"sample_games": 14, "top_picks": [{"champion": "Azir"}]},
-        team_a={"name": "T1"}, team_b={"name": "BLG"},
-        to_api_historical_stats=lambda: {"data_reliability": 0.88},
+        tournament_meta={"patch_version": "16.18", "stage": "early_swiss_group"}, champion_meta={"sample_games": 14, "top_picks": [{"champion": "Azir"}]},
+        team_a={"name": "T1"}, team_b={"name": "BLG"}, to_api_historical_stats=lambda: {"data_reliability": 0.88},
     )
     payload, rel, low = extract_historical_api_payload(fake_ctx)
-    assert rel == pytest.approx(0.88) and low is False
-    assert payload["prop_reliability"] == pytest.approx(0.52)
-    assert payload["tournament_meta"]["patch_version"] == "16.18"
-    assert payload["champion_meta"]["sample_games"] == 14
+    assert rel == pytest.approx(0.88) and low is False and payload["prop_reliability"] == pytest.approx(0.52)
+    assert payload["tournament_meta"]["patch_version"] == "16.18" and payload["champion_meta"]["sample_games"] == 14
 
 
 @pytest.mark.asyncio
@@ -168,12 +149,8 @@ async def test_autobet_prop_reliability_min_gate_and_outright_skip(isolated_db: 
 async def test_steam_sharp_vs_public_brand_drift_classification(isolated_db: Path) -> None:
     assert classify_steam_movement(selection_name="T1", old_prob=0.60, delta_prob_pct=5.4, window_min=30) == "public_brand_drift"
     assert classify_steam_movement(selection_name="Gen.G -1.5", old_prob=0.55, delta_prob_pct=6.4, window_min=20) == "public_brand_drift"
-    assert classify_steam_movement(selection_name="T1", old_prob=0.60, delta_prob_pct=6.5, window_min=30) == "sharp_steam"
-    assert classify_steam_movement(selection_name="T1", old_prob=0.60, delta_prob_pct=5.4, window_min=15) == "sharp_steam"
-    assert classify_steam_movement(selection_name="T1", old_prob=0.40, delta_prob_pct=5.4, window_min=30) == "sharp_steam"
-    assert classify_steam_movement(selection_name="T1", old_prob=0.65, delta_prob_pct=-5.4, window_min=30) == "sharp_steam"
-    assert classify_steam_movement(selection_name="OIG", old_prob=0.60, delta_prob_pct=5.4, window_min=30) == "sharp_steam"
-
+    for name, prob, dp, wm in [("T1", 0.60, 6.5, 30), ("T1", 0.60, 5.4, 15), ("T1", 0.40, 5.4, 30), ("T1", 0.65, -5.4, 30), ("OIG", 0.60, 5.4, 30)]:
+        assert classify_steam_movement(selection_name=name, old_prob=prob, delta_prob_pct=dp, window_min=wm) == "sharp_steam"
     now = datetime.now(timezone.utc)
     async with get_session() as session:
         await add_market_snapshots(session, [
@@ -182,8 +159,30 @@ async def test_steam_sharp_vs_public_brand_drift_classification(isolated_db: Pat
         ])
         await session.flush()
         alerts = await detect_steam_moves(session, "m_brand", threshold_pct=5.0, window_min=30, match_label="T1 vs KT", now_utc=now)
-        assert len(alerts) == 1
-        assert alerts[0].movement_classification == "public_brand_drift"
-        assert alerts[0].to_dict()["movement_classification"] == "public_brand_drift"
+        assert len(alerts) == 1 and alerts[0].movement_classification == "public_brand_drift" and alerts[0].to_dict()["movement_classification"] == "public_brand_drift"
         batch = build_telegram_steam_batch(alerts, data_reliability=0.85)
         assert len(batch) == 1 and "Brand Tax" in batch[0].user_context_tag
+
+
+@pytest.mark.asyncio
+async def test_session_health_ttl_never_zero_when_live_auth_valid(tmp_path: Path) -> None:
+    def _jwt(exp_ts: int) -> str:
+        b = base64.urlsafe_b64encode(json.dumps({"exp": exp_ts}).encode()).decode().rstrip("=")
+        return f"eyJhbGciOiJIUzI1NiJ9.{b}.sig"
+
+    expired_jwt, fresh_jwt = _jwt(int(time.time()) - 600), _jwt(int(time.time()) + 3600)
+    (tmp_path / "localStorage.json").write_text(json.dumps({"rb.deviceId": "d1", "socketCluster.authToken": expired_jwt, "userToken": json.dumps({"token": "m_tok", "JWT": "opaque_valid_jwt"})}), encoding="utf-8")
+    def handler(req: httpx.Request) -> httpx.Response:
+        if req.url.path == "/v2/user":
+            if expired_jwt in req.headers.get("Authorization", ""):
+                return httpx.Response(200, json={"code": 401, "desc": "expired"})
+            return httpx.Response(200, json={"code": 200, "result": {"id": 1, "username": "u1", "balance": "150.00"}})
+        if req.url.path == "/user/gameUrl":
+            return httpx.Response(200, json={"result": 0, "data": {"url": f"https://www.rbvn6.com/?payload={fresh_jwt}"}})
+        return httpx.Response(404)
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as http:
+        h_opaque = await check_session_health(data_dir=tmp_path, http_client=http)
+        assert h_opaque["session_valid"] is True and h_opaque["token_expires_in_sec"] is None
+        (tmp_path / "localStorage.json").write_text(json.dumps({"rb.deviceId": "d1", "socketCluster.authToken": expired_jwt, "userToken": json.dumps({"token": "m_tok", "JWT": expired_jwt})}), encoding="utf-8")
+        h_refreshed = await check_session_health(data_dir=tmp_path, http_client=http)
+        assert h_refreshed["session_valid"] is True and (h_refreshed["token_expires_in_sec"] or 0) > 3000
