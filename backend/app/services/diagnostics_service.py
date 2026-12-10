@@ -8,6 +8,13 @@ from typing import Any
 from sqlalchemy import case, desc, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from backend.app.services.diagnostics_meta import (
+    aggregate_actionable_unmodeled_markets,
+    aggregate_active_meta_radar,
+    aggregate_quant_family_clv,
+    aggregate_raybet_schema_discovery,
+    aggregate_settlement_health,
+)
 from backend.db.models import (
     AutoBetDecisionRecord,
     BetLedgerRecord,
@@ -264,4 +271,9 @@ async def get_daily_review_diagnostics(
         "market_snapshots_stats": await _aggregate_market_snapshots_stats(session, cutoff_24h),
         "unmodelable_markets_sample": await _aggregate_unmodelable_markets_sample(session),
         "bets_totals": await _aggregate_bets_totals(session, cutoff_bets),
+        "actionable_unmodeled_markets": await aggregate_actionable_unmodeled_markets(session),
+        "active_meta_radar": await aggregate_active_meta_radar(session),
+        "settlement_health": await aggregate_settlement_health(session, now),
+        "quant_family_clv": await aggregate_quant_family_clv(session, cutoff_bets),
+        "raybet_schema_discovery": await aggregate_raybet_schema_discovery(session, scrub_sensitive_text),
     }

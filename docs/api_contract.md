@@ -65,7 +65,7 @@ Reads or updates SQLite runtime settings. Masked secret fields (`proxy_url`, `pr
 - POST /api/system/backup: Triggers online SQLite `.backup` + `PRAGMA optimize` (pruning backups > 7 days); returns `{ ok, backup_path, filename, size_bytes, pruned_count, created_at, message }`.
 
 ### GET /api/diagnostics/daily-review
-Auth-protected (`401` when `DASHBOARD_PASSWORD` is active). Query param: `days` (int, default `30`, `1`-`90`). All `error_message` / `reason_vi` strings are secret-scrubbed.
+Auth-protected (`401` when `DASHBOARD_PASSWORD` is active). Query param: `days` (int, default `30`, `1`-`90`). All `error_message`, `reason_vi`, and wire/i18n discovery strings are secret-scrubbed (`scrub_sensitive_text`).
 
 ```json
 {
@@ -75,13 +75,43 @@ Auth-protected (`401` when `DASHBOARD_PASSWORD` is active). Query param: `days` 
   "autobet_decisions_24h": { "total": 94, "by_outcome": { "placed": 6, "skipped": 82, "blocked": 6 }, "top_skip_block_reasons": [{ "reason_vi": "Bỏ qua do độ tin cậy dữ liệu thấp (15% < 40%)", "count": 48, "outcome": "skipped" }] },
   "market_snapshots_stats": { "total_rows": 14820, "rows_24h": 1240, "opening_count": 3100, "closing_count": 2840 },
   "unmodelable_markets_sample": [{ "market_type": "exotic_prop", "market_name_vi": "Kèo phụ khác", "count": 14 }],
+  "actionable_unmodeled_markets": [{ "market_type": "unknown_prop", "market_name_vi": "Mục tiêu mới", "count": 6 }],
   "bets_totals": {
     "live": { "total": 42, "settled": 38, "pending": 4, "won": 25, "lost": 12, "void": 1 },
     "dry_run": { "total": 265, "settled": 240, "pending": 25, "won": 162, "lost": 74, "void": 4 },
     "all": { "total": 307, "settled": 278, "pending": 29 }
+  },
+  "active_meta_radar": {
+    "total_active_matches": 8, "outright_count": 1, "locked_patch_count": 6, "unknown_patch_count": 2,
+    "stage_counts": { "early_swiss_group": 5, "knockout_playoffs": 3 },
+    "avg_main_reliability": 0.81, "avg_prop_reliability": 0.56,
+    "unknown_patch_tournaments": ["Regional Qualifier"],
+    "cold_start_matches": [{ "match_id": "901283", "tournament_name": "Worlds", "match_label": "T1 vs BLG", "main_reliability": 0.85, "prop_reliability": 0.36 }]
+  },
+  "settlement_health": {
+    "total_pending_count": 1, "outright_pending_count": 1, "stale_regular_pending_count": 0,
+    "stale_regular_pending_items": [{ "bet_id": "bet_1", "match_label": "A vs B", "market_name_vi": "Đội thắng", "mode": "dry_run", "placed_at": "2026-12-08T10:00:00Z", "hours_pending": 19.5 }]
+  },
+  "quant_family_clv": {
+    "by_family": { "main_series": {}, "kill_player_props": {}, "duration_objectives": {}, "champion_outright": {} },
+    "by_round_band": { "full_series": {}, "early_maps_r1_r2": {}, "fearless_late_r3_r5": {}, "outright": {} },
+    "by_vig_band": { "normal_vig_le_7_5": {}, "high_vig_gt_7_5": {}, "unknown_vig": {} },
+    "by_bo_format": { "bo1": {}, "bo3_bo5": {}, "outright": {} }
+  },
+  "raybet_schema_discovery": {
+    "exotic_and_outright_wire_samples": [{ "match_id": "901999", "tournament_name": "Worlds", "bo_type": 0, "odds_group_id": 44900, "tag": "o.select", "round_key": "outright", "round_label": "Chung cuộc", "market_name_en": "Tournament Winner", "market_name_vi": "Đội vô địch", "resolved_market_type": "outright_winner", "has_stat_prob": false, "selection_count": 8, "sample_selections": [{ "raw_name": "T1", "raw_value": "T1", "name_vi": "T1", "line": null, "side": "", "team_id": 101, "decimal_odds": 3.4 }] }],
+    "unresolved_champion_selections": [{ "tournament_name": "Worlds", "market_name_en": "Most Picked Champion", "market_type": "most_picked_champion", "raw_name": "Aurora", "name_vi": "Aurora" }],
+    "unmapped_i18n_lol_templates": [{ "en_key": "Voidgrubs Slain", "vi_value": "Số Sâu Hư Không bị hạ" }]
   }
 }
 ```
+
+Additive diagnostics field notes:
+- `actionable_unmodeled_markets`: Top 20 unmodeled market pairs (`stat_prob IS NULL`), excluding intentional `kills_odd_even`.
+- `active_meta_radar`: Summarizes active `pre_match` patch lock coverage, stage distribution, mean `main_reliability` vs `prop_reliability`, up to 10 `unknown_patch_tournaments`, and up to 10 `cold_start_matches` (`main_rel >= 0.50` while `prop_rel < 0.45`).
+- `settlement_health`: Separates pending `outright` futures from stale regular bets (`> 12h` post-`start_time` or `> 18h` post-`placed_at`), listing up to 10 `stale_regular_pending_items`.
+- `quant_family_clv`: Unbounded window aggregation over non-cancelled bets; each bucket contains `{ decided, won, lost, hit_rate, staked_k, profit_k, roi_pct, avg_clv_pct, clv_samples, brier_score }`.
+- `raybet_schema_discovery`: Captures up to 15 unique exotic/outright wire templates (`exotic_and_outright_wire_samples`, up to 5 `sample_selections` each), up to 20 `unresolved_champion_selections`, and up to 30 `unmapped_i18n_lol_templates` from `get_cached_i18n_vi()`.
 
 ---
 

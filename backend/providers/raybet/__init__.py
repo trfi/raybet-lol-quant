@@ -21,6 +21,7 @@ from backend.providers.raybet.client import (
     RaybetClient,
     fetch_outright_lol_matches,
     fetch_prematch_lol_matches,
+    get_cached_i18n_vi,
 )
 from backend.providers.raybet.credentials import persist_session_to_disk
 from backend.providers.raybet.market_normalizer import normalize_match_detail
@@ -83,6 +84,7 @@ __all__ = [
     "fetch_bet_settlements",
     "fetch_outright_lol_matches",
     "fetch_prematch_lol_matches",
+    "get_cached_i18n_vi",
     "get_selection_preview",
     "load_session_from_disk",
     "normalize_match_detail",

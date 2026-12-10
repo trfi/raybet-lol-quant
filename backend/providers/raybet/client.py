@@ -25,6 +25,11 @@ from backend.providers.raybet.models import (
 from backend.proxy_pool import get_proxy_pool, is_proxy_error
 
 _VN_TZ = timezone(timedelta(hours=7))
+_LAST_I18N_VI: dict[str, str] = {}
+
+
+def get_cached_i18n_vi() -> dict[str, str]:
+    return dict(_LAST_I18N_VI)
 _DEFAULT_HEADERS = {
     "User-Agent": (
         "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
@@ -218,6 +223,9 @@ class RaybetClient:
             mapping = {}
         if target_lang == self.lang:
             self._i18n_cache = mapping
+        if mapping and str(target_lang).lower().startswith("vi"):
+            _LAST_I18N_VI.clear()
+            _LAST_I18N_VI.update(mapping)
         return mapping
 
     async def get_matches(
