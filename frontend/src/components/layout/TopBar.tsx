@@ -1,84 +1,79 @@
 import { useEffect, useState } from 'react';
-import {
-  Activity,
-  AlertTriangle,
-  Bot,
-  Coins,
-  Cpu,
-  Database,
-  KeyRound,
-  LogOut,
-  Play,
-  RefreshCw,
-  ShieldAlert,
-  ShieldCheck,
-  Sparkles,
-  Wallet,
-} from 'lucide-react';
-import type { AutoBetStatusResponse, BetMode, PipelineEvent, ProviderHealth, SystemStatusResponse } from '../../types/api';
+import type { BetMode, PipelineEvent, ProviderHealth, SystemStatusResponse } from '../../types/api';
 import { formatCountdown, formatK, formatShortTime, formatUsd } from '../../utils/format';
+import { LogOutIcon, MenuIcon, RefreshIcon } from '../ui/icons';
 
 interface TopBarProps {
   status: SystemStatusResponse | null;
-  autoBetStatus: AutoBetStatusResponse | null;
   betMode: BetMode;
   pipelineEvent: PipelineEvent | null;
   scanning: boolean;
   aiTotalCostUsd: number | null;
   authRequired: boolean;
-  onOpenAiUsage: () => void;
-  onOpenAutoBet: () => void;
-  onOpenSessionUpdater: () => void;
+  navOpen: boolean;
+  onToggleNav: () => void;
   onLogout: () => void;
   onRequestModeSwitch: (nextMode: BetMode) => void;
   onToggleScheduler: () => void;
   onManualScan: () => void;
 }
 
-const PROVIDER_META: { key: keyof SystemStatusResponse['providers']; label: string; icon: typeof Activity }[] = [
-  { key: 'raybet', label: 'Raybet', icon: Activity },
-  { key: 'lol_stats', label: 'LoL Stats', icon: Database },
-  { key: 'jev', label: 'Jev', icon: Cpu },
-  { key: 'llm', label: 'LLM', icon: Sparkles },
+const PROVIDERS: { key: keyof SystemStatusResponse['providers']; label: string }[] = [
+  { key: 'raybet', label: 'Raybet' },
+  { key: 'lol_stats', label: 'LoL Stats' },
+  { key: 'jev', label: 'Jev' },
+  { key: 'llm', label: 'LLM' },
 ];
 
-function providerDotClass(health: ProviderHealth | undefined): string {
+const STATUS_VI: Record<string, string> = { healthy: 'hoạt động', degraded: 'chậm hoặc lỗi một phần', offline: 'mất kết nối' };
+
+function providerMarkClass(health: ProviderHealth | undefined): string {
   switch (health?.status) {
     case 'healthy':
-      return 'bg-emerald-400 shadow-[0_0_8px_rgba(52,211,153,0.75)]';
+      return 'bg-fg';
     case 'degraded':
-      return 'bg-amber-400 shadow-[0_0_8px_rgba(251,191,36,0.75)]';
+      return 'outline outline-[1.5px] outline-live-text';
     case 'offline':
-      return 'bg-rose-500 shadow-[0_0_8px_rgba(244,63,94,0.75)]';
+      return 'bg-live-text';
     default:
-      return 'bg-slate-500';
+      return 'bg-line-2';
   }
 }
 
-function autoBetBadge(ab: AutoBetStatusResponse | null): { label: string; cls: string } {
-  if (!ab || !ab.enabled) {
-    return { label: 'AUTO: TẮT', cls: 'border-slate-700 bg-slate-900 text-slate-400 hover:border-slate-600' };
-  }
-  if (ab.active_locks.stop_loss_tripped) {
-    return { label: 'STOP-LOSS DỪNG', cls: 'border-rose-500/70 bg-rose-600/25 text-rose-200 hover:bg-rose-600/35' };
-  }
-  if (ab.mode === 'live') {
-    return { label: 'AUTO: LIVE', cls: 'border-rose-500/60 bg-rose-950/60 text-rose-200 hover:bg-rose-900/60' };
-  }
-  return { label: 'AUTO: DRY-RUN', cls: 'border-emerald-500/50 bg-emerald-950/50 text-emerald-300 hover:bg-emerald-900/50' };
+function useScanCountdown(status: SystemStatusResponse | null, isRunning: boolean): string {
+  const enabled = status?.scheduler.enabled ?? false;
+  const nextRunAt = status?.scheduler.next_run_at ?? null;
+  const serverTime = status?.server_time ?? null;
+  const [clock, setClock] = useState({ nowMs: Date.now(), offsetMs: 0 });
+
+  useEffect(() => {
+    const now = Date.now();
+    const parsed = serverTime ? Date.parse(serverTime) : Number.NaN;
+    setClock({ nowMs: now, offsetMs: Number.isFinite(parsed) ? parsed - now : 0 });
+  }, [serverTime, nextRunAt]);
+
+  useEffect(() => {
+    if (!enabled || isRunning || !nextRunAt) return;
+    const id = window.setInterval(() => setClock((prev) => ({ ...prev, nowMs: Date.now() })), 1000);
+    return () => window.clearInterval(id);
+  }, [enabled, isRunning, nextRunAt]);
+
+  const nextMs = nextRunAt ? Date.parse(nextRunAt) : Number.NaN;
+  if (!enabled || isRunning || !Number.isFinite(nextMs)) return '';
+  return formatCountdown(Math.max(0, Math.ceil((nextMs - (clock.nowMs + clock.offsetMs)) / 1000)));
 }
+
+const cell = 'flex items-center px-4 max-md:px-2.5';
 
 export function TopBar({
   status,
-  autoBetStatus,
   betMode,
   pipelineEvent,
   scanning,
   aiTotalCostUsd,
   authRequired,
-  onOpenAiUsage,
-  onOpenAutoBet,
-  onOpenSessionUpdater,
+  navOpen,
+  onToggleNav,
   onLogout,
   onRequestModeSwitch,
   onToggleScheduler,
@@ -87,221 +82,121 @@ export function TopBar({
   const isLive = betMode === 'live';
   const schedulerEnabled = status?.scheduler.enabled ?? false;
   const isRunning = scanning || status?.scheduler.running || false;
-  const sessionExpired = status !== null && status.account.session_valid === false;
-  const abPill = autoBetBadge(autoBetStatus);
+  const countdown = useScanCountdown(status, isRunning);
+  const progress = isRunning && pipelineEvent && pipelineEvent.stage !== 'idle' ? pipelineEvent.progress_pct : null;
 
-  const nextRunAt = status?.scheduler.next_run_at ?? null;
-  const serverTime = status?.server_time ?? null;
-  const [clockSync, setClockSync] = useState<{ nowMs: number; offsetMs: number }>({ nowMs: Date.now(), offsetMs: 0 });
-
-  useEffect(() => {
-    const now = Date.now();
-    const parsedServer = serverTime ? Date.parse(serverTime) : Number.NaN;
-    setClockSync({
-      nowMs: now,
-      offsetMs: Number.isFinite(parsedServer) ? parsedServer - now : 0,
-    });
-  }, [serverTime, nextRunAt]);
-
-  useEffect(() => {
-    if (!schedulerEnabled || isRunning || !nextRunAt) return;
-    const id = window.setInterval(() => {
-      setClockSync((prev) => ({ ...prev, nowMs: Date.now() }));
-    }, 1000);
-    return () => window.clearInterval(id);
-  }, [schedulerEnabled, isRunning, nextRunAt]);
-
-  const nextRunMs = nextRunAt ? Date.parse(nextRunAt) : Number.NaN;
-  const remainingSec =
-    schedulerEnabled && !isRunning && Number.isFinite(nextRunMs)
-      ? Math.max(0, Math.ceil((nextRunMs - (clockSync.nowMs + clockSync.offsetMs)) / 1000))
-      : null;
-  const countdownText = remainingSec !== null ? formatCountdown(remainingSec) : '';
-  const scanTooltip = schedulerEnabled
+  const schedulerTitle = schedulerEnabled
     ? [
-        'Bật/tắt tự động quét kèo theo lịch',
-        nextRunAt ? `Lần tới: ${formatShortTime(nextRunAt)}${countdownText ? ` (còn ${countdownText})` : ''}` : null,
-        status?.scheduler.last_run_at ? `Lần cuối: ${formatShortTime(status.scheduler.last_run_at)}` : null,
+        'Bấm để tạm dừng quét tự động',
+        status?.scheduler.next_run_at ? `Lần tới ${formatShortTime(status.scheduler.next_run_at)}` : null,
+        status?.scheduler.last_run_at ? `Lần cuối ${formatShortTime(status.scheduler.last_run_at)}` : null,
       ]
         .filter(Boolean)
-        .join(' • ')
-    : 'Bật/tắt tự động quét kèo theo lịch (đang tắt)';
+        .join(' · ')
+    : 'Bấm để bật quét tự động';
 
   return (
-    <header
-      className={`sticky top-0 z-30 border-b backdrop-blur-md transition-colors ${
-        isLive
-          ? 'border-rose-500/50 bg-[#140b10]/95 shadow-[0_4px_24px_rgba(244,63,94,0.16)]'
-          : 'border-slate-800/90 bg-[#0b121c]/95'
-      }`}
-    >
-      <div className="mx-auto flex max-w-[1640px] flex-wrap items-center justify-between gap-2 px-4 py-2 xl:flex-nowrap">
-        <div className="flex min-w-0 items-center gap-2.5">
-          <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-gradient-to-br from-cyan-400 to-teal-600 font-black text-slate-950 shadow-lg shadow-cyan-500/20">
-            RB
-          </div>
-          <div className="min-w-0">
-            <div className="flex items-center gap-1.5">
-              <span className="truncate text-sm font-bold tracking-wide text-slate-100">RAYBET QUANT DESK</span>
-              <span className="hidden shrink-0 rounded bg-cyan-500/15 px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wider text-cyan-300 2xl:inline">
-                LOL Pre-Match
-              </span>
-            </div>
-            <p className="max-w-[260px] truncate text-[11px] text-slate-400">
-              {pipelineEvent?.stage && pipelineEvent.stage !== 'idle'
-                ? `${pipelineEvent.message} (${pipelineEvent.progress_pct}%)`
-                : status?.scheduler.last_run_summary || 'Chờ kết nối backend FastAPI...'}
-            </p>
-          </div>
-        </div>
-
-        <div className="hidden shrink-0 items-center gap-1 2xl:flex">
-          {PROVIDER_META.map(({ key, label, icon: Icon }) => {
-            const health = status?.providers[key];
-            return (
-              <div
-                key={key}
-                title={health ? `${label}: ${health.status} — ${health.message}` : `${label}: chưa kết nối`}
-                className="flex items-center gap-1 rounded-full border border-slate-800 bg-slate-900/80 px-2 py-1 text-[11px] text-slate-300"
-              >
-                <span className={`h-1.5 w-1.5 rounded-full ${providerDotClass(health)}`} />
-                <Icon className="h-3 w-3 text-slate-400" />
-                <span className="font-medium">{label}</span>
-              </div>
-            );
-          })}
-        </div>
-
-        <div className="flex shrink-0 flex-wrap items-center gap-1.5">
-          <button
-            type="button"
-            onClick={onOpenAutoBet}
-            title="Mở cấu hình Auto-Bet 24/7 & 3 khóa an toàn vốn"
-            className={`flex items-center gap-1 rounded-lg border px-2.5 py-1.5 text-[11px] font-bold transition ${abPill.cls}`}
-          >
-            <Bot className="h-3.5 w-3.5" />
-            <span>{abPill.label}</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={onOpenAiUsage}
-            title="Xem chi tiết Token & Chi phí AI (LLM + Jev)"
-            className="flex items-center gap-1 rounded-lg border border-amber-500/30 bg-amber-950/25 px-2 py-1.5 text-[11px] font-semibold text-amber-200 transition hover:bg-amber-950/45"
-          >
-            <Coins className="h-3.5 w-3.5 text-amber-400" />
-            <span className="font-mono-num">AI: {formatUsd(aiTotalCostUsd ?? 0, 4)}</span>
-          </button>
-
-          <div className="flex items-center gap-1.5 rounded-lg border border-slate-800 bg-slate-900/90 px-2.5 py-1">
-            <Wallet className="h-3.5 w-3.5 text-amber-400" />
-            <div className="leading-tight">
-              <div className="text-[10px] font-medium text-slate-400">{status?.account.username ?? 'truongfiu'}</div>
-              <div className="font-mono-num text-xs font-bold text-amber-300">
-                {formatK(status?.account.balance_k ?? 0)}
-              </div>
-            </div>
-          </div>
-
-          <button
-            type="button"
-            onClick={onToggleScheduler}
-            className={`flex items-center gap-1 rounded-lg border px-2 py-1.5 text-[11px] font-medium transition ${
-              schedulerEnabled
-                ? 'border-cyan-500/40 bg-cyan-500/10 text-cyan-200 hover:bg-cyan-500/20'
-                : 'border-slate-700 bg-slate-900 text-slate-400 hover:border-slate-600'
-            }`}
-            title={scanTooltip}
-          >
-            <span
-              className={`h-1.5 w-1.5 rounded-full ${schedulerEnabled ? 'animate-pulse bg-cyan-400' : 'bg-slate-600'}`}
-            />
-            <span>Scan {schedulerEnabled ? `${status?.scheduler.interval_minutes ?? 5}p` : 'Tắt'}</span>
-            {countdownText && (
-              <>
-                <span className="text-cyan-400/50">•</span>
-                <span className="font-mono-num text-cyan-100">{countdownText}</span>
-              </>
-            )}
-          </button>
-
-          <button
-            type="button"
-            onClick={onManualScan}
-            disabled={isRunning}
-            className="flex items-center gap-1 rounded-lg bg-cyan-500 px-2.5 py-1.5 text-[11px] font-semibold text-slate-950 shadow-sm shadow-cyan-500/30 transition hover:bg-cyan-400 disabled:cursor-not-allowed disabled:opacity-60"
-          >
-            {isRunning ? <RefreshCw className="h-3.5 w-3.5 animate-spin" /> : <Play className="h-3.5 w-3.5" />}
-            <span>{isRunning ? 'Đang quét...' : 'Quét Ngay'}</span>
-          </button>
-
-          <div
-            className={`flex items-center rounded-lg border p-0.5 ${
-              isLive ? 'border-rose-500/70 bg-rose-950/60' : 'border-emerald-500/40 bg-emerald-950/40'
-            }`}
-          >
-            <button
-              type="button"
-              onClick={() => onRequestModeSwitch('dry_run')}
-              className={`flex items-center gap-1 rounded-md px-2 py-1 text-[11px] font-bold transition ${
-                !isLive ? 'bg-emerald-500 text-slate-950 shadow-sm' : 'text-slate-300 hover:text-white'
-              }`}
-            >
-              <ShieldCheck className="h-3 w-3" />
-              <span>DRY-RUN</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => onRequestModeSwitch('live')}
-              className={`flex items-center gap-1 rounded-md px-2 py-1 text-[11px] font-bold transition ${
-                isLive ? 'bg-rose-500 text-white shadow-sm' : 'text-rose-300/80 hover:text-rose-200'
-              }`}
-            >
-              <ShieldAlert className="h-3 w-3" />
-              <span>LIVE</span>
-            </button>
-          </div>
-
-          {authRequired && (
-            <button
-              type="button"
-              onClick={onLogout}
-              title="Đăng xuất phiên quản trị"
-              className="rounded-lg border border-slate-700 bg-slate-900 p-1.5 text-slate-400 hover:bg-slate-800 hover:text-white"
-            >
-              <LogOut className="h-3.5 w-3.5" />
-            </button>
-          )}
-        </div>
+    <header className="relative flex min-h-[58px] shrink-0 items-stretch border-b border-line bg-bg [&>*+*]:border-l [&>*+*]:border-line">
+      <div className={`${cell} lg:hidden`}>
+        <button
+          type="button"
+          onClick={onToggleNav}
+          aria-controls="app-nav"
+          aria-expanded={navOpen}
+          aria-label={navOpen ? 'Đóng menu' : 'Mở menu'}
+          className="grid h-11 w-11 place-items-center text-fg hover:bg-panel"
+        >
+          <MenuIcon size={20} />
+        </button>
       </div>
 
-      {sessionExpired && (
-        <div className="flex flex-wrap items-center justify-center gap-3 border-t border-rose-500/60 bg-rose-700/30 px-4 py-1.5 text-xs font-semibold text-rose-100">
-          <div className="flex items-center gap-1.5">
-            <AlertTriangle className="h-4 w-4 text-rose-300" />
-            <span>
-              PHIÊN RAYBET ĐÃ HẾT HẠN HOẶC CẦN XÁC THỰC LẠI — Hệ thống tạm dừng quét/đặt lệnh thật cho tới khi cập nhật
-              token mới.
-            </span>
-          </div>
+      <ul className={`${cell} m-0 hidden list-none gap-3.5 text-[12.5px] text-muted xl:flex`} aria-label="Trạng thái kết nối">
+        {PROVIDERS.map(({ key, label }) => {
+          const h = status?.providers[key];
+          const detail = h ? `${STATUS_VI[h.status] ?? h.status}${h.message ? `: ${h.message}` : ''}` : 'chưa có dữ liệu';
+          return (
+            <li key={key} title={`${label}: ${detail}`} className="inline-flex items-center gap-1.5">
+              <i aria-hidden="true" className={`h-1.5 w-1.5 rotate-45 ${providerMarkClass(h)}`} />
+              <span>{label}</span>
+              <span className="sr-only">{detail}</span>
+            </li>
+          );
+        })}
+      </ul>
+
+      <div className="flex-1 !border-l-0" />
+
+      <div className={`${cell} gap-3`}>
+        <button
+          type="button"
+          onClick={onToggleScheduler}
+          title={schedulerTitle}
+          aria-pressed={schedulerEnabled}
+          className="hidden min-h-11 flex-col items-start justify-center px-1 text-left leading-tight hover:bg-panel md:flex"
+        >
+          <span className="text-xs text-muted">{schedulerEnabled ? 'Auto-scan sau' : 'Auto-scan'}</span>
+          <span className="num font-display text-[22px] font-bold leading-none">
+            {isRunning ? 'Đang quét' : schedulerEnabled ? countdown || '...' : 'Tắt'}
+          </span>
+        </button>
+        <button
+          type="button"
+          onClick={onManualScan}
+          disabled={isRunning}
+          className={`slant relative inline-flex min-h-10 items-center gap-1.5 overflow-hidden px-4 font-display text-base font-bold transition disabled:opacity-100 max-md:min-h-11 ${
+            isRunning ? 'bg-raise text-fg' : 'bg-fg text-bg hover:bg-[#d8d8e0]'
+          }`}
+        >
+          {progress !== null && (
+            <span aria-hidden="true" className="absolute inset-y-0 left-0 bg-cobalt transition-[width]" style={{ width: `${progress}%` }} />
+          )}
+          <span className="relative inline-flex items-center gap-1.5">
+            {isRunning && <RefreshIcon size={15} className="animate-spin" />}
+            {isRunning ? `Đang quét${progress !== null ? ` ${progress}%` : ''}` : 'Quét ngay'}
+          </span>
+        </button>
+        <span className="sr-only" aria-live="polite">
+          {isRunning && pipelineEvent ? pipelineEvent.message : ''}
+        </span>
+      </div>
+
+      <div className={`${cell} hidden flex-col !items-end justify-center leading-tight md:flex`}>
+        <a href="#/settings/llm" className="text-xs text-muted no-underline hover:text-fg" title="Chi phí AI hôm nay, mở cài đặt LLM">
+          Số dư · AI <span className="num">{formatUsd(aiTotalCostUsd ?? 0, 2)}</span>
+        </a>
+        <span className="num font-display text-xl font-bold">{status ? formatK(status.account.balance_k) : '...'}</span>
+      </div>
+
+      <div className={`${cell} gap-1`} role="group" aria-label="Chế độ đặt cược">
+        <button
+          type="button"
+          aria-pressed={!isLive}
+          onClick={() => onRequestModeSwitch('dry_run')}
+          className="slant min-h-10 bg-panel px-3.5 font-display text-base font-bold text-muted transition hover:text-fg aria-pressed:bg-fg aria-pressed:text-bg max-md:min-h-11 max-md:px-2.5"
+        >
+          DRY-RUN
+        </button>
+        <button
+          type="button"
+          aria-pressed={isLive}
+          onClick={() => onRequestModeSwitch('live')}
+          className="slant min-h-10 bg-panel px-3.5 font-display text-base font-bold text-muted transition hover:text-fg aria-pressed:bg-live aria-pressed:text-white max-md:min-h-11 max-md:px-2.5"
+        >
+          LIVE
+        </button>
+      </div>
+
+      {authRequired && (
+        <div className={`${cell} max-md:hidden`}>
           <button
             type="button"
-            onClick={onOpenSessionUpdater}
-            className="inline-flex items-center gap-1 rounded-md bg-rose-500 px-2.5 py-1 text-[11px] font-bold text-white hover:bg-rose-400"
+            onClick={onLogout}
+            aria-label="Đăng xuất"
+            title="Đăng xuất"
+            className="grid h-10 w-10 place-items-center text-muted transition hover:bg-panel hover:text-fg"
           >
-            <KeyRound className="h-3.5 w-3.5" />
-            <span>Cập Nhật Token Ngay</span>
+            <LogOutIcon size={18} />
           </button>
-        </div>
-      )}
-
-      {isLive && (
-        <div className="flex items-center justify-center gap-2 border-t border-rose-500/40 bg-rose-600/20 px-4 py-1 text-xs font-semibold text-rose-200">
-          <AlertTriangle className="h-3.5 w-3.5 text-rose-400" />
-          <span>
-            CẢNH BÁO: CHẾ ĐỘ ĐẶT CƯỢC THẬT (LIVE) ĐANG BẬT — Mọi đơn xác nhận sẽ gửi lệnh thật lên Raybet và trừ số dư
-            VND (K).
-          </span>
         </div>
       )}
     </header>

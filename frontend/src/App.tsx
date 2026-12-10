@@ -1,8 +1,12 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { BarChart2, Flame, History, Settings } from 'lucide-react';
 import { api, onUnauthorized } from './api/client';
 import { LoginGate } from './components/auth/LoginGate';
+import { Sidebar } from './components/layout/Sidebar';
+import { StatusBanners } from './components/layout/StatusBanners';
 import { TopBar } from './components/layout/TopBar';
+import { StateView } from './components/ui/StateView';
+import { Toast } from './components/ui/Toast';
+import { navigate, useHashRoute } from './routing';
 import { SignalsTab } from './components/signals/SignalsTab';
 import { MatchExplorerTab } from './components/explorer/MatchExplorerTab';
 import { LedgerTab } from './components/ledger/LedgerTab';
@@ -18,7 +22,6 @@ import type {
   SystemStatusResponse,
 } from './types/api';
 
-type TabId = 'signals' | 'explorer' | 'ledger' | 'settings';
 
 const FILTERS_STORAGE_KEY = 'raybet_signals_filters_v1';
 
@@ -61,20 +64,14 @@ function loadSavedFilters(): SignalsFilterState {
   }
 }
 
-const TABS: { id: TabId; label: string; icon: typeof Flame }[] = [
-  { id: 'signals', label: 'Đơn Cược Tỉ Lệ Thắng Cao', icon: Flame },
-  { id: 'explorer', label: 'Chi Tiết Trận Đấu & Toàn Bộ Kèo', icon: BarChart2 },
-  { id: 'ledger', label: 'Lịch Sử Đơn & Hiệu Suất Backtest', icon: History },
-  { id: 'settings', label: 'Cấu Hình, Auto-Bet & Kết Nối', icon: Settings },
-];
 
 export default function App() {
   const [authChecked, setAuthChecked] = useState(false);
   const [authRequired, setAuthRequired] = useState(false);
   const [authenticated, setAuthenticated] = useState(true);
-  const [activeTab, setActiveTab] = useState<TabId>('signals');
-  const [settingsFocus, setSettingsFocus] = useState<string | null>(null);
-  const [selectedMatchId, setSelectedMatchId] = useState<string | null>(null);
+  const route = useHashRoute();
+  const [navOpen, setNavOpen] = useState(false);
+  const mainRef = useRef<HTMLElement>(null);
   const [signalsFilters, setSignalsFilters] = useState<SignalsFilterState>(loadSavedFilters);
   const [betMode, setBetMode] = useState<BetMode>('dry_run');
   const [showLiveConfirm, setShowLiveConfirm] = useState(false);
@@ -180,10 +177,24 @@ export default function App() {
     return () => window.clearTimeout(t);
   }, [toast]);
 
+  useEffect(() => {
+    setNavOpen(false);
+    mainRef.current?.scrollTo({ top: 0 });
+  }, [route]);
+
+  useEffect(() => {
+    if (!navOpen) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setNavOpen(false);
+    };
+    document.addEventListener('keydown', onKey);
+    return () => document.removeEventListener('keydown', onKey);
+  }, [navOpen]);
+
   if (!authChecked) {
     return (
-      <div className="flex min-h-screen items-center justify-center bg-[#080d14] text-xs text-slate-400">
-        Đang kiểm tra phiên kết nối...
+      <div className="flex min-h-screen items-center justify-center">
+        <StateView kind="loading" title="Đang kiểm tra phiên đăng nhập..." compact />
       </div>
     );
   }
@@ -199,9 +210,9 @@ export default function App() {
     );
   }
 
-  const jumpToSettings = (sectionId: string) => {
-    setSettingsFocus(sectionId);
-    setActiveTab('settings');
+  const handleLogout = () => {
+    api.logout();
+    setAuthenticated(false);
   };
 
   const handleRequestModeSwitch = (nextMode: BetMode) => {
@@ -245,91 +256,98 @@ export default function App() {
     }
   };
 
+  const isLive = betMode === 'live';
+
   return (
-    <div className="min-h-screen bg-[#080d14] text-slate-100">
-      <TopBar
-        status={status}
-        autoBetStatus={autoBetStatus}
-        betMode={betMode}
-        pipelineEvent={pipelineEvent}
-        scanning={scanning}
-        aiTotalCostUsd={aiTotalCostUsd}
-        authRequired={authRequired}
-        onOpenAiUsage={() => jumpToSettings('ai-usage-panel')}
-        onOpenAutoBet={() => jumpToSettings('autobet-panel')}
-        onOpenSessionUpdater={() => jumpToSettings('session-updater-panel')}
-        onLogout={() => {
-          api.logout();
-          setAuthenticated(false);
+    <div className="lg:flex">
+      <a
+        href="#main"
+        onClick={(e) => {
+          e.preventDefault();
+          mainRef.current?.focus();
         }}
-        onRequestModeSwitch={handleRequestModeSwitch}
-        onToggleScheduler={handleToggleScheduler}
-        onManualScan={handleManualScan}
+        className="fixed left-2 top-[-60px] z-[70] bg-fg px-3 py-2 font-semibold text-bg focus:top-2"
+      >
+        Bỏ qua tới nội dung
+      </a>
+      <Sidebar
+        route={route}
+        open={navOpen}
+        signalCount={status?.kpis.active_signals ?? null}
+        autoBetStatus={autoBetStatus}
+        authRequired={authRequired}
+        onNavigate={() => setNavOpen(false)}
+        onLogout={handleLogout}
       />
+      {navOpen && (
+        <button
+          type="button"
+          aria-label="Đóng menu"
+          onClick={() => setNavOpen(false)}
+          className="fixed inset-0 z-[45] bg-black/55 lg:hidden"
+        />
+      )}
 
-      <div className="mx-auto max-w-[1640px] px-4 py-4">
-        <nav className="mb-4 flex flex-wrap items-center gap-1.5 border-b border-slate-800/90 pb-3">
-          {TABS.map(({ id, label, icon: Icon }) => (
-            <button
-              key={id}
-              type="button"
-              onClick={() => setActiveTab(id)}
-              className={`flex items-center gap-2 rounded-lg px-3.5 py-2 text-xs font-bold transition ${
-                activeTab === id
-                  ? 'bg-cyan-500/15 text-cyan-300 ring-1 ring-cyan-500/40'
-                  : 'text-slate-400 hover:bg-slate-900 hover:text-slate-200'
-              }`}
-            >
-              <Icon className="h-4 w-4" />
-              <span>{label}</span>
-            </button>
-          ))}
-        </nav>
+      <div className="flex min-w-0 flex-1 flex-col lg:h-screen">
+        <div className="sticky top-0 z-30 lg:static">
+          <TopBar
+            status={status}
+            betMode={betMode}
+            pipelineEvent={pipelineEvent}
+            scanning={scanning}
+            aiTotalCostUsd={aiTotalCostUsd}
+            authRequired={authRequired}
+            navOpen={navOpen}
+            onToggleNav={() => setNavOpen((v) => !v)}
+            onLogout={handleLogout}
+            onRequestModeSwitch={handleRequestModeSwitch}
+            onToggleScheduler={handleToggleScheduler}
+            onManualScan={handleManualScan}
+          />
+          <StatusBanners isLive={isLive} sessionExpired={status !== null && status.account.session_valid === false} />
+        </div>
 
-        {toast && (
-          <div className="mb-4 rounded-lg border border-cyan-500/40 bg-cyan-950/40 px-3.5 py-2 text-xs font-medium text-cyan-200">
-            {toast}
-          </div>
-        )}
-
-        <main>
-          {activeTab === 'signals' && (
-            <SignalsTab
-              betMode={betMode}
-              kpis={status?.kpis}
-              refreshTick={refreshTick}
-              filters={signalsFilters}
-              onFiltersChange={handleFiltersChange}
-              onSelectBet={setBetTarget}
-              onInspectMatch={(matchId) => {
-                setSelectedMatchId(matchId);
-                setActiveTab('explorer');
-              }}
-            />
-          )}
-          {activeTab === 'explorer' && (
-            <MatchExplorerTab
-              initialMatchId={selectedMatchId}
-              refreshTick={refreshTick}
-              onSelectBet={setBetTarget}
-            />
-          )}
-          {activeTab === 'ledger' && <LedgerTab refreshTick={refreshTick} onBetMutated={loadStatus} />}
-          {activeTab === 'settings' && (
-            <SettingsTab
-              status={status}
-              autoBetStatus={autoBetStatus}
-              refreshTick={refreshTick}
-              focusSection={settingsFocus}
-              onFocusHandled={() => setSettingsFocus(null)}
-              onConfigSaved={() => {
-                loadStatus();
-                setRefreshTick((t) => t + 1);
-              }}
-            />
-          )}
-        </main>
+        <div className="flex min-h-0 flex-1">
+          <main
+            id="main"
+            ref={mainRef}
+            tabIndex={-1}
+            className="min-w-0 flex-1 px-6 pb-12 pt-5 outline-none max-md:px-3 lg:overflow-y-auto"
+          >
+            {route.page === 'signals' && (
+              <SignalsTab
+                betMode={betMode}
+                kpis={status?.kpis}
+                refreshTick={refreshTick}
+                filters={signalsFilters}
+                onFiltersChange={handleFiltersChange}
+                onSelectBet={setBetTarget}
+                onInspectMatch={(matchId) => navigate({ page: 'matches', matchId })}
+              />
+            )}
+            {route.page === 'matches' && (
+              <MatchExplorerTab initialMatchId={route.matchId} refreshTick={refreshTick} onSelectBet={setBetTarget} />
+            )}
+            {route.page === 'autobet' && <StateView kind="loading" title="Trang Auto-Bet đang được dựng lại." />}
+            {route.page === 'ledger' && <LedgerTab refreshTick={refreshTick} onBetMutated={loadStatus} />}
+            {route.page === 'settings' && (
+              <SettingsTab
+                status={status}
+                autoBetStatus={autoBetStatus}
+                refreshTick={refreshTick}
+                focusSection={null}
+                onFocusHandled={() => {}}
+                onConfigSaved={() => {
+                  loadStatus();
+                  setRefreshTick((t) => t + 1);
+                }}
+              />
+            )}
+          </main>
+        </div>
       </div>
+
+      <Toast message={toast} />
 
       <BetConfirmModal
         target={betTarget}
