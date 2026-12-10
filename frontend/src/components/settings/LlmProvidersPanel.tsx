@@ -25,7 +25,7 @@ function modelLabel(m: LlmModelOption): string {
 function TestResult({ res }: { res?: LlmProviderTestResponse }) {
   if (!res) return null;
   return (
-    <p role={res.ok ? 'status' : 'alert'} className={`num m-0 mt-2 break-words text-[13.5px] ${res.ok ? 'text-fg' : 'text-live-text'}`}>
+    <p role={res.ok ? 'status' : 'alert'} className={`num m-0 mt-2 break-words text-[13.5px] ${res.ok ? 'text-pos' : 'text-live-text'}`}>
       {res.ok ? 'OK' : 'Lỗi'}: {res.message}
     </p>
   );

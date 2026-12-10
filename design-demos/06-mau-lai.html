@@ -1,0 +1,227 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Màu lãi · so sánh</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Saira+Condensed:wght@500;600;700;800&family=Saira:wght@400;500;600&display=swap" rel="stylesheet">
+<style>
+  :root {
+    --bg: #0a0a0c; --panel: #121216; --raise: #1a1a20; --line: #26262e; --line-2: #383842;
+    --fg: #f4f4f6; --muted: #a4a4b0; --dim: #8a8a96;
+    --cobalt: #0047ab; --cobalt-text: #6e9de6; --neg: #ff8a8a;
+    --pos: #f4f4f6;
+  }
+  *, *::before, *::after { box-sizing: border-box; }
+  html, body { margin: 0; }
+  body { background: var(--bg); color: var(--fg); font-family: 'Saira', system-ui, sans-serif; font-size: 14.5px; line-height: 1.45; -webkit-font-smoothing: antialiased; }
+  button { font: inherit; color: inherit; background: none; border: 0; padding: 0; cursor: pointer; }
+  :focus-visible { outline: 2px solid var(--cobalt-text); outline-offset: 2px; }
+  .num, .disp { font-family: 'Saira Condensed', sans-serif; font-variant-numeric: tabular-nums; }
+  .wrap { max-width: 1180px; margin: 0 auto; padding: 28px 24px 64px; }
+  h1 { margin: 0; font-family: 'Saira Condensed', sans-serif; font-style: italic; font-weight: 800; font-size: 40px; line-height: 1; }
+  h2 { margin: 0 0 12px; font-family: 'Saira Condensed', sans-serif; font-weight: 700; font-size: 18px; }
+  .lead { color: var(--muted); max-width: 70ch; margin: 10px 0 0; }
+
+  .controls { position: sticky; top: 0; z-index: 5; background: var(--bg); padding: 16px 0; margin-top: 20px; border-bottom: 1px solid var(--line); display: grid; gap: 12px; }
+  .row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+  .row > span { color: var(--muted); font-size: 13px; min-width: 112px; }
+  .seg { display: flex; flex-wrap: wrap; gap: 4px; }
+  .seg button { min-height: 44px; padding: 0 14px; background: var(--raise); font-family: 'Saira Condensed', sans-serif; font-weight: 600; font-size: 15px; display: inline-flex; align-items: center; gap: 8px; }
+  .seg button[aria-pressed="true"] { background: var(--fg); color: var(--bg); }
+  .sw { width: 14px; height: 14px; display: inline-block; outline: 1px solid var(--line-2); }
+
+  .meta { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; margin-top: 4px; }
+  .meta div { background: var(--panel); padding: 10px 12px; }
+  .meta dt { color: var(--dim); font-size: 12.5px; }
+  .meta dd { margin: 2px 0 0; font-size: 14px; }
+
+  .stage { margin-top: 20px; display: grid; gap: 14px; }
+  .grid2 { display: grid; grid-template-columns: minmax(0, 1.4fr) minmax(0, 1fr); gap: 14px; }
+  .card { background: var(--panel); padding: 18px; }
+  .stats { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 16px; }
+  .stat dt { color: var(--muted); font-size: 13px; }
+  .stat dd { margin: 2px 0 0; font-size: 34px; font-weight: 800; line-height: 1.05; }
+  .stat small { display: block; color: var(--dim); font-size: 12.5px; }
+
+  .pos { color: var(--pos); }
+  .neg { color: var(--neg); }
+
+  .bets { display: grid; gap: 6px; }
+  .bet { display: grid; grid-template-columns: minmax(0, 1fr) 70px 90px 96px; gap: 12px; align-items: center; background: var(--raise); padding: 10px 14px; }
+  .bet b { display: block; font-family: 'Saira Condensed', sans-serif; font-weight: 700; font-size: 15.5px; }
+  .bet .sub { color: var(--muted); font-size: 13px; }
+  .bet .odds, .bet .pnl { font-size: 18px; font-weight: 700; text-align: right; }
+  .status { font-size: 13px; font-weight: 600; text-align: right; }
+  .status.wait { color: var(--dim); }
+
+  .providers { display: flex; flex-wrap: wrap; gap: 18px; font-size: 13.5px; color: var(--muted); }
+  .dot { width: 9px; height: 9px; display: inline-block; margin-right: 6px; transform: rotate(45deg); }
+  .dot.ok { background: var(--pos); }
+  .dot.warn { background: transparent; outline: 1.5px solid var(--muted); outline-offset: -1.5px; }
+  .dot.off { background: var(--neg); }
+
+  .ab .big { font-size: 40px; font-weight: 800; line-height: 1; }
+  .ab p { margin: 6px 0 0; color: var(--muted); font-size: 13.5px; }
+
+  .sig { display: grid; grid-template-columns: 28px minmax(0, 1fr) auto; gap: 12px; align-items: center; background: var(--raise); padding: 10px 14px; }
+  .sig .tier { font-family: 'Saira Condensed', sans-serif; font-style: italic; font-weight: 800; font-size: 22px; color: var(--cobalt-text); }
+  .sig .r { text-align: right; }
+  .sig .r b { font-size: 22px; }
+  .sig .r small { display: block; color: var(--muted); font-size: 12.5px; }
+  .note { color: var(--dim); font-size: 13px; margin: 10px 0 0; }
+
+  .chart svg { width: 100%; height: 150px; display: block; }
+
+  @media (max-width: 860px) {
+    .grid2, .stats, .meta { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
+    .grid2 { grid-template-columns: minmax(0, 1fr); }
+    .bet { grid-template-columns: minmax(0, 1fr) 80px; }
+    .bet .odds { display: none; }
+    .stat dd { font-size: 28px; }
+  }
+</style>
+</head>
+<body>
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+  <filter id="deut"><feColorMatrix type="matrix" values="0.367322 0.860646 -0.227968 0 0  0.280085 0.672501 0.047413 0 0  -0.011820 0.042940 0.968881 0 0  0 0 0 1 0"/></filter>
+  <filter id="prot"><feColorMatrix type="matrix" values="0.152286 1.052583 -0.204868 0 0  0.114503 0.786281 0.099216 0 0  -0.003882 -0.048116 1.051998 0 0  0 0 0 1 0"/></filter>
+</svg>
+
+<div class="wrap">
+  <h1>Màu lãi</h1>
+  <p class="lead">Chọn một màu cho lãi, đơn thắng, CLV dương và trạng thái Healthy. Bật giả lập mù màu để xem lãi và lỗ còn tách được không. Dấu "+" và "−" giữ nguyên ở mọi phương án.</p>
+
+  <div class="controls">
+    <div class="row">
+      <span>Màu lãi</span>
+      <div class="seg" id="colors">
+        <button type="button" data-c="#f4f4f6" data-n="Trắng (hiện tại)" aria-pressed="true"><i class="sw" style="background:#f4f4f6"></i>Trắng</button>
+        <button type="button" data-c="#5fd08a" data-n="Xanh lá" aria-pressed="false"><i class="sw" style="background:#5fd08a"></i>Xanh lá</button>
+        <button type="button" data-c="#3ccfbf" data-n="Teal" aria-pressed="false"><i class="sw" style="background:#3ccfbf"></i>Teal</button>
+        <button type="button" data-c="#5ee0d0" data-n="Aqua-mint" aria-pressed="false"><i class="sw" style="background:#5ee0d0"></i>Aqua-mint</button>
+        <button type="button" data-c="#f2c14e" data-n="Gold" aria-pressed="false"><i class="sw" style="background:#f2c14e"></i>Gold</button>
+      </div>
+    </div>
+    <div class="row">
+      <span>Giả lập thị lực</span>
+      <div class="seg" id="vision">
+        <button type="button" data-f="none" aria-pressed="true">Bình thường</button>
+        <button type="button" data-f="url(#deut)" aria-pressed="false">Mù màu lục (deuteranopia)</button>
+        <button type="button" data-f="url(#prot)" aria-pressed="false">Mù màu đỏ (protanopia)</button>
+      </div>
+    </div>
+    <dl class="meta" id="meta"></dl>
+  </div>
+
+  <div class="stage" id="stage">
+    <div class="providers card">
+      <span><i class="dot ok"></i>Raybet · healthy</span>
+      <span><i class="dot ok"></i>LoL Stats · healthy</span>
+      <span><i class="dot warn"></i>Jev · degraded</span>
+      <span><i class="dot off"></i>LLM · offline</span>
+    </div>
+
+    <section class="card">
+      <h2>Sổ lệnh · kỳ có lãi</h2>
+      <dl class="stats">
+        <div class="stat"><dt>Lãi ròng</dt><dd class="num pos">+128,4 K</dd></div>
+        <div class="stat"><dt>ROI</dt><dd class="num pos">+6.2%</dd></div>
+        <div class="stat"><dt>Hit rate</dt><dd class="num">58.3%</dd><small>Odds TB 1.84</small></div>
+        <div class="stat"><dt>CLV TB</dt><dd class="num pos">+1.8%</dd><small>21 đơn có giá đóng cửa</small></div>
+      </dl>
+    </section>
+
+    <section class="card">
+      <h2>Sổ lệnh · kỳ lỗ (so với màu lỗ)</h2>
+      <dl class="stats">
+        <div class="stat"><dt>Lãi ròng</dt><dd class="num neg">−26,5 K</dd></div>
+        <div class="stat"><dt>ROI</dt><dd class="num neg">−8.8%</dd></div>
+        <div class="stat"><dt>Hit rate</dt><dd class="num">66.7%</dd><small>Odds TB 1.35</small></div>
+        <div class="stat"><dt>CLV TB</dt><dd class="num neg">−3.79%</dd><small>9 đơn có giá đóng cửa</small></div>
+      </dl>
+    </section>
+
+    <div class="grid2">
+      <section class="card">
+        <h2>Lịch sử đơn</h2>
+        <div class="bets">
+          <div class="bet"><div><b>GEN vs T1 · Đội thắng: GEN</b><span class="sub">LCK · Dry-Run · 08-12</span></div><span class="odds num">1.72</span><span class="status pos">Thắng</span><span class="pnl num pos">+36,0 K</span></div>
+          <div class="bet"><div><b>HLE vs KT · Tổng kill Xỉu 27.5</b><span class="sub">LCK · Dry-Run · 08-12</span></div><span class="odds num">1.85</span><span class="status neg">Thua</span><span class="pnl num neg">−50,0 K</span></div>
+          <div class="bet"><div><b>GAM vs TSW · GAM -1.5</b><span class="sub">VCS · Dry-Run · 09-12</span></div><span class="odds num">2.35</span><span class="status pos">Thắng</span><span class="pnl num pos">+67,5 K</span></div>
+          <div class="bet"><div><b>DKB vs Bandits · Đội thắng: Bandits</b><span class="sub">Prime League · Dry-Run · 10-12</span></div><span class="odds num">1.70</span><span class="status wait">Chờ kết quả</span><span class="pnl num" style="color:var(--dim)">0,0 K</span></div>
+        </div>
+      </section>
+
+      <div class="stage" style="margin:0">
+        <section class="card ab">
+          <h2>Auto-Bet hôm nay</h2>
+          <div class="big num pos">+37,5 K</div>
+          <p>6 lệnh · stop-loss −1.000 K</p>
+        </section>
+        <section class="card chart">
+          <h2>Lãi lũy kế</h2>
+          <svg viewBox="0 0 400 150" preserveAspectRatio="none" aria-label="Lãi lũy kế tăng từ âm lên dương">
+            <line x1="0" y1="90" x2="400" y2="90" stroke="#383842" stroke-dasharray="3 4"/>
+            <polyline fill="none" stroke="var(--neg)" stroke-width="2.5" points="0,90 40,104 80,118 120,110"/>
+            <polyline fill="none" stroke="var(--pos)" stroke-width="2.5" points="120,110 133,90"/>
+            <polyline fill="none" stroke="var(--pos)" stroke-width="2.5" points="133,90 160,76 200,84 240,60 280,52 320,40 360,46 400,26"/>
+          </svg>
+        </section>
+      </div>
+    </div>
+
+    <section class="card">
+      <h2>Signals · không đổi màu</h2>
+      <div class="bets">
+        <div class="sig"><span class="tier">S</span><div><b class="disp" style="font-size:16px">DKB XPERION NXT vs The Bandits Prime</b><div style="color:var(--muted);font-size:13px">Đội thắng: The Bandits Prime · còn 25g</div></div><div class="r"><b class="num">1.70</b><small>Win 69.9% · EV +18.8%</small></div></div>
+        <div class="sig"><span class="tier" style="color:var(--fg)">A</span><div><b class="disp" style="font-size:16px">DKB XPERION NXT vs The Bandits Prime</b><div style="color:var(--muted);font-size:13px">R1 · Đội thắng · còn 25g</div></div><div class="r"><b class="num">1.80</b><small>Win 62% · EV +11%</small></div></div>
+      </div>
+      <p class="note">EV và Edge của signal luôn dương, nên giữ trắng. Tô màu lãi ở đây sẽ phủ kín cả màn Signals.</p>
+    </section>
+  </div>
+</div>
+
+<script>
+  const META = {
+    '#f4f4f6': { bg: '18.0:1', raise: '15.8:1', cvd: 'Tốt nhất (0.89)', note: 'Rõ nhất khi mù màu, nhưng lãi không nổi bật.' },
+    '#5fd08a': { bg: '10.2:1', raise: '9.0:1', cvd: 'Rất kém (0.03)', note: 'Gần như trùng màu lỗ khi mù màu lục.' },
+    '#3ccfbf': { bg: '10.2:1', raise: '9.0:1', cvd: 'Tốt (0.30)', note: 'Vẫn đọc là "xanh", tách được đỏ khi mù màu.' },
+    '#5ee0d0': { bg: '12.3:1', raise: '10.8:1', cvd: 'Tốt (0.41)', note: 'Sáng hơn teal, dễ chói khi nhiều số.' },
+    '#f2c14e': { bg: '11.8:1', raise: '10.3:1', cvd: 'Tốt (0.32)', note: 'Dễ đọc thành cảnh báo / degraded.' },
+  };
+  const root = document.documentElement;
+  const stage = document.getElementById('stage');
+  const meta = document.getElementById('meta');
+
+  function press(group, btn) {
+    group.querySelectorAll('button').forEach((b) => b.setAttribute('aria-pressed', String(b === btn)));
+  }
+  function renderMeta(c, name) {
+    const m = META[c];
+    meta.innerHTML =
+      `<div><dt>Phương án</dt><dd>${name} · ${c.toUpperCase()}</dd></div>` +
+      `<div><dt>Tương phản bg / raise</dt><dd class="num">${m.bg} / ${m.raise}</dd></div>` +
+      `<div><dt>Tách với đỏ khi mù màu lục</dt><dd>${m.cvd}</dd></div>` +
+      `<div><dt>Nhận xét</dt><dd>${m.note}</dd></div>`;
+  }
+
+  document.getElementById('colors').addEventListener('click', (e) => {
+    const btn = e.target.closest('button');
+    if (!btn) return;
+    press(e.currentTarget, btn);
+    root.style.setProperty('--pos', btn.dataset.c);
+    renderMeta(btn.dataset.c, btn.dataset.n);
+  });
+  document.getElementById('vision').addEventListener('click', (e) => {
+    const btn = e.target.closest('button');
+    if (!btn) return;
+    press(e.currentTarget, btn);
+    stage.style.filter = btn.dataset.f;
+  });
+  renderMeta('#f4f4f6', 'Trắng (hiện tại)');
+</script>
+</body>
+</html>

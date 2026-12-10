@@ -30,7 +30,7 @@ const STATUS_VI: Record<string, string> = { healthy: 'hoạt động', degraded:
 function providerMarkClass(health: ProviderHealth | undefined): string {
   switch (health?.status) {
     case 'healthy':
-      return 'bg-fg';
+      return 'bg-pos';
     case 'degraded':
       return 'outline outline-[1.5px] outline-live-text';
     case 'offline':

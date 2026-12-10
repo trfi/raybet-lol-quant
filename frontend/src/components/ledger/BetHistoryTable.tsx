@@ -10,7 +10,7 @@ interface BetHistoryTableProps {
 }
 
 const STATUS: Record<BetLedgerItem['status'], { label: string; cls: string }> = {
-  won: { label: 'Thắng', cls: 'text-fg' },
+  won: { label: 'Thắng', cls: 'text-pos' },
   lost: { label: 'Thua', cls: 'text-neg' },
   cancelled: { label: 'Đã hủy', cls: 'text-muted' },
   void: { label: 'Hoàn tiền', cls: 'text-muted' },

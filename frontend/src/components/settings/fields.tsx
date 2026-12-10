@@ -135,7 +135,7 @@ export interface InlineNotice {
 export function NoticeLine({ notice }: { notice: InlineNotice | null }) {
   if (!notice) return null;
   return (
-    <div role={notice.ok ? 'status' : 'alert'} className={`mb-3 text-[14px] ${notice.ok ? 'text-fg' : 'text-live-text'}`}>
+    <div role={notice.ok ? 'status' : 'alert'} className={`mb-3 text-[14px] ${notice.ok ? 'text-pos' : 'text-live-text'}`}>
       <p className="m-0">{notice.text}</p>
       {notice.detail && <p className="m-0 mt-0.5 text-[13px] text-muted">{notice.detail}</p>}
     </div>

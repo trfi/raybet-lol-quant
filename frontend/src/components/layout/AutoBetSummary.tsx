@@ -28,7 +28,7 @@ export function AutoBetSummary({ status }: AutoBetSummaryProps) {
         <span className={`inline-flex items-center gap-1.5 text-[12.5px] ${st.alert ? 'text-live-text' : 'text-fg'}`}>
           <i
             aria-hidden="true"
-            className={`h-2 w-2 rounded-full ${!status.enabled ? 'bg-dim' : st.alert ? 'bg-live-text' : 'bg-cobalt-text'}`}
+            className={`h-2 w-2 rounded-full ${st.dot}`}
           />
           {st.text}
         </span>

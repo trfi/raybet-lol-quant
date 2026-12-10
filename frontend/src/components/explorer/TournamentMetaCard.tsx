@@ -17,7 +17,7 @@ const stageLabelVi = (stage?: string): string | null => {
   return stage;
 };
 
-const relClass = (v?: number | null) => (v == null ? 'text-muted' : v < 0.45 ? 'text-neg' : 'text-fg');
+const relClass = (v?: number | null) => (v == null ? 'text-muted' : v < 0.45 ? 'text-neg' : v >= 0.72 ? 'text-pos' : 'text-fg');
 const fmtNum = (v?: number | null, digits = 1, suffix = '') => (v == null || Number.isNaN(v) ? 'N/A' : `${v.toFixed(digits)}${suffix}`);
 
 function TeamMeta({ name, comp, primary }: { name: string; comp?: TeamMetrics; primary: boolean }) {

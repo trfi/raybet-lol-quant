@@ -1,5 +1,5 @@
 import type { AppConfig, AutoBetStatusResponse } from '../../types/api';
-import { formatK, formatSignedK } from '../../utils/format';
+import { formatK, formatSignedK, signedTextClass } from '../../utils/format';
 import { Segmented } from '../ui/Segmented';
 import { SegmentBar } from '../ui/SegmentBar';
 import { CheckRow, FieldGrid, NumberField, SettingsBlock } from './fields';
@@ -27,7 +27,7 @@ export function AutoBetLocksGrid({ config, status, onChange }: AutoBetLocksGridP
   return (
     <>
       <SettingsBlock
-        title="Khóa 1: chống trùng"
+        title="Khóa 1: Chống trùng"
         description="Luôn bật. Không đặt lại cùng một lựa chọn trong ngày. Không giới hạn số đơn mỗi trận; kèo cùng nhóm thắng thua được giảm stake ở mục Bảo vệ nâng cao."
       >
         <p className="num m-0 text-[14px]">
@@ -36,7 +36,7 @@ export function AutoBetLocksGrid({ config, status, onChange }: AutoBetLocksGridP
       </SettingsBlock>
 
       <SettingsBlock
-        title="Khóa 2: trần vốn và stop-loss ngày"
+        title="Khóa 2: Trần vốn và stop-loss ngày"
         description="Auto-Bet dừng trong ngày khi tổng stake chạm trần hoặc lỗ đã chốt chạm stop-loss."
       >
         <FieldGrid>
@@ -72,7 +72,7 @@ export function AutoBetLocksGrid({ config, status, onChange }: AutoBetLocksGridP
           <div className="grid gap-1.5">
             <p className="num m-0 flex justify-between text-[13.5px]">
               <span className="text-muted">Lãi lỗ đã chốt</span>
-              <span className={pnl < 0 ? 'text-neg' : ''}>
+              <span className={signedTextClass(pnl)}>
                 {formatSignedK(pnl, 1)} / −{formatK(config.daily_stop_loss_k)}
               </span>
             </p>
@@ -86,7 +86,7 @@ export function AutoBetLocksGrid({ config, status, onChange }: AutoBetLocksGridP
         {locks?.stop_loss_tripped && <p className="m-0 mt-3 font-semibold text-live-text">Đã chạm stop-loss, Auto-Bet dừng tới hết ngày.</p>}
       </SettingsBlock>
 
-      <SettingsBlock title="Khóa 3: chất lượng kèo" description="Chỉ đặt signal thuộc tier đã chọn và vượt các ngưỡng dưới đây.">
+      <SettingsBlock title="Khóa 3: Chất lượng kèo" description="Chỉ đặt signal thuộc tier đã chọn và vượt các ngưỡng dưới đây.">
         <Segmented
           className="mb-4"
           variant="solid"

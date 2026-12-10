@@ -107,7 +107,7 @@ export function BetSlip({ target, betMode, maxOddsDriftPct, onPlaced, onBusyChan
     return (
       <section aria-label="Kết quả đặt đơn" className={shell}>
         {title('Đã đặt đơn')}
-        <p className="m-0 text-[14px]">{placed.message}</p>
+        <p role="status" className="m-0 text-[14px] text-pos">{placed.message}</p>
         <p className="num m-0 text-[13px] text-muted">
           Mã {placed.bet_id} · {formatK(placed.stake_k)} @ {formatOdds(placed.executed_odds)} · trả về {formatK(placed.potential_payout_k, 1)}
         </p>

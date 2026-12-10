@@ -35,7 +35,7 @@ function entryState(e: ProxyPoolEntry): { text: string; cls: string } {
       cls: e.failure_count >= 3 ? 'text-neg' : 'text-muted',
     };
   }
-  return e.is_active ? { text: 'Đang dùng', cls: 'text-fg' } : { text: 'Dự phòng sẵn sàng', cls: 'text-muted' };
+  return e.is_active ? { text: 'Đang dùng', cls: 'text-pos' } : { text: 'Dự phòng sẵn sàng', cls: 'text-muted' };
 }
 
 export function ProxySettingsPanel({ config, proxyText, onProxyTextChange, onConfigPatch, onPoolStatusUpdated }: ProxySettingsPanelProps) {
@@ -155,7 +155,7 @@ export function ProxySettingsPanel({ config, proxyText, onProxyTextChange, onCon
                     </div>
                   </div>
                   {res && (
-                    <p className={`num m-0 mt-1.5 break-words text-[13px] ${res.ok ? 'text-fg' : 'text-live-text'}`}>
+                    <p className={`num m-0 mt-1.5 break-words text-[13px] ${res.ok ? 'text-pos' : 'text-live-text'}`}>
                       {res.ok ? 'OK' : 'Lỗi'}: {res.message}
                     </p>
                   )}

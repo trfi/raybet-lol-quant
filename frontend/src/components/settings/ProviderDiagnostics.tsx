@@ -11,7 +11,7 @@ interface ProviderDiagnosticsProps {
 }
 
 const STATUS: Record<ProviderStatus, { label: string; cls: string }> = {
-  healthy: { label: 'Ổn', cls: 'text-fg' },
+  healthy: { label: 'Ổn', cls: 'text-pos' },
   degraded: { label: 'Chập chờn', cls: 'text-muted' },
   offline: { label: 'Mất kết nối', cls: 'text-neg' },
   unconfigured: { label: 'Chưa cấu hình', cls: 'text-dim' },

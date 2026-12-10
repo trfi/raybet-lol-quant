@@ -93,7 +93,7 @@ export function reliabilityLabelVi(label: string): string {
 export function signedTextClass(value: number | null | undefined): string {
   if (value === null || value === undefined || Number.isNaN(value)) return 'text-dim';
   if (value < 0) return 'text-neg';
-  if (value > 0) return 'text-fg';
+  if (value > 0) return 'text-pos';
   return 'text-muted';
 }
 
@@ -111,7 +111,7 @@ export function tierTextClass(tier: string | null | undefined): string {
 export function reliabilityTextClass(label: string): string {
   switch (label) {
     case 'high':
-      return 'text-fg';
+      return 'text-pos';
     case 'medium':
       return 'text-muted';
     default:

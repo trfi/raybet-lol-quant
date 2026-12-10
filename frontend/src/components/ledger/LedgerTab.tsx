@@ -141,7 +141,7 @@ export function LedgerTab({ refreshTick, onBetMutated }: LedgerTabProps) {
       </header>
 
       {notice && (
-        <p role={notice.error ? 'alert' : 'status'} className={`m-0 text-[14px] ${notice.error ? 'text-live-text' : 'text-muted'}`}>
+        <p role={notice.error ? 'alert' : 'status'} className={`m-0 text-[14px] ${notice.error ? 'text-live-text' : 'text-pos'}`}>
           {notice.text}
         </p>
       )}
@@ -161,7 +161,7 @@ export function LedgerTab({ refreshTick, onBetMutated }: LedgerTabProps) {
                     {formatSignedK(s.net_profit_k, 1)}
                   </dd>
                 </div>
-                <Stat label="ROI" value={formatSignedPct(s.roi_pct, 1)} tone={s.roi_pct < 0 ? 'neg' : 'default'} size="lg" />
+                <Stat label="ROI" value={formatSignedPct(s.roi_pct, 1)} valueClass={signedTextClass(s.roi_pct)} size="lg" />
                 <Stat label="Hit rate" value={formatPct(s.hit_rate, 1)} hint={`Odds TB ${formatOdds(s.avg_odds)}`} size="lg" />
                 <Stat label="Số đơn" value={s.total_bets} hint={`${s.won_bets} thắng · ${s.lost_bets} thua · ${s.pending_bets} chờ`} size="lg" />
                 <Stat label="Tổng stake" value={formatK(s.total_staked_k)} size="lg" />
@@ -169,7 +169,7 @@ export function LedgerTab({ refreshTick, onBetMutated }: LedgerTabProps) {
                   label="CLV TB"
                   value={clvSamples > 0 ? formatClv(s.avg_clv_pct) : 'N/A'}
                   hint={`${clvSamples} đơn có giá đóng cửa`}
-                  tone={clvSamples > 0 && (s.avg_clv_pct ?? 0) < 0 ? 'neg' : 'default'}
+                  valueClass={clvSamples > 0 ? signedTextClass(s.avg_clv_pct) : 'text-dim'}
                   size="lg"
                 />
               </dl>

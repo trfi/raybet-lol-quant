@@ -2,6 +2,7 @@ export const CHART = {
   primary: '#6e9de6',
   secondary: '#c8c8d0',
   neg: '#ff8a8a',
+  pos: '#3ccfbf',
   grid: '#26262e',
   axis: '#8a8a96',
   fontSize: 12,

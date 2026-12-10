@@ -22,6 +22,10 @@ function ChartBlock({ title, aside, empty, children }: { title: string; aside?: 
 
 export function LedgerCharts({ ledger, backtest }: LedgerChartsProps) {
   const equity = ledger?.equity_curve ?? [];
+  const values = equity.map((p) => p.cumulative_profit_k);
+  const hi = Math.max(...values);
+  const lo = Math.min(...values);
+  const zeroAt = hi > 0 && lo < 0 ? hi / (hi - lo) : lo >= 0 ? 1 : 0;
   const calibData = (backtest?.calibration_bins ?? []).map((b) => ({
     bin: b.bin_label,
     predicted: Number((b.predicted_avg * 100).toFixed(1)),
@@ -34,9 +38,15 @@ export function LedgerCharts({ ledger, backtest }: LedgerChartsProps) {
         <ResponsiveContainer width="100%" height="100%">
           <AreaChart data={equity} margin={{ top: 4, right: 8, left: -14, bottom: 0 }}>
             <defs>
-              <linearGradient id="pnlGrad" x1="0" y1="0" x2="0" y2="1">
-                <stop offset="0%" stopColor={CHART.primary} stopOpacity={0.3} />
-                <stop offset="100%" stopColor={CHART.primary} stopOpacity={0} />
+              <linearGradient id="pnlStroke" x1="0" y1="0" x2="0" y2="1">
+                <stop offset={zeroAt} stopColor={CHART.pos} />
+                <stop offset={zeroAt} stopColor={CHART.neg} />
+              </linearGradient>
+              <linearGradient id="pnlFill" x1="0" y1="0" x2="0" y2="1">
+                <stop offset={0} stopColor={CHART.pos} stopOpacity={0.28} />
+                <stop offset={zeroAt} stopColor={CHART.pos} stopOpacity={0.04} />
+                <stop offset={zeroAt} stopColor={CHART.neg} stopOpacity={0.04} />
+                <stop offset={1} stopColor={CHART.neg} stopOpacity={0.28} />
               </linearGradient>
             </defs>
             <CartesianGrid stroke={CHART.grid} vertical={false} />
@@ -44,7 +54,14 @@ export function LedgerCharts({ ledger, backtest }: LedgerChartsProps) {
             <YAxis {...chartAxis} />
             <ReferenceLine y={0} stroke={CHART.axis} />
             <Tooltip {...chartTooltip} />
-            <Area type="monotone" dataKey="cumulative_profit_k" name="Lãi lũy kế (K)" stroke={CHART.primary} strokeWidth={2} fill="url(#pnlGrad)" />
+            <Area
+              type="monotone"
+              dataKey="cumulative_profit_k"
+              name="Lãi lũy kế (K)"
+              stroke={zeroAt === 1 ? CHART.pos : zeroAt === 0 ? CHART.neg : 'url(#pnlStroke)'}
+              strokeWidth={2}
+              fill="url(#pnlFill)"
+            />
           </AreaChart>
         </ResponsiveContainer>
       </ChartBlock>

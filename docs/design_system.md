@@ -13,12 +13,15 @@ Dark-only esports-broadcast look: condensed italic display type, slanted and cut
 | cobalt-text | #6e9de6 | accent text, focus ring, thin rules and markers |
 | live / live-text / live-deep | #d0343a / #ff8a8a / #1c0b0b | LIVE mode only: danger fills, LIVE text, LIVE surfaces |
 | neg | #ff8a8a | losses and failed states |
+| pos | #3ccfbf | realized profit, positive ROI/CLV, won bets, healthy providers, the active proxy, Auto-Bet running in Dry-Run, high data reliability (≥ 72%, the backend's "high" label), passed tests, successful saves and placed bets |
 
 Why two cobalts: the brand cobalt #0047AB is 2.34:1 on the background, below WCAG AA for text and below 3:1 for UI marks, but white on it is 8.44:1. So #0047AB is used only as a fill: behind white text, or as a probability bar whose value is always printed beside it. #6E9DE6 (6.2:1 or better on every surface) carries accent text, focus outlines and thin markers.
 
-Why red is reserved: red means real money. The LIVE fill was darkened to #d0343a so white labels reach 4.96:1; red-on-dark text uses #ff8a8a. Losses reuse the same pale red, profits are plain white with a "+", so P&L reads by sign without introducing green. Tiers are shown by letter weight (S cobalt, A white, B dim), not by colored badges.
+Why red is reserved: red means real money. The LIVE fill was darkened to #d0343a so white labels reach 4.96:1; red-on-dark text uses #ff8a8a. Losses reuse the same pale red. Tiers are shown by letter weight (S cobalt, A white, B dim), not by colored badges.
 
-Charts take their palette from frontend/src/components/charts/chartTheme.ts (primary #6e9de6, secondary #c8c8d0) so Explorer and Ledger stay consistent; it duplicates token hex values because Recharts needs literal colors.
+Why teal for gains: profit, positive ROI/CLV, won bets and healthy providers use #3CCFBF (10.2:1 on bg, 9.0:1 on raise). A plain green such as #5FD08A was rejected because under deuteranopia simulation it is nearly indistinguishable from #FF8A8A, while teal keeps a blue component that stays apart from the red. The "+"/"−" sign remains the primary cue. Teal is text and small marks only (white on it is under 2:1), and it is not used for signal EV/Edge: every signal is positive by construction, so coloring them would flood the Signals view.
+
+Charts take their palette from frontend/src/components/charts/chartTheme.ts (primary #6e9de6, secondary #c8c8d0, pos/neg for P&L) so Explorer and Ledger stay consistent; it duplicates token hex values because Recharts needs literal colors. The cumulative P&L curve is split at zero (teal above, pale red below) with a bounding-box gradient; when the curve never crosses zero it uses a solid color instead, because a gradient on a flat, zero-height line does not render.
 
 ## Type
 

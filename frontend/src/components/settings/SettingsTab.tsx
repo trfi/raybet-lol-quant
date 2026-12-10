@@ -289,7 +289,7 @@ export function SettingsTab({ section, status, autoBetStatus, refreshTick, onCon
               </p>
             ) : (
               saveNotice && (
-                <p role={saveNotice.ok ? 'status' : 'alert'} className={`m-0 ${saveNotice.ok ? 'text-fg' : 'text-live-text'}`}>
+                <p role={saveNotice.ok ? 'status' : 'alert'} className={`m-0 ${saveNotice.ok ? 'text-pos' : 'text-live-text'}`}>
                   {saveNotice.text}
                 </p>
               )

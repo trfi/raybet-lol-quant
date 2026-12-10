@@ -44,7 +44,7 @@ export function AutoBetPage({ status, error, onRefresh }: AutoBetPageProps) {
       onRefresh();
       setMsg({
         text: res.paused_reason ? `Auto-Bet đang tạm dừng: ${res.paused_reason}` : `Đã chạy xong một lượt, ${res.recent_decisions.length} quyết định gần đây.`,
-        error: false,
+        error: Boolean(res.paused_reason),
       });
     } catch (err) {
       setMsg({ text: err instanceof Error ? err.message : 'Chạy Auto-Bet thất bại', error: true });
@@ -74,7 +74,7 @@ export function AutoBetPage({ status, error, onRefresh }: AutoBetPageProps) {
         <div>
           <h1 className="m-0 font-display text-[34px] font-extrabold italic leading-none">Auto-Bet</h1>
           <p className={`m-0 mt-1.5 flex items-center gap-2 text-[15px] ${st.alert ? 'text-live-text' : 'text-fg'}`}>
-            <i aria-hidden="true" className={`h-2.5 w-2.5 rounded-full ${!status.enabled ? 'bg-dim' : st.alert ? 'bg-live-text' : 'bg-cobalt-text'}`} />
+            <i aria-hidden="true" className={`h-2.5 w-2.5 rounded-full ${st.dot}`} />
             {st.text} · ngày {status.today_date_vn}
           </p>
         </div>
@@ -97,7 +97,7 @@ export function AutoBetPage({ status, error, onRefresh }: AutoBetPageProps) {
         </p>
       )}
       {msg && (
-        <p role="status" className={`m-0 text-[14px] ${msg.error ? 'text-live-text' : 'text-muted'}`}>
+        <p role="status" className={`m-0 text-[14px] ${msg.error ? 'text-live-text' : 'text-pos'}`}>
           {msg.text}
         </p>
       )}
