@@ -1,10 +1,10 @@
 export function formatPct(value: number | null | undefined, digits = 1): string {
-  if (value === null || value === undefined || Number.isNaN(value)) return '—';
+  if (value === null || value === undefined || Number.isNaN(value)) return 'N/A';
   return `${(value * 100).toFixed(digits)}%`;
 }
 
 export function formatSignedPct(value: number | null | undefined, digits = 1): string {
-  if (value === null || value === undefined || Number.isNaN(value)) return '—';
+  if (value === null || value === undefined || Number.isNaN(value)) return 'N/A';
   const sign = value > 0 ? '+' : '';
   return `${sign}${value.toFixed(digits)}%`;
 }
@@ -42,7 +42,7 @@ export function formatK(value: number | null | undefined, digits = 0): string {
 }
 
 export function formatOdds(value: number | null | undefined): string {
-  if (value === null || value === undefined || Number.isNaN(value)) return '—';
+  if (value === null || value === undefined || Number.isNaN(value)) return 'N/A';
   return value.toFixed(2);
 }
 
@@ -57,7 +57,7 @@ export function formatTokens(value: number | null | undefined): string {
 }
 
 export function formatTimeVi(iso: string | null | undefined): string {
-  if (!iso) return '—';
+  if (!iso) return 'N/A';
   const dt = new Date(iso);
   if (Number.isNaN(dt.getTime())) return iso;
   return dt.toLocaleString('vi-VN', {
@@ -69,7 +69,7 @@ export function formatTimeVi(iso: string | null | undefined): string {
 }
 
 export function formatShortTime(iso: string | null | undefined): string {
-  if (!iso) return '—';
+  if (!iso) return 'N/A';
   const dt = new Date(iso);
   if (Number.isNaN(dt.getTime())) return iso;
   return dt.toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit' });
@@ -119,4 +119,51 @@ export function reliabilityLabelVi(label: string): string {
     default:
       return 'Dữ liệu mỏng (Cảnh báo)';
   }
+}
+
+export function signedTextClass(value: number | null | undefined): string {
+  if (value === null || value === undefined || Number.isNaN(value)) return 'text-dim';
+  if (value < 0) return 'text-neg';
+  if (value > 0) return 'text-fg';
+  return 'text-muted';
+}
+
+export function tierTextClass(tier: string | null | undefined): string {
+  switch (tier) {
+    case 'S':
+      return 'text-cobalt-text';
+    case 'A':
+      return 'text-fg';
+    default:
+      return 'text-dim';
+  }
+}
+
+export function reliabilityTextClass(label: string): string {
+  switch (label) {
+    case 'high':
+      return 'text-fg';
+    case 'medium':
+      return 'text-muted';
+    default:
+      return 'text-live-text';
+  }
+}
+
+export function formatSignedK(value: number | null | undefined, digits = 0): string {
+  if (value === null || value === undefined || Number.isNaN(value)) return 'N/A';
+  if (value === 0) return formatK(0, digits);
+  return `${value > 0 ? '+' : '−'}${formatK(Math.abs(value), digits)}`;
+}
+
+export function formatUntil(iso: string | null | undefined, nowMs: number = Date.now()): string {
+  if (!iso) return '';
+  const t = Date.parse(iso);
+  if (Number.isNaN(t)) return '';
+  const mins = Math.round((t - nowMs) / 60000);
+  if (mins < 0) return 'đã bắt đầu';
+  if (mins < 60) return `còn ${mins}p`;
+  const hrs = Math.floor(mins / 60);
+  if (hrs >= 48) return `còn ${Math.floor(hrs / 24)} ngày`;
+  return `còn ${hrs}g ${String(mins % 60).padStart(2, '0')}p`;
 }

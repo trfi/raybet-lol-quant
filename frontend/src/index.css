@@ -1,4 +1,59 @@
 @import "tailwindcss";
+@import "@fontsource/saira/400.css";
+@import "@fontsource/saira/500.css";
+@import "@fontsource/saira/600.css";
+@import "@fontsource/saira-condensed/500.css";
+@import "@fontsource/saira-condensed/600.css";
+@import "@fontsource/saira-condensed/700.css";
+@import "@fontsource/saira-condensed/800.css";
+
+@theme {
+  --color-bg: #0a0a0c;
+  --color-panel: #121216;
+  --color-raise: #1a1a20;
+  --color-line: #26262e;
+  --color-line-2: #383842;
+  --color-fg: #f4f4f6;
+  --color-muted: #a4a4b0;
+  --color-dim: #8a8a96;
+  --color-cobalt: #0047ab;
+  --color-cobalt-text: #6e9de6;
+  --color-live: #d0343a;
+  --color-live-text: #ff8a8a;
+  --color-live-deep: #1c0b0b;
+  --color-neg: #ff8a8a;
+
+  --font-sans: 'Saira', system-ui, sans-serif;
+  --font-display: 'Saira Condensed', 'Saira', system-ui, sans-serif;
+
+  --animate-drawer-in: drawer-in 0.24s cubic-bezier(0.2, 0.7, 0.2, 1);
+  --animate-fade-in: fade-in 0.2s ease-out;
+
+  @keyframes drawer-in {
+    from { transform: translateX(24px); opacity: 0; }
+    to { transform: none; opacity: 1; }
+  }
+  @keyframes fade-in {
+    from { opacity: 0; transform: translateY(6px); }
+    to { opacity: 1; transform: none; }
+  }
+}
+
+@utility cut-corner {
+  clip-path: polygon(0 0, 100% 0, 100% calc(100% - 16px), calc(100% - 16px) 100%, 0 100%);
+}
+
+@utility cut-corner-lg {
+  clip-path: polygon(0 0, 100% 0, 100% calc(100% - 22px), calc(100% - 22px) 100%, 0 100%);
+}
+
+@utility slant {
+  clip-path: polygon(8px 0, 100% 0, calc(100% - 8px) 100%, 0 100%);
+}
+
+@utility num {
+  font-variant-numeric: tabular-nums lining-nums;
+}
 
 @layer base {
   :root {
@@ -6,31 +61,65 @@
   }
 
   body {
-    background-color: #080d14;
-    color: #e2e8f0;
-    font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+    background-color: var(--color-bg);
+    color: var(--color-fg);
+    font-family: var(--font-sans);
+    font-size: 14.5px;
+    line-height: 1.45;
+    -webkit-font-smoothing: antialiased;
   }
-}
 
-.font-mono-num {
-  font-variant-numeric: tabular-nums;
-  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
-}
+  button:not(:disabled),
+  a[href],
+  summary,
+  label[for],
+  [role='button'],
+  [role='tab'],
+  [role='switch'],
+  select,
+  input[type='checkbox'],
+  input[type='radio'] {
+    cursor: pointer;
+  }
 
-::-webkit-scrollbar {
-  width: 6px;
-  height: 6px;
-}
+  button:disabled,
+  input:disabled,
+  select:disabled {
+    cursor: not-allowed;
+  }
 
-::-webkit-scrollbar-track {
-  background: #0c131d;
-}
+  :focus-visible {
+    outline: 2px solid var(--color-cobalt-text);
+    outline-offset: 2px;
+  }
 
-::-webkit-scrollbar-thumb {
-  background: #1e2d3f;
-  border-radius: 3px;
-}
+  ::selection {
+    background: var(--color-cobalt);
+    color: #fff;
+  }
 
-::-webkit-scrollbar-thumb:hover {
-  background: #2c4159;
+  ::-webkit-scrollbar {
+    width: 8px;
+    height: 8px;
+  }
+  ::-webkit-scrollbar-track {
+    background: var(--color-bg);
+  }
+  ::-webkit-scrollbar-thumb {
+    background: var(--color-line-2);
+  }
+  ::-webkit-scrollbar-thumb:hover {
+    background: var(--color-dim);
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    *,
+    *::before,
+    *::after {
+      animation-duration: 0.01ms !important;
+      animation-iteration-count: 1 !important;
+      transition-duration: 0.01ms !important;
+      scroll-behavior: auto !important;
+    }
+  }
 }
