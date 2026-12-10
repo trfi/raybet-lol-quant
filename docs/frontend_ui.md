@@ -1,29 +1,36 @@
-# Raybet LOL Quant & 1-Click Betting Desk Frontend
+# Frontend UI
 
-## Architecture & Module Layout
+React 19 + TypeScript + Vite + Tailwind CSS v4 under frontend/, consuming the REST + SSE contract in docs/api_contract.md. Vite proxies /api to http://127.0.0.1:8000 in development. Visual tokens and their rationale live in docs/design_system.md.
 
-The React 19 + TypeScript + Vite + Tailwind CSS v4 frontend lives under frontend/ and targets the REST + SSE contract documented in docs/api_contract.md. Vite proxies /api requests to http://127.0.0.1:8000 during development.
+## Shell and routing
 
-- frontend/src/types/api.ts: Canonical TypeScript interfaces matching all REST, SSE, Auth, Auto-Bet (Option 1 haircut, time window, steam guard), Multi-Proxy Pool, Secondary LLM Provider #2, CLV/breakdowns, Replay Backtest, Telegram, AI Usage, TournamentMetaSnapshot, ChampionMetaSummary, ChampionPresenceItem, HistoricalStats (with prop_reliability), and expanded TeamMetrics / TeamComparisonStats payloads.
-- frontend/src/api/client.ts: Typed fetch wrapper (api), ApiError, Bearer token storage (raybet_dash_token), automatic 401 interception, SSE listener (subscribePipelineEvents), authenticated file downloads (downloadBetsCsv, downloadConfigJson, downloadSqliteBackup), config JSON import (importConfigJson), SQLite backup restore (restoreSqliteBackup), proxy pool controls, LLM provider probes, single-provider health checks, and on-demand SQLite backup trigger.
-- frontend/src/utils/format.ts: Currency formatting in Raybet VND (K) units (formatK), USD spend, token counts, percentages, decimal odds, CLV helpers, Vietnamese timestamps, live countdowns (formatCountdown), and tier/reliability badge helpers.
-- frontend/src/App.tsx: Root shell managing auth, persisted signal filters (including sortBy and hideLowData), SSE-driven scan completion (with 90s disconnect fallback), and DRY-RUN/LIVE modal coordination.
-- frontend/src/components/auth/LoginGate.tsx: Password login gate triggered by auth_required && !authenticated or HTTP 401.
-- frontend/src/components/layout/TopBar.tsx: Global header showing account balance (K), clickable Auto-Bet status pill, AI spend badge, provider health pills, Auto-Scan toggle with live server-synced countdown to scheduler.next_run_at, manual scan button, DRY-RUN vs LIVE safety switch, Logout button, and Raybet session-expired alert banner.
-- frontend/src/components/modals/LiveModeConfirmModal.tsx: Safety confirmation requiring the operator to type LIVE before unlocking live-betting UI mode.
-- frontend/src/components/modals/BetConfirmModal.tsx and BetStakeControls.tsx: 1-Click Pre-Bet Confirmation modal calling POST /api/bets/preview, quick stakes (34 K, 50 K, 100 K, Kelly), payout/profit preview, safety banners, and POST /api/bets/place.
-- frontend/src/components/signals/: Tab 1 (SignalsTab, KpiStrip, SignalsFilterBar, SignalCard, SignalsTable, ProbabilityBar) displaying ranked high-winrate pre-match picks, OUTRIGHT / CHUNG CUỘC badges when bo_format === "OUTRIGHT", already_placed badges, probability comparisons, Vietnamese reasoning, and reliability warnings.
-- frontend/src/components/explorer/: Tab 2 (MatchExplorerTab, MatchListSidebar, MatchMarketPanel, MatchStatsCharts, TournamentMetaCard) providing split-view exploration across rounds (Toàn trận, Chung cuộc, R1..R5) and OUTRIGHT badge support in match lists and headers:
-  - TournamentMetaCard.tsx (embedded at the top of MatchStatsCharts.tsx whenever tournament_meta, champion_meta, or team patch/region/pool fields exist, with null guards for older cached matches):
-    * Header badges: Locked Tournament Patch (Patch 16.xx), Vietnamese stage label (Play-Ins, Đầu Swiss-Bảng, Giữa-Cuối Giải, Knockout Bo5), Fearless Draft badge, and split reliability pills (Kèo chính vs Độ chín Kèo phụ).
-    * Tournament baseline strip: Tournament games played, Blue-side Winrate, Avg Kills, Avg Duration, Avg Dragons, Avg Barons, and Avg Towers.
-    * Team Meta & Readiness comparison: Region tag, patch games played, Champion Pool Depth %, Early Agency %, rest hours / 72h map load (highlighting < 36h fatigue in amber), and signature champion chips.
-    * Champion Meta table/chips: Top priority picks (Pick% vs Ban%) alongside top most-banned OP champions to visually separate Pick Rate from Presence.
-- frontend/src/components/ledger/: Tab 3 (LedgerTab, LedgerCharts, LedgerBreakdownPanel, BacktestTierTable, BetHistoryTable) tracking Dry-Run vs Live slips, CLV KPIs, CSV export, Walk-Forward vs Replay backtest toggle, 5-tab breakdowns, UTC+7 cumulative equity curve, and calibration charts.
-- frontend/src/components/settings/: Tab 4 (SettingsTab, AutoBetPanel, AutoBetLocksGrid, AutoBetAdvancedGuards, LlmProvidersPanel, ProxySettingsPanel, RiskAndLiveConfigFields, SystemOpsPanel, DataSyncPanel, TelegramAndSessionPanel, ProviderDiagnostics, AiUsagePanel) configuring 24/7 Auto-Bet locks, correlation haircut, pre-start window, steam guard, bankroll sync, SocketCluster, SQLite backup, VPS-to-local Config JSON & SQLite Export/Import with Safe Import guard, Telegram alerts, Hot Raybet session updater, Primary/Fallback LLM providers, multi-proxy pool, and AI spend logs.
+- frontend/src/routing.ts: hash routes `#/signals`, `#/matches/<id>`, `#/autobet`, `#/ledger`, `#/settings/<section>` (sections: autobet, llm, proxy, telegram, system; unknown falls back to autobet). Hash routing needs no server rewrite rules, so the single-container FastAPI static mount keeps working, and every view, match and settings section is deep-linkable (the session-expired banner links to `#/settings/telegram`, the TopBar AI cost to `#/settings/llm`).
+- frontend/src/App.tsx: auth gate, status polling (15 s) plus SSE pipeline events, persisted signal filters, manual DRY-RUN/LIVE mode, and the right-hand bet drawer. Route changes close the mobile nav and scroll main to top; leaving Signals/Matches closes the drawer unless a LIVE order is in flight.
+- components/layout/: Sidebar (nav, Settings sub-links, always-visible AutoBetSummary), TopBar (provider health, auto-scan toggle with server-synced countdown, Quét ngay, balance, AI cost, DRY-RUN/LIVE switch), StatusBanners (session expired, striped LIVE banner).
 
-## Safety & UX Decisions
+## Views
 
-- Dry-Run by Default: App initializes manual betMode to dry_run; Auto-Bet LIVE toggle stays disabled until backend allow_live_execution is enabled.
-- Zero Secret Exposure: The frontend never stores or embeds Raybet passwords, JWTs, Telegram tokens, or AI keys; secret fields arrive masked and Raybet credential updates are write-only.
-- No Mock Fallback in Production: Components strictly fetch from /api/* so connectivity, auth, or session-expiry states surface immediately.
+- Signals (components/signals/): the top signal is a VS block, the rest are two-column strips. Tier and category stay inline; win/EV thresholds, sort, tournament, search and hide-low-data fold into "Bộ lọc khác". There is no table/cards toggle: one layout keeps the scan path predictable.
+- Matches (components/explorer/): match list plus detail with round and category tabs. Selecting a market tile opens the same bet drawer as a signal. Stats reuse the shared chart theme (components/charts/chartTheme.ts).
+- Auto-Bet (components/autobet/): monitoring only: today's P&L, stop-loss room, daily cap, active locks, filterable decision log, and "Chạy ngay". Configuration lives in Settings so there is one place that writes Auto-Bet config.
+- Ledger (components/ledger/): summary, equity and calibration charts, responsive bet list, breakdowns, backtest. Settle/cancel controls only render for pending Dry-Run bets because the API rejects them for LIVE.
+- Settings (components/settings/): five routed sections over one config draft held in SettingsTab, so unsaved edits survive switching sections. A sticky save bar appears only when the draft differs from the last saved config; saving writes all sections. Telegram test, Raybet session update, proxy test/select/reset, provider checks, backups and data import act immediately and never go through the draft. Shared form controls are in components/settings/fields.tsx.
+
+## Bet flow
+
+Selecting a signal or market opens BetDrawerContent (components/betslip/): probability ladder (Raybet de-vig, Quant, Jev, LLM, Ensemble), reasoning, warnings, then BetSlip.
+
+1. Edit: quick stakes 34/50/100/Kelly, payout at analysis odds.
+2. Review: POST /api/bets/preview for live odds, drift, suspension, updated EV and balance.
+3. Confirm: POST /api/bets/place with `mode`, `dry_run = !isLive`, `confirm_live = isLive`, `expected_odds` from the preview and the configured `max_odds_drift_pct`.
+
+Preview and place are separate steps so the operator always sees the live odds they are confirming; the backend still re-checks drift and suspension (HTTP 409).
+
+## Safety decisions
+
+- DRY-RUN is the default manual mode. Switching to LIVE requires typing LIVE in LiveModeConfirmModal; the backend still enforces its four-gate check (docs/architecture.md).
+- Destructive or money-moving actions confirm in a modal: arming LIVE, running Auto-Bet while it is in LIVE mode, cancelling a Dry-Run bet, restoring SQLite. Safe Import defaults to on.
+- The Auto-Bet LIVE mode button stays disabled while the draft has `allow_live_execution` off.
+- The drawer cannot be closed while a LIVE order is submitting.
+- Secrets never reach the browser: Telegram token and proxy passwords arrive masked, Raybet credential updates are write-only.
+- No mock fallback: views fetch /api/* only, and every data view has loading, empty and error (with retry) states.

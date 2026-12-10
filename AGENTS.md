@@ -41,6 +41,7 @@ Consult the relevant file in `docs/` before modifying a subsystem, and update it
 - `docs/raybet_api.md` — reverse-engineered Raybet (rbvn6.com) dual-service API and mirror handling
 - `docs/lol_data_sources.md` — LoL esports data providers, caching, and team/player entity resolution
 - `docs/frontend_ui.md` — React desk structure, state flow, and UI conventions
+- `docs/design_system.md` — Broadcast color/type tokens, contrast rationale, and interaction rules
 - `docs/deployment_dokploy.md` — Dokploy VPS deployment, Docker Compose config, volumes, and healthchecks
 
 ## Working Conventions

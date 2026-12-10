@@ -1,0 +1,70 @@
+<!doctype html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>2 hướng redesign · Raybet Quant Desk</title>
+<style>
+  :root { color-scheme: dark; --bg: #121212; --fg: #ececec; --muted: #a8a8a8; --line: #2c2c2c; --focus: #f0c674; }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--fg); font: 15px/1.6 system-ui, 'Segoe UI', sans-serif; }
+  main { max-width: 880px; margin: 0 auto; padding: 48px 20px 80px; }
+  h1 { font-size: 30px; line-height: 1.2; margin: 0 0 10px; }
+  .lead { color: var(--muted); margin: 0 0 8px; }
+  ol { list-style: none; padding: 0; margin: 36px 0 0; display: grid; gap: 0; }
+  li { padding: 24px 0; border-top: 1px solid var(--line); }
+  h2 { margin: 0; font-size: 21px; }
+  h2 a { color: var(--fg); text-underline-offset: 4px; }
+  h2 a:hover { color: var(--focus); }
+  a:focus-visible { outline: 2px solid var(--focus); outline-offset: 3px; }
+  .read { margin: 6px 0 10px; color: var(--muted); font-size: 14px; }
+  dl { margin: 0; display: grid; grid-template-columns: 110px 1fr; gap: 4px 14px; font-size: 14px; }
+  dt { color: var(--muted); }
+  dd { margin: 0; }
+  .sw { display: inline-block; width: 12px; height: 12px; border-radius: 2px; vertical-align: -1px; margin-right: 4px; border: 1px solid #ffffff33; }
+  .common { margin-top: 40px; padding-top: 20px; border-top: 1px solid var(--line); color: var(--muted); font-size: 14px; }
+  .common h2 { color: var(--fg); font-size: 17px; margin-bottom: 6px; }
+  .common ul { margin: 0; padding-left: 18px; }
+</style>
+</head>
+<body>
+<main>
+  <h1>2 hướng redesign cho Raybet Quant Desk</h1>
+  <p class="lead">Bản nháp để chọn hướng, chưa phải giao diện cuối. Cả 2 dùng cùng một bộ dữ liệu mẫu và cùng luồng: sidebar, danh sách Signals, drawer chi tiết có bet slip. Khác nhau ở bố cục, giọng chữ và mức năng lượng.</p>
+  <p class="lead">Bấm một signal để mở drawer, thử chọn stake, "Xem lại đơn", bật thử LIVE để xem cảnh báo. Không có lệnh nào được gửi.</p>
+
+  <ol>
+    <li>
+      <h2><a href="01-so-lenh.html">01 · Sổ Lệnh</a></h2>
+      <p class="read">Đọc là: bàn giao dịch cá nhân dùng nhiều giờ, ngôn ngữ terminal tài chính tối giản. ENERGY 1 / RHYTHM 1 / MOTION 2.</p>
+      <dl>
+        <dt>Màu</dt><dd><span class="sw" style="background:#121110"></span>Graphite ấm + <span class="sw" style="background:#e8a33d"></span>hổ phách chỉ cho Tier S, odds và nút chính: mắt nghỉ được, điểm nhấn chỉ ở chỗ cần quyết định.</dd>
+        <dt>Chữ</dt><dd>IBM Plex Sans + Plex Mono: thiết kế cho giao diện kỹ thuật, số mono thẳng cột như sổ cái, có tiếng Việt đầy đủ.</dd>
+        <dt>Bố cục</dt><dd>Bảng hàng kẻ mảnh, mỗi signal một dòng: quét dọc so sánh odds/Win/EV nhanh nhất.</dd>
+        <dt>Logo nháp</dt><dd>Ba dòng sổ cái, dòng cuối kéo dài thành tia sáng.</dd>
+      </dl>
+    </li>
+    <li>
+      <h2><a href="03-broadcast.html">03 · Broadcast</a></h2>
+      <p class="read">Đọc là: màn hình kèo theo tinh thần sóng truyền hình esports, chữ đậm, bố cục bất đối xứng. ENERGY 3 / RHYTHM 3 / MOTION 2.</p>
+      <dl>
+        <dt>Màu</dt><dd><span class="sw" style="background:#0a0a0c"></span>Đen + trắng + <span class="sw" style="background:#0047ab"></span>cobalt #0047AB cho nút đặt và thanh xác suất, tông sáng #6E9DE6 cho chữ và vạch mảnh trên nền đen.</dd>
+        <dt>Chữ</dt><dd>Saira Condensed nghiêng cho tên đội và số, Saira cho đoạn văn: cảm giác thể thao, vẫn dễ đọc tiếng Việt.</dd>
+        <dt>Bố cục</dt><dd>Kèo số 1 chiếm một khối VS lớn làm tiêu điểm, các kèo còn lại là dải ngắn hai cột.</dd>
+        <dt>Logo nháp</dt><dd>Ba vạch xiên như dải thông tin trên sóng.</dd>
+      </dl>
+    </li>
+  </ol>
+
+  <section class="common">
+    <h2>Giống nhau ở cả 2</h2>
+    <ul>
+      <li>Chỉ dark theme. Tier S/A/B phân biệt bằng độ đậm và vị trí, không thêm màu.</li>
+      <li>DRY-RUN/LIVE là tín hiệu mạnh nhất: LIVE đổi băng cảnh báo, viền drawer, slip và nút xác nhận sang đỏ.</li>
+      <li>Bet slip trong drawer, bước "Xem lại đơn" tách riêng trước khi đặt. Settings tách thành mục con trong sidebar.</li>
+      <li>Logo là nháp theo yêu cầu, có thể đổi khi chốt hướng. Font tải từ Google Fonts chỉ cho demo; bản thật sẽ tự host.</li>
+    </ul>
+  </section>
+</main>
+</body>
+</html>

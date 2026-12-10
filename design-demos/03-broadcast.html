@@ -1,0 +1,331 @@
+<!doctype html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Demo 03 · Broadcast · Raybet Quant Desk</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Saira+Condensed:wght@500;600;700;800&family=Saira:wght@400;500;600&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="shared/base.css">
+<style>
+  :root {
+    --bg: #0a0a0c; --panel: #121216; --raise: #1a1a20; --line: #26262e; --line-2: #383842;
+    --fg: #f4f4f6; --muted: #a4a4b0; --dim: #8a8a96;
+    --accent: #0047ab; --accent-ink: #ffffff; --accent-text: #6e9de6;
+    --pos: #f4f4f6; --live: #d0343a;
+    --focus: #6e9de6;
+    --sidebar-w: 212px; --drawer-w: 430px;
+    font-family: 'Saira', system-ui, sans-serif; font-size: 14.5px; line-height: 1.45;
+  }
+  .num, .disp { font-family: 'Saira Condensed', sans-serif; font-variant-numeric: tabular-nums; }
+
+  .sidebar { background: var(--bg); border-right: 1px solid var(--line); padding: 16px 0; gap: 20px; }
+  .brand { display: flex; align-items: center; gap: 10px; padding: 0 16px; }
+  .brand b { font-family: 'Saira Condensed', sans-serif; font-weight: 800; font-size: 21px; line-height: 1; font-style: italic; }
+  .brand small { display: block; color: var(--muted); font-size: 12px; }
+  .nav ul { list-style: none; margin: 0; padding: 0; }
+  .nav a { display: flex; justify-content: space-between; align-items: center; min-height: 42px; padding: 0 16px; color: var(--muted); text-decoration: none; font-family: 'Saira Condensed', sans-serif; font-weight: 600; font-size: 17px; }
+  .nav a:hover { color: var(--fg); background: var(--panel); }
+  .nav a[aria-current="page"] { color: var(--fg); background: linear-gradient(90deg, rgb(0 71 171 / .5), transparent 80%); }
+  .nav .sub a { min-height: 34px; padding-left: 28px; font-family: 'Saira', sans-serif; font-weight: 400; font-size: 13.5px; }
+  .nav .sub a[aria-current="page"] { background: none; color: var(--muted); }
+  .ab { margin: auto 12px 0; padding: 14px; background: var(--panel); clip-path: polygon(0 0, 100% 0, 100% calc(100% - 14px), calc(100% - 14px) 100%, 0 100%); display: grid; gap: 10px; }
+  .ab-head { display: flex; justify-content: space-between; align-items: center; }
+  .ab-head h2 { margin: 0; font-family: 'Saira Condensed', sans-serif; font-weight: 700; font-size: 18px; }
+  .ab-on { font-size: 12.5px; color: var(--fg); display: inline-flex; gap: 6px; align-items: center; }
+  .ab-on i { width: 8px; height: 8px; border-radius: 50%; background: var(--accent-text); animation: blink 2s ease-in-out 3; }
+  @keyframes blink { 50% { opacity: .3; } }
+  .ab-pnl { font-family: 'Saira Condensed', sans-serif; font-size: 32px; font-weight: 800; line-height: 1; }
+  .ab small { color: var(--muted); font-size: 12.5px; }
+  .seg-bar { display: grid; grid-template-columns: repeat(10, 1fr); gap: 3px; }
+  .seg-bar i { height: 8px; background: var(--line-2); transform: skewX(-18deg); }
+  .seg-bar i.on { background: var(--fg); }
+  .ab a { color: var(--fg); font-weight: 600; font-size: 13.5px; }
+  .sample { font-size: 12px; color: var(--dim); padding: 0 16px; }
+
+  .topbar { display: flex; align-items: stretch; min-height: 58px; border-bottom: 1px solid var(--line); background: var(--bg); }
+  .topbar > * { display: flex; align-items: center; padding: 0 16px; }
+  .topbar > * + * { border-left: 1px solid var(--line); }
+  @media (min-width: 900px) { .topbar > .nav-toggle { display: none; } }
+  .tb-live-dot { gap: 8px; font-family: 'Saira Condensed', sans-serif; font-weight: 700; font-size: 17px; }
+  [data-providers] { gap: 12px; font-size: 12.5px; color: var(--muted); }
+  .prov { display: inline-flex; gap: 6px; align-items: center; }
+  .prov i { width: 6px; height: 6px; background: var(--fg); transform: rotate(45deg); }
+  .prov[data-status="degraded"] i { background: none; outline: 1.5px solid var(--live); }
+  .grow { flex: 1; border-left: 0 !important; }
+  .scan { gap: 10px; }
+  .scan .cd { font-family: 'Saira Condensed', sans-serif; font-size: 22px; font-weight: 700; }
+  .scan small { color: var(--muted); font-size: 12px; line-height: 1.1; }
+  .scan-btn { min-height: 40px; padding: 0 14px; background: var(--fg); color: var(--bg); font-family: 'Saira Condensed', sans-serif; font-weight: 700; font-size: 16px; clip-path: polygon(8px 0, 100% 0, calc(100% - 8px) 100%, 0 100%); background-image: linear-gradient(var(--accent), var(--accent)); background-size: var(--scan, 0%) 100%; background-repeat: no-repeat; background-color: var(--fg); }
+  .scan-btn:hover { background-color: #d8d8e0; }
+  .money { flex-direction: column; justify-content: center; align-items: flex-end !important; line-height: 1.1; }
+  .money small { color: var(--muted); font-size: 12px; }
+  .money b { font-family: 'Saira Condensed', sans-serif; font-size: 20px; }
+  .mode { gap: 4px; }
+  .mode button { min-height: 40px; padding: 0 14px; font-family: 'Saira Condensed', sans-serif; font-weight: 700; font-size: 16px; color: var(--muted); clip-path: polygon(8px 0, 100% 0, calc(100% - 8px) 100%, 0 100%); background: var(--panel); }
+  .mode button:hover { color: var(--fg); }
+  .mode [data-mode-btn="dry_run"][aria-pressed="true"] { background: var(--fg); color: var(--bg); }
+  .mode [data-mode-btn="live"][aria-pressed="true"] { background: var(--live); color: #fff; }
+  .live-banner { justify-content: center; padding: 8px; background: repeating-linear-gradient(-45deg, #4a0c0c 0 14px, #5c1010 14px 28px); color: #fff; font-family: 'Saira Condensed', sans-serif; font-weight: 700; font-size: 17px; }
+
+  .content { padding: 22px 26px 48px; }
+  .filters { display: flex; flex-wrap: wrap; gap: 8px 22px; align-items: center; margin-bottom: 18px; }
+  .filters h1 { margin: 0 12px 0 0; font-family: 'Saira Condensed', sans-serif; font-weight: 800; font-size: 34px; line-height: 1; font-style: italic; }
+  .tabs { display: inline-flex; gap: 2px; }
+  .tabs button { min-height: 36px; padding: 0 12px; font-family: 'Saira Condensed', sans-serif; font-weight: 600; font-size: 16px; color: var(--muted); border-bottom: 2px solid transparent; }
+  .tabs button:hover { color: var(--fg); }
+  .tabs button[aria-pressed="true"] { color: var(--fg); border-bottom-color: var(--accent-text); }
+
+  .featured { display: grid; grid-template-columns: 1fr auto 1fr; align-items: center; width: 100%; padding: 22px 26px 18px; background: var(--panel); margin-bottom: 14px; position: relative; clip-path: polygon(0 0, 100% 0, 100% calc(100% - 22px), calc(100% - 22px) 100%, 0 100%); transition: background .2s; }
+  .featured:hover { background: var(--raise); }
+  .featured[aria-current="true"] { box-shadow: inset 0 3px 0 var(--accent-text); }
+  .f-label { position: absolute; top: 14px; left: 26px; font-size: 13px; color: var(--muted); }
+  .f-team { font-family: 'Saira Condensed', sans-serif; font-weight: 800; font-size: clamp(44px, 6vw, 84px); line-height: .9; }
+  .f-team.b { text-align: right; color: var(--dim); }
+  .f-mid { text-align: center; padding: 0 18px; }
+  .f-mid .vs { font-family: 'Saira Condensed', sans-serif; font-style: italic; font-size: 22px; color: var(--muted); }
+  .f-mid .when { display: block; font-size: 13px; color: var(--muted); }
+  .f-bar { grid-column: 1 / -1; display: flex; height: 10px; margin-top: 18px; gap: 4px; }
+  .f-bar i { display: block; transform: skewX(-20deg); }
+  .f-bar .a { background: var(--accent); }
+  .f-bar .b { background: var(--line-2); }
+  .f-foot { grid-column: 1 / -1; display: flex; flex-wrap: wrap; gap: 6px 26px; margin-top: 12px; font-size: 14px; color: var(--muted); }
+  .f-foot b { font-family: 'Saira Condensed', sans-serif; color: var(--fg); font-size: 22px; font-weight: 700; margin-left: 4px; }
+
+  .strips { display: grid; grid-template-columns: 1.25fr 1fr; gap: 10px; }
+  .strip { display: grid; grid-template-columns: 30px 1fr auto; gap: 2px 14px; align-items: center; padding: 12px 16px 12px 12px; background: var(--panel); text-align: left; transition: background .2s; }
+  .strip:hover { background: var(--raise); }
+  .strip[aria-current="true"] { box-shadow: inset 3px 0 0 var(--accent-text); }
+  .strip:nth-child(3n+1) { grid-column: 1; }
+  .s-tier { grid-row: 1 / 3; font-family: 'Saira Condensed', sans-serif; font-weight: 800; font-size: 26px; font-style: italic; color: var(--dim); }
+  .strip[data-tier="S"] .s-tier { color: var(--accent-text); }
+  .strip[data-tier="A"] .s-tier { color: var(--fg); }
+  .s-match { font-family: 'Saira Condensed', sans-serif; font-weight: 700; font-size: 18px; line-height: 1.1; }
+  .s-sub { font-size: 13px; color: var(--muted); }
+  .s-odds { grid-row: 1 / 3; grid-column: 3; text-align: right; font-family: 'Saira Condensed', sans-serif; font-weight: 700; font-size: 26px; line-height: 1; }
+  .s-odds small { display: block; font-family: 'Saira', sans-serif; font-weight: 400; font-size: 12.5px; color: var(--muted); }
+  .s-placed { color: var(--fg); font-size: 12.5px; text-decoration: underline; text-decoration-color: var(--accent-text); text-underline-offset: 3px; }
+  .empty { color: var(--muted); }
+
+  .drawer { background: var(--panel); border-left: 1px solid var(--line); }
+  body[data-mode="live"] .drawer { border-left: 3px solid var(--live); }
+  .d-wrap { padding: 20px 22px 28px; display: grid; gap: 18px; }
+  .d-head { display: flex; justify-content: space-between; gap: 10px; }
+  .d-meta { margin: 0; font-size: 13px; color: var(--muted); }
+  .d-head h2 { margin: 2px 0; font-family: 'Saira Condensed', sans-serif; font-weight: 800; font-size: 32px; line-height: 1; font-style: italic; }
+  .d-close { width: 44px; height: 44px; display: grid; place-items: center; background: var(--raise); flex: none; }
+  .d-close:hover { background: var(--line-2); }
+  .d-pick { display: flex; justify-content: space-between; align-items: flex-end; border-bottom: 1px solid var(--line-2); padding-bottom: 12px; }
+  .d-pick b { display: block; font-family: 'Saira Condensed', sans-serif; font-size: 22px; font-weight: 700; }
+  .d-pick .od { font-family: 'Saira Condensed', sans-serif; font-size: 44px; font-weight: 800; line-height: .9; color: var(--accent-text); }
+  .d-stats { display: grid; grid-template-columns: repeat(4, 1fr); margin: 0; }
+  .d-stats div + div { border-left: 1px solid var(--line); padding-left: 12px; }
+  .d-stats dt { font-size: 12.5px; color: var(--muted); }
+  .d-stats dd { margin: 0; font-family: 'Saira Condensed', sans-serif; font-weight: 700; font-size: 22px; }
+  h3.sec { margin: 0 0 10px; font-family: 'Saira Condensed', sans-serif; font-weight: 700; font-size: 18px; }
+  .ladder { display: grid; gap: 6px; }
+  .rung { display: grid; grid-template-columns: 112px 1fr 50px; gap: 10px; align-items: center; font-size: 13px; color: var(--muted); }
+  .rung .num { text-align: right; color: var(--fg); font-size: 16px; font-weight: 600; }
+  .rung .t { height: 8px; background: var(--raise); position: relative; }
+  .rung .t i { position: absolute; inset: 0 auto 0 0; background: var(--line-2); }
+  .rung[data-key="ens"] { color: var(--fg); }
+  .rung[data-key="ens"] .t i { background: var(--accent); }
+  .reason p { margin: 0; color: #dcdce4; }
+  .rel { margin-top: 8px !important; font-size: 13px; color: var(--muted) !important; }
+  .warns { list-style: none; margin: 10px 0 0; padding: 0; display: grid; gap: 4px; font-size: 13px; }
+  .warns li { padding-left: 14px; position: relative; }
+  .warns li::before { content: ''; position: absolute; left: 0; top: .55em; width: 7px; height: 7px; background: var(--fg); transform: rotate(45deg); }
+
+  .slip { background: var(--bg); padding: 16px; display: grid; gap: 12px; clip-path: polygon(0 0, 100% 0, 100% calc(100% - 16px), calc(100% - 16px) 100%, 0 100%); }
+  body[data-mode="live"] .slip { background: #1c0b0b; }
+  .slip-title { margin: 0; display: flex; justify-content: space-between; font-family: 'Saira Condensed', sans-serif; font-weight: 700; font-size: 20px; }
+  .slip-mode { color: var(--muted); font-size: 15px; }
+  body[data-mode="live"] .slip-mode { color: #ff8a8a; }
+  .slip-stakes { display: grid; grid-template-columns: repeat(4, 1fr); gap: 4px; }
+  .stake { min-height: 44px; background: var(--raise); font-family: 'Saira Condensed', sans-serif; font-weight: 600; font-size: 16px; text-align: center; }
+  .stake:hover { background: var(--line-2); }
+  .stake[aria-pressed="true"] { background: var(--fg); color: var(--bg); }
+  .slip-out, .slip-review { margin: 0; display: grid; gap: 4px; }
+  .slip-out div, .slip-review div { display: flex; justify-content: space-between; }
+  .slip-out dt, .slip-review dt { color: var(--muted); }
+  .slip-out dd, .slip-review dd { margin: 0; font-family: 'Saira Condensed', sans-serif; font-weight: 700; font-size: 18px; }
+  .slip-note { margin: 0; font-size: 12.5px; color: var(--dim); }
+  .slip-placed { margin: 0; font-size: 13px; }
+  .slip-live-warn { margin: 0; color: #ffb4b4; font-weight: 600; }
+  .slip-actions { display: flex; gap: 6px; }
+  .btn-primary { flex: 1; min-height: 50px; background: var(--accent); color: var(--accent-ink); font-family: 'Saira Condensed', sans-serif; font-weight: 800; font-size: 19px; text-align: center; clip-path: polygon(10px 0, 100% 0, calc(100% - 10px) 100%, 0 100%); }
+  .btn-primary:hover { filter: brightness(1.1); }
+  .btn-primary:active { filter: brightness(.92); }
+  body[data-mode="live"] .btn-primary { background: var(--live); }
+  .btn-ghost { min-height: 50px; padding: 0 18px; background: var(--raise); font-family: 'Saira Condensed', sans-serif; font-weight: 700; font-size: 17px; }
+  .btn-ghost:hover { background: var(--line-2); }
+
+  .ph h1 { font-family: 'Saira Condensed', sans-serif; font-weight: 800; font-style: italic; font-size: 34px; margin: 0 0 6px; }
+  .ph p { color: var(--muted); max-width: 520px; }
+  .ph a { color: var(--fg); font-weight: 600; }
+  .toast { background: var(--fg); color: var(--bg); padding: 12px 18px; font-weight: 600; }
+
+  @media (max-width: 1360px) { .hide-lg { display: none !important; } .strips { grid-template-columns: 1fr; } .strip:nth-child(3n+1) { grid-column: auto; } }
+  @media (max-width: 899px) {
+    .topbar > * { padding: 0 10px; }
+    .content { padding: 14px 12px 48px; }
+    .featured { padding: 34px 16px 16px; }
+    .f-label { left: 16px; top: 10px; }
+    .f-foot b { font-size: 18px; }
+    .d-stats { grid-template-columns: repeat(2, 1fr); gap: 8px; }
+    .d-stats div + div { border-left: 0; padding-left: 0; }
+  }
+</style>
+</head>
+<body>
+<a class="skip" href="#main">Bỏ qua tới nội dung</a>
+<div class="app">
+  <aside class="sidebar" id="nav" aria-label="Điều hướng chính">
+    <div class="brand">
+      <svg width="36" height="28" viewBox="0 0 36 28" aria-hidden="true">
+        <path d="M8 0h12l-8 28H0z" fill="#f4f4f6"/>
+        <path d="M21 0h6l-8 28h-6z" fill="#0047ab"/>
+        <path d="M30 0h6l-8 28h-6z" fill="#6e9de6"/>
+      </svg>
+      <span><b>RAYBET</b><small>Quant Desk · logo nháp</small></span>
+    </div>
+    <nav class="nav" aria-label="Màn hình">
+      <ul>
+        <li><a href="#signals" data-nav="signals">Signals <span class="num" data-count></span></a></li>
+        <li><a href="#matches" data-nav="matches">Trận đấu</a></li>
+        <li><a href="#autobet" data-nav="autobet">Auto-Bet</a></li>
+        <li><a href="#ledger" data-nav="ledger">Ledger</a></li>
+        <li><a href="#settings" data-nav="settings">Settings</a>
+          <ul class="sub">
+            <li><a href="#settings" data-nav="settings">Khóa vốn Auto-Bet</a></li>
+            <li><a href="#settings" data-nav="settings">LLM &amp; Jev</a></li>
+            <li><a href="#settings" data-nav="settings">Proxy</a></li>
+            <li><a href="#settings" data-nav="settings">Telegram &amp; phiên</a></li>
+            <li><a href="#settings" data-nav="settings">Hệ thống</a></li>
+          </ul>
+        </li>
+      </ul>
+    </nav>
+    <div data-autobet></div>
+    <p class="sample">Dữ liệu mẫu, không phải tài khoản thật</p>
+  </aside>
+  <button type="button" class="scrim" data-nav-toggle aria-label="Đóng menu"></button>
+
+  <div class="shell">
+    <header class="topbar">
+      <button type="button" class="nav-toggle" data-nav-toggle aria-controls="nav" aria-expanded="false" aria-label="Mở menu">
+        <svg width="22" height="22" viewBox="0 0 20 20" aria-hidden="true"><path d="M3 6h14M3 10h14M3 14h14" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>
+      </button>
+      <div data-providers class="hide-mobile hide-lg"></div>
+      <span class="grow"></span>
+      <div class="scan">
+        <span class="hide-mobile"><small>Quét lại sau</small><br><span class="cd" data-countdown></span></span>
+        <button type="button" class="scan-btn" data-scan>Quét ngay</button>
+        <span class="vh" data-scan-label aria-live="polite"></span>
+      </div>
+      <div class="money hide-mobile"><small>Số dư · AI <span data-ai-cost></span></small><b data-balance></b></div>
+      <div class="mode" role="group" aria-label="Chế độ đặt cược">
+        <button type="button" data-mode-btn="dry_run">DRY-RUN</button>
+        <button type="button" data-mode-btn="live">LIVE</button>
+      </div>
+    </header>
+    <div class="live-banner" role="status">LIVE ĐANG BẬT · ĐƠN XÁC NHẬN TRỪ TIỀN THẬT</div>
+
+    <div class="workspace">
+      <main id="main" class="content">
+        <section data-view-signals aria-labelledby="h-signals">
+          <div class="filters">
+            <h1 id="h-signals">Signals</h1>
+            <div class="tabs" role="group" aria-label="Lọc tier">
+              <button type="button" data-tier="S">Tier S</button>
+              <button type="button" data-tier="A">Tier A</button>
+              <button type="button" data-tier="B">Tier B</button>
+            </div>
+            <div class="tabs" role="group" aria-label="Lọc loại kèo">
+              <button type="button" data-category="all">Tất cả</button>
+              <button type="button" data-category="main">Kèo chính</button>
+              <button type="button" data-category="prop">Kèo phụ</button>
+            </div>
+          </div>
+          <div data-list></div>
+        </section>
+        <section class="ph" data-view-placeholder hidden>
+          <h1 data-placeholder-title></h1>
+          <p>Màn này nằm ngoài phạm vi demo. Demo chỉ dựng màn Signals để so sánh phong cách.</p>
+          <a href="#signals" data-nav="signals">Quay lại Signals</a>
+        </section>
+      </main>
+      <aside class="drawer" aria-label="Chi tiết signal"><div data-drawer-body></div></aside>
+    </div>
+  </div>
+</div>
+<div class="toast" data-toast role="status" aria-live="polite"></div>
+
+<script src="shared/data.js"></script>
+<script src="shared/parts.js"></script>
+<script>
+  const P = window.DEMO_PARTS;
+  const roundOf = (s) => (s.round_label !== 'Toàn trận' && s.round_label !== 'Chung cuộc' ? ` · ${s.round_label}` : '');
+  window.DEMO_VIEW = {
+    renderList(items, c) {
+      const { fmt } = c;
+      const [top, ...rest] = items;
+      const isOut = top.bo_format === 'OUTRIGHT';
+      const a = Math.round(top.win_prob * 100);
+      const featured = `<button type="button" class="featured" data-signal-id="${top.signal_id}">
+        <span class="f-label">Kèo tốt nhất · Tier ${top.tier} · ${top.tournament}</span>
+        <span class="f-team">${top.team_a}</span>
+        <span class="f-mid"><span class="vs">${isOut ? 'vô địch' : 'vs'}</span><span class="when num">${fmt.clock(top.start_time)} · ${fmt.until(top.start_time)}</span></span>
+        <span class="f-team b">${isOut ? '' : top.team_b}</span>
+        <span class="f-bar" aria-hidden="true"><i class="a" style="width:${a}%"></i><i class="b" style="width:${100 - a}%"></i></span>
+        <span class="f-foot"><span>${top.market_name_vi}: ${top.selection_name_vi}</span><span>Odds<b>${fmt.odds(top.decimal_odds)}</b></span><span>Win<b>${fmt.pct(top.win_prob)}</b></span><span>EV<b>${fmt.pctPts(top.ev_pct)}</b></span><span>Kelly<b>${fmt.k(top.kelly_stake_k)}</b></span></span>
+      </button>`;
+      const strips = rest.map((s) => `
+        <button type="button" class="strip" data-signal-id="${s.signal_id}" data-tier="${s.tier}">
+          <span class="s-tier" aria-label="Tier ${s.tier}">${s.tier}</span>
+          <span class="s-match">${fmt.matchLabel(s)}</span>
+          <span class="s-sub">${s.selection_name_vi} · ${s.market_name_vi}${roundOf(s)} · ${fmt.until(s.start_time)}${s.already_placed ? ' · <span class="s-placed">đã đặt</span>' : ''}</span>
+          <span class="s-odds">${fmt.odds(s.decimal_odds)}<small>Win ${fmt.pct(s.win_prob, 0)} · EV ${fmt.pctPts(s.ev_pct, 0)}</small></span>
+        </button>`).join('');
+      return featured + `<div class="strips">${strips}</div>`;
+    },
+    renderDrawer(s, c) {
+      const { fmt } = c;
+      return `<div class="d-wrap">
+        <div class="d-head"><div>
+          <p class="d-meta">${s.tournament} · ${s.bo_format === 'OUTRIGHT' ? 'Chung cuộc' : s.bo_format}${roundOf(s)}</p>
+          <h2 tabindex="-1" data-drawer-focus>${fmt.matchLabel(s)}</h2>
+          <p class="d-meta num">${fmt.date(s.start_time)} ${fmt.clock(s.start_time)} · ${fmt.until(s.start_time)}</p>
+        </div>${P.closeButton()}</div>
+        <div class="d-pick"><div><span class="d-meta">${s.market_name_vi} · Tier ${s.tier}</span><b>${s.selection_name_vi}</b></div><span class="od">${fmt.odds(s.decimal_odds)}</span></div>
+        <dl class="d-stats">
+          <div><dt>Win</dt><dd>${fmt.pct(s.win_prob)}</dd></div>
+          <div><dt>EV</dt><dd>${fmt.pctPts(s.ev_pct)}</dd></div>
+          <div><dt>Edge</dt><dd>${fmt.pctPts(s.edge_pct)}</dd></div>
+          <div><dt>Kelly</dt><dd>${fmt.k(s.kelly_stake_k)}</dd></div>
+        </dl>
+        <section><h3 class="sec">Các nguồn xác suất</h3><div class="ladder">${P.probRows(s).map((r) => `
+          <div class="rung" data-key="${r.key}"><span>${r.label}</span><span class="t">${r.value != null ? `<i style="width:${r.value * 100}%"></i>` : ''}</span><span class="num">${fmt.pct(r.value)}</span></div>`).join('')}
+        </div></section>
+        <section class="reason"><h3 class="sec">Nhận định</h3><p>${s.reasoning_vi}</p>
+          <p class="rel">Độ tin cậy dữ liệu: ${fmt.reliability(s.data_reliability_label)} (${Math.round(s.data_reliability * 100)}%)</p>${P.warnings(s)}</section>
+        ${P.slip(s, c)}
+      </div>`;
+    },
+    renderAutobet(ab, c) {
+      const { fmt } = c;
+      const l = ab.active_locks;
+      const on = Math.round(l.today_staked_k / l.daily_max_stake_k * 10);
+      return `<section class="ab" aria-labelledby="ab-h">
+        <div class="ab-head"><h2 id="ab-h">Auto-Bet</h2><span class="ab-on"><i aria-hidden="true"></i>${ab.enabled ? 'Đang chạy' : 'Tắt'}</span></div>
+        <div><div class="ab-pnl num">${fmt.signedK(l.today_realized_pnl_k)}</div><small>Hôm nay · ${ab.today_auto_bets_count} lệnh · stop-loss −${fmt.k(l.daily_stop_loss_k)}</small></div>
+        <div><div class="seg-bar" role="img" aria-label="Đã dùng ${fmt.k(l.today_staked_k)} trên ${fmt.k(l.daily_max_stake_k)} hạn mức">${Array.from({ length: 10 }, (_, i) => `<i class="${i < on ? 'on' : ''}"></i>`).join('')}</div><small>Hạn mức ${fmt.k(l.today_staked_k)} / ${fmt.k(l.daily_max_stake_k)}</small></div>
+        <a href="#autobet" data-nav="autobet">Mở Auto-Bet</a>
+      </section>`;
+    },
+  };
+</script>
+<script src="shared/core.js"></script>
+</body>
+</html>
