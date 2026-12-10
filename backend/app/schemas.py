@@ -1,7 +1,7 @@
 """Pydantic request schemas for FastAPI endpoints."""
 from __future__ import annotations
 
-from typing import Literal
+from typing import Any, Literal
 
 from pydantic import BaseModel, Field
 
@@ -56,6 +56,11 @@ class ConfigPatchRequest(BaseModel):
     telegram_commands_enabled: bool | None = None
     socketcluster_enabled: bool | None = None
     snapshot_retention_days: int | None = Field(default=None, ge=1, le=365)
+
+
+class ConfigImportRequest(BaseModel):
+    settings: dict[str, Any]
+    safe_mode: bool = True
 
 
 class RaybetCredentialsUpdateRequest(BaseModel):

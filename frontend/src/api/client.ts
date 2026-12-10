@@ -12,8 +12,10 @@ import type {
   BetPlaceResponse,
   BetPreviewRequest,
   BetPreviewResponse,
+  ConfigImportResponse,
   ConfigPatch,
   DbBackupResponse,
+  DbRestoreResponse,
   LlmModelsResponse,
   LlmProviderSlot,
   LlmProviderTestResponse,
@@ -108,6 +110,50 @@ async function requestJson<T>(url: string, init?: RequestInit, skipUnauthorizedH
   return data as T;
 }
 
+async function downloadAuthenticatedFile(url: string, fallbackFilename: string): Promise<string> {
+  const token = getAuthToken();
+  const headers: Record<string, string> = {};
+  if (token) headers.Authorization = `Bearer ${token}`;
+
+  const res = await fetch(url, { headers });
+
+  if (res.status === 401) {
+    setAuthToken(null);
+    unauthorizedListeners.forEach((fn) => fn());
+  }
+
+  if (!res.ok) {
+    const text = await res.text().catch(() => '');
+    let detail = text || `HTTP ${res.status}`;
+    if (text) {
+      try {
+        const parsed = JSON.parse(text) as { detail?: unknown };
+        if (parsed && typeof parsed === 'object' && 'detail' in parsed) {
+          detail = String(parsed.detail);
+        }
+      } catch {
+        // Use plain text fallback
+      }
+    }
+    throw new ApiError(detail, res.status, text);
+  }
+
+  const blob = await res.blob();
+  const disposition = res.headers.get('Content-Disposition') ?? '';
+  const match = disposition.match(/filename="?([^";]+)"?/i);
+  const filename = match?.[1] ?? fallbackFilename;
+
+  const objectUrl = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.href = objectUrl;
+  link.download = filename;
+  document.body.appendChild(link);
+  link.click();
+  document.body.removeChild(link);
+  URL.revokeObjectURL(objectUrl);
+  return filename;
+}
+
 export const api = {
   getAuthStatus: () => requestJson<AuthStatusResponse>('/api/auth/status', undefined, true),
 
@@ -142,6 +188,64 @@ export const api = {
   triggerDbBackup: () =>
     requestJson<DbBackupResponse>('/api/system/backup', {
       method: 'POST',
+    }),
+
+  downloadSqliteBackup: () =>
+    downloadAuthenticatedFile(
+      '/api/system/backup/download',
+      `raybet_backup_${new Date().toISOString().slice(0, 10)}.sqlite3`,
+    ),
+
+  restoreSqliteBackup: async (file: File, safeMode = true): Promise<DbRestoreResponse> => {
+    const token = getAuthToken();
+    const headers: Record<string, string> = {
+      'Content-Type': 'application/octet-stream',
+    };
+    if (token) headers.Authorization = `Bearer ${token}`;
+
+    const q = new URLSearchParams({ safe_mode: safeMode ? 'true' : 'false' });
+    const res = await fetch(`/api/system/backup/restore?${q.toString()}`, {
+      method: 'POST',
+      headers,
+      body: file,
+    });
+
+    if (res.status === 401) {
+      setAuthToken(null);
+      unauthorizedListeners.forEach((fn) => fn());
+    }
+
+    const text = await res.text();
+    let data: unknown = null;
+    if (text) {
+      try {
+        data = JSON.parse(text);
+      } catch {
+        data = { detail: text };
+      }
+    }
+
+    if (!res.ok) {
+      const detail =
+        typeof data === 'object' && data !== null && 'detail' in data
+          ? String((data as { detail: unknown }).detail)
+          : `HTTP ${res.status}`;
+      throw new ApiError(detail, res.status, data);
+    }
+
+    return data as DbRestoreResponse;
+  },
+
+  downloadConfigJson: () =>
+    downloadAuthenticatedFile(
+      '/api/system/config/export',
+      `raybet_config_${new Date().toISOString().slice(0, 10)}.json`,
+    ),
+
+  importConfigJson: (settings: Record<string, unknown>, safeMode = true) =>
+    requestJson<ConfigImportResponse>('/api/system/config/import', {
+      method: 'POST',
+      body: JSON.stringify({ settings, safe_mode: safeMode }),
     }),
 
   resetProxyPool: () =>
@@ -263,36 +367,11 @@ export const api = {
     requestJson<BetLedgerResponse>(`/api/bets?mode=${mode}&status=${status}`),
 
   downloadBetsCsv: async (mode: 'all' | 'dry_run' | 'live' = 'all', status = 'all'): Promise<void> => {
-    const token = getAuthToken();
-    const headers: Record<string, string> = {};
-    if (token) headers.Authorization = `Bearer ${token}`;
-
     const q = new URLSearchParams({ mode, status });
-    const res = await fetch(`/api/bets/export.csv?${q.toString()}`, { headers });
-
-    if (res.status === 401) {
-      setAuthToken(null);
-      unauthorizedListeners.forEach((fn) => fn());
-    }
-
-    if (!res.ok) {
-      const text = await res.text().catch(() => '');
-      throw new ApiError(text || `HTTP ${res.status}`, res.status, text);
-    }
-
-    const blob = await res.blob();
-    const disposition = res.headers.get('Content-Disposition') ?? '';
-    const match = disposition.match(/filename="?([^";]+)"?/i);
-    const filename = match?.[1] ?? `raybet-bets-${mode}-${new Date().toISOString().slice(0, 10)}.csv`;
-
-    const objectUrl = URL.createObjectURL(blob);
-    const link = document.createElement('a');
-    link.href = objectUrl;
-    link.download = filename;
-    document.body.appendChild(link);
-    link.click();
-    document.body.removeChild(link);
-    URL.revokeObjectURL(objectUrl);
+    await downloadAuthenticatedFile(
+      `/api/bets/export.csv?${q.toString()}`,
+      `raybet-bets-${mode}-${new Date().toISOString().slice(0, 10)}.csv`,
+    );
   },
 
   getLatestBacktest: () => requestJson<BacktestResponse>('/api/backtest/latest'),

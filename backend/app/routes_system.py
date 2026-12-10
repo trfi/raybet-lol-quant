@@ -7,11 +7,24 @@ import inspect
 import json
 from typing import Any
 
-from fastapi import APIRouter, HTTPException, Query
-from fastapi.responses import StreamingResponse
+from fastapi import APIRouter, HTTPException, Query, Request
+from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 
-from backend.app.schemas import ConfigPatchRequest, LlmProviderTestRequest, PipelineRunRequest
+from backend.app.schemas import (
+    ConfigImportRequest,
+    ConfigPatchRequest,
+    LlmProviderTestRequest,
+    PipelineRunRequest,
+)
 from backend.app.services.diagnostics_service import get_daily_review_diagnostics
+from backend.app.services.sync_service import (
+    MAX_SQLITE_UPLOAD_BYTES,
+    apply_runtime_config_updates,
+    build_config_export_bundle,
+    create_sqlite_backup_for_download,
+    import_config_bundle,
+    restore_sqlite_database,
+)
 from backend.app.services.system_test_service import (
     check_provider_individually,
     select_proxy_by_index,
@@ -25,12 +38,9 @@ from backend.config import (
     get_proxy_pool,
     load_llm_fallback_credentials,
     load_raybet_credentials,
-    mask_proxy_entry,
-    normalize_proxy_entry,
-    parse_proxy_list,
 )
 from backend.db.engine import backup_sqlite_db, get_session
-from backend.db.repository import list_matches, list_predictions, save_runtime_settings
+from backend.db.repository import list_matches, list_predictions
 from backend.notifications.telegram import get_telegram_notifier
 from backend.scheduler.adapters import check_all_providers_health
 from backend.scheduler.events import get_event_bus, iso_now
@@ -140,6 +150,52 @@ async def trigger_db_backup() -> dict[str, Any]:
         raise HTTPException(status_code=404, detail=str(exc))
 
 
+@router.get("/system/backup/download")
+async def download_db_backup() -> FileResponse:
+    info = await create_sqlite_backup_for_download()
+    backup_path = str(info["backup_path"])
+    filename = str(info["filename"])
+    return FileResponse(
+        path=backup_path,
+        media_type="application/x-sqlite3",
+        filename=filename,
+        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+    )
+
+
+@router.post("/system/backup/restore")
+async def restore_db_backup(
+    request: Request,
+    safe_mode: bool = Query(default=True),
+) -> dict[str, Any]:
+    content_length = request.headers.get("content-length")
+    if content_length:
+        try:
+            if int(content_length) > MAX_SQLITE_UPLOAD_BYTES:
+                raise HTTPException(
+                    status_code=413,
+                    detail=f"File SQLite vượt quá giới hạn cho phép ({MAX_SQLITE_UPLOAD_BYTES // (1024 * 1024)} MB).",
+                )
+        except ValueError:
+            pass
+    raw_bytes = await request.body()
+    return await restore_sqlite_database(raw_bytes, safe_mode=safe_mode)
+
+
+@router.get("/system/config/export")
+async def export_runtime_config() -> JSONResponse:
+    bundle, filename = build_config_export_bundle()
+    return JSONResponse(
+        content=bundle,
+        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+    )
+
+
+@router.post("/system/config/import")
+async def import_runtime_config(req: ConfigImportRequest) -> dict[str, Any]:
+    return await import_config_bundle(req.settings, safe_mode=req.safe_mode)
+
+
 @router.post("/system/proxies/reset")
 async def reset_proxy_pool() -> dict[str, Any]:
     store = get_config_store()
@@ -206,78 +262,11 @@ async def get_runtime_config() -> dict[str, Any]:
 
 @router.patch("/config")
 async def patch_runtime_config(patch: ConfigPatchRequest) -> dict[str, Any]:
-    store = get_config_store()
-    cfg = store.settings
-    updates = patch.model_dump(exclude_none=True)
-
-    existing_proxies = store.all_configured_proxies()
-    existing_by_masked: dict[str, str] = {}
-    for ep in existing_proxies:
-        existing_by_masked.setdefault(mask_proxy_entry(ep), ep)
-    if cfg.proxy_url:
-        norm_cur = normalize_proxy_entry(cfg.proxy_url)
-        if norm_cur:
-            existing_by_masked.setdefault(mask_proxy_entry(norm_cur), norm_cur)
-
-    if "proxy_urls" in updates:
-        resolved_list: list[str] = []
-        seen: set[str] = set()
-        for raw_entry in updates["proxy_urls"]:
-            raw_str = str(raw_entry or "").strip()
-            if not raw_str or raw_str.startswith("#"):
-                continue
-            if "****" in raw_str:
-                matched = existing_by_masked.get(raw_str) or existing_by_masked.get(mask_proxy_entry(raw_str))
-                if matched and matched not in seen:
-                    seen.add(matched)
-                    resolved_list.append(matched)
-            else:
-                for norm_item in parse_proxy_list(raw_str):
-                    if norm_item not in seen:
-                        seen.add(norm_item)
-                        resolved_list.append(norm_item)
-        updates["proxy_urls"] = resolved_list
-        if "proxy_url" in updates:
-            raw_primary = str(updates["proxy_url"] or "").strip()
-            if "****" in raw_primary:
-                updates["proxy_url"] = resolved_list[0] if resolved_list else ""
-            else:
-                norm_primary = normalize_proxy_entry(raw_primary)
-                updates["proxy_url"] = norm_primary
-                if norm_primary and norm_primary not in resolved_list:
-                    updates["proxy_urls"] = [norm_primary, *resolved_list]
-        else:
-            updates["proxy_url"] = resolved_list[0] if resolved_list else ""
-    elif "proxy_url" in updates:
-        raw_primary = str(updates["proxy_url"] or "").strip()
-        if "****" in raw_primary:
-            updates.pop("proxy_url")
-        else:
-            old_primary = normalize_proxy_entry(cfg.proxy_url)
-            norm_primary = normalize_proxy_entry(raw_primary)
-            updates["proxy_url"] = norm_primary
-            if cfg.proxy_urls:
-                next_list = [p for p in parse_proxy_list(cfg.proxy_urls) if p != old_primary]
-                if norm_primary and norm_primary not in next_list:
-                    next_list.insert(0, norm_primary)
-                updates["proxy_urls"] = next_list
-
-    if "telegram_bot_token" in updates:
-        raw_tok = str(updates["telegram_bot_token"] or "").strip()
-        if not raw_tok or "****" in raw_tok:
-            updates.pop("telegram_bot_token")
-
-    for field_name, val in updates.items():
-        if hasattr(cfg, field_name):
-            setattr(cfg, field_name, val)
-
-    get_proxy_pool().sync_proxies(store.all_configured_proxies())
-    get_scheduler_manager().reschedule()
-
-    async with get_session() as session:
-        await save_runtime_settings(session, store.persist_dict())
-
-    return store.public_config_dict()
+    public_cfg, _, _, _ = await apply_runtime_config_updates(
+        patch.model_dump(exclude_none=True),
+        safe_mode=False,
+    )
+    return public_cfg
 
 
 @router.get("/config/llm-models")

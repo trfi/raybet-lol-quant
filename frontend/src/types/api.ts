@@ -190,6 +190,36 @@ export interface DbBackupResponse {
   message?: string;
 }
 
+export interface ConfigExportBundle {
+  schema_version: number;
+  exported_at: string;
+  source: string;
+  secrets_masked: boolean;
+  settings: Record<string, unknown>;
+}
+
+export interface ConfigImportResponse {
+  ok: boolean;
+  safe_mode: boolean;
+  applied_keys: string[];
+  ignored_keys: string[];
+  safe_overrides_applied: string[];
+  skipped_masked_secrets: string[];
+  config: AppConfig;
+  message: string;
+}
+
+export interface DbRestoreResponse {
+  ok: boolean;
+  safe_mode: boolean;
+  pre_restore_backup: string | null;
+  restored_size_bytes: number;
+  safe_overrides_applied: string[];
+  tables_restored: Record<string, number>;
+  config: AppConfig;
+  message: string;
+}
+
 export interface AuthStatusResponse {
   auth_required: boolean;
   authenticated: boolean;

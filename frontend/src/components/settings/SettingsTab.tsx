@@ -13,6 +13,7 @@ import type {
 } from '../../types/api';
 import { AiUsagePanel } from './AiUsagePanel';
 import { AutoBetPanel } from './AutoBetPanel';
+import { DataSyncPanel } from './DataSyncPanel';
 import { LlmProvidersPanel } from './LlmProvidersPanel';
 import { ProviderDiagnostics } from './ProviderDiagnostics';
 import {
@@ -98,6 +99,14 @@ export function SettingsTab({
 
   const handlePoolStatusUpdated = (entries: ProxyPoolEntry[]) => {
     setConfig((prev) => (prev ? { ...prev, proxy_pool_status: entries } : prev));
+  };
+
+  const handleDataSynced = (updated: AppConfig) => {
+    setConfig(updated);
+    setProxyText(buildProxyTextFromConfig(updated));
+    onConfigSaved();
+    loadLlmModels();
+    loadUsage();
   };
 
   const persistConfig = async (customNotice?: string) => {
@@ -306,6 +315,8 @@ export function SettingsTab({
         onConfigPatch={patchLocalConfig}
         onSaveOps={() => persistConfig()}
       />
+
+      <DataSyncPanel onSynced={handleDataSynced} />
 
       <div id="ai-usage-panel">
         <AiUsagePanel usage={usage} loading={loadingUsage} onRefresh={loadUsage} />
