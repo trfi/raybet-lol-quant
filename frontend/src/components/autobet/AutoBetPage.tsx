@@ -6,6 +6,7 @@ import { Button } from '../ui/Button';
 import { Modal } from '../ui/Modal';
 import { SegmentBar } from '../ui/SegmentBar';
 import { StateView } from '../ui/StateView';
+import { AutoBetSkeleton } from './AutoBetSkeleton';
 import { Stat } from '../ui/Stat';
 import { autoBetState } from './autoBetState';
 import { DecisionLog } from './DecisionLog';
@@ -25,7 +26,7 @@ export function AutoBetPage({ status, error, onRefresh }: AutoBetPageProps) {
     return error ? (
       <StateView kind="error" title="Không tải được trạng thái Auto-Bet" detail={error} onRetry={onRefresh} />
     ) : (
-      <StateView kind="loading" title="Đang tải trạng thái Auto-Bet..." />
+      <AutoBetSkeleton />
     );
   }
 

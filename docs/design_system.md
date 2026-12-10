@@ -32,7 +32,7 @@ Charts take their palette from frontend/src/components/charts/chartTheme.ts (pri
 ## Shape and motion
 
 - `slant` (parallelogram) for primary actions and mode toggles; `cut-corner` / `cut-corner-lg` for cards; no rounded corners except status dots.
-- Motion is limited to the drawer slide-in, modal fade, bar width transitions and the sidebar collapse (200ms width, labels fade in 150ms, icons stay on one 28px axis so nothing jumps); `prefers-reduced-motion` disables them globally in index.css.
+- Motion is limited to the drawer slide-in, modal fade, bar width transitions, the skeleton pulse (bones use line on panel and line-2 on raise; raise on panel was too faint to read as content) and the sidebar collapse (200ms width, labels fade in 150ms, icons stay on one 28px axis so nothing jumps); `prefers-reduced-motion` disables them globally in index.css.
 
 ## Interaction rules
 

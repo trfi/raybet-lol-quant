@@ -3,6 +3,7 @@ import { api } from '../../api/client';
 import type { DashboardKpis, SignalItem, SignalsFilterState } from '../../types/api';
 import { formatPct, formatSignedPct } from '../../utils/format';
 import { StateView } from '../ui/StateView';
+import { SignalsSkeleton } from './SignalsSkeleton';
 import { FeaturedSignal, SignalStrip } from './SignalRows';
 import { SignalsFilters } from './SignalsFilters';
 
@@ -102,7 +103,7 @@ export function SignalsTab({ kpis, refreshTick, filters, selectedSignalId, onFil
       <SignalsFilters filters={filters} tournaments={tournaments} onChange={onFiltersChange} />
 
       {loading && signals.length === 0 ? (
-        <StateView kind="loading" title="Đang tải signal..." />
+        <SignalsSkeleton />
       ) : error ? (
         <StateView kind="error" title="Không tải được signal" detail={error} onRetry={() => setRetryTick((t) => t + 1)} />
       ) : !top ? (

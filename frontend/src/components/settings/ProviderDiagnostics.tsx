@@ -1,6 +1,7 @@
 import type { ProviderName, ProviderStatus, SystemStatusResponse } from '../../types/api';
 import { Button } from '../ui/Button';
 import { SettingsBlock } from './fields';
+import { ProviderRowsSkeleton } from './SettingsSkeleton';
 
 interface ProviderDiagnosticsProps {
   status: SystemStatusResponse | null;
@@ -32,7 +33,7 @@ export function ProviderDiagnostics({ status, testingAuth, checkingProvider, onR
       }
     >
       {providers.length === 0 ? (
-        <p className="m-0 text-[13.5px] text-muted">Đang tải trạng thái kết nối...</p>
+        <ProviderRowsSkeleton />
       ) : (
         <ul className="m-0 grid list-none gap-1 p-0">
           {providers.map(([name, info]) => (

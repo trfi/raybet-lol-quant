@@ -5,6 +5,7 @@ import { navigate } from '../../routing';
 import { formatOdds, formatTimeVi, formatUntil } from '../../utils/format';
 import { Segmented } from '../ui/Segmented';
 import { StateView } from '../ui/StateView';
+import { MatchDetailSkeleton, MatchListSkeleton } from './ExplorerSkeletons';
 import { MatchListSidebar } from './MatchListSidebar';
 import { MatchMarketPanel } from './MatchMarketPanel';
 import { MatchStatsCharts } from './MatchStatsCharts';
@@ -86,7 +87,7 @@ export function MatchExplorerTab({ matchId, refreshTick, selectedSelectionId, on
     <div className="grid grid-cols-1 gap-5 lg:grid-cols-[280px_minmax(0,1fr)]">
       <div className="lg:sticky lg:top-0 lg:max-h-[calc(100dvh-140px)] lg:self-start lg:overflow-y-auto">
         {loadingList && matches.length === 0 ? (
-          <StateView kind="loading" title="Đang tải trận..." compact />
+          <MatchListSkeleton />
         ) : listError ? (
           <StateView kind="error" title="Không tải được danh sách trận" detail={listError} onRetry={retry} compact />
         ) : (
@@ -99,7 +100,7 @@ export function MatchExplorerTab({ matchId, refreshTick, selectedSelectionId, on
           <StateView kind="error" title="Không tải được chi tiết trận" detail={detailError} onRetry={retry} />
         ) : !detail || !m ? (
           loadingDetail ? (
-            <StateView kind="loading" title="Đang tải kèo và dữ liệu lịch sử..." />
+            <MatchDetailSkeleton />
           ) : (
             <StateView kind="empty" title="Chưa chọn trận" detail="Chọn một trận trong danh sách để xem toàn bộ kèo theo vòng và thống kê." />
           )

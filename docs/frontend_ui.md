@@ -36,3 +36,5 @@ Preview and place are separate steps so the operator always sees the live odds t
 - The drawer cannot be closed while a LIVE order is submitting.
 - Secrets never reach the browser: Telegram token and proxy passwords arrive masked, Raybet credential updates are write-only.
 - No mock fallback: views fetch /api/* only, and every data view has loading, empty and error (with retry) states.
+
+First loads render a skeleton shaped like the finished view (components/ui/Skeleton.tsx primitives, one *Skeleton file per view) so the layout does not jump when data lands; refetches keep the old content dimmed instead of flashing back to a skeleton. The pre-login auth check and action progress (bet preview, tests) stay as text because they have no layout to preview.

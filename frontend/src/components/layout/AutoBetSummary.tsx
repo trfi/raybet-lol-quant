@@ -2,6 +2,7 @@ import type { AutoBetStatusResponse } from '../../types/api';
 import { formatK, formatSignedK, signedTextClass } from '../../utils/format';
 import { autoBetState } from '../autobet/autoBetState';
 import { SegmentBar } from '../ui/SegmentBar';
+import { Bone, SkeletonRegion } from '../ui/Skeleton';
 
 interface AutoBetSummaryProps {
   status: AutoBetStatusResponse | null;
@@ -10,9 +11,16 @@ interface AutoBetSummaryProps {
 export function AutoBetSummary({ status }: AutoBetSummaryProps) {
   if (!status) {
     return (
-      <section aria-label="Auto-Bet" className="cut-corner mx-3 bg-panel p-3.5 text-[13px] text-muted">
-        Đang tải trạng thái Auto-Bet...
-      </section>
+      <SkeletonRegion label="Đang tải trạng thái Auto-Bet..." className="cut-corner mx-3 grid gap-2.5 bg-panel p-3.5">
+        <span className="flex items-center justify-between">
+          <Bone className="h-5 w-20" />
+          <Bone className="h-3 w-16" />
+        </span>
+        <Bone className="h-8 w-24" />
+        <Bone className="h-3 w-40" />
+        <Bone className="h-[7px] w-full" />
+        <Bone className="h-3 w-32" />
+      </SkeletonRegion>
     );
   }
   const l = status.active_locks;

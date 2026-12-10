@@ -13,6 +13,7 @@ import type {
 import { SETTINGS_SECTIONS, type SettingsSection } from '../../routing';
 import { Button } from '../ui/Button';
 import { StateView } from '../ui/StateView';
+import { SettingsSkeleton } from './SettingsSkeleton';
 import { AiUsagePanel } from './AiUsagePanel';
 import { AutoBetAdvancedGuards } from './AutoBetAdvancedGuards';
 import { AutoBetLocksGrid } from './AutoBetLocksGrid';
@@ -205,7 +206,7 @@ export function SettingsTab({ section, status, autoBetStatus, refreshTick, onCon
     return loadError ? (
       <StateView kind="error" title="Không tải được cấu hình" detail={loadError} onRetry={loadConfig} />
     ) : (
-      <StateView kind="loading" title="Đang tải cấu hình..." />
+      <SettingsSkeleton title={title} />
     );
   }
 

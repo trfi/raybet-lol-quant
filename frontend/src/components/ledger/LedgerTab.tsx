@@ -7,6 +7,7 @@ import { Modal } from '../ui/Modal';
 import { Segmented } from '../ui/Segmented';
 import { Stat } from '../ui/Stat';
 import { StateView } from '../ui/StateView';
+import { LedgerSkeleton } from './LedgerSkeleton';
 import { BacktestTierTable } from './BacktestTierTable';
 import { BetHistoryTable } from './BetHistoryTable';
 import { LedgerBreakdownPanel } from './LedgerBreakdownPanel';
@@ -149,7 +150,7 @@ export function LedgerTab({ refreshTick, onBetMutated }: LedgerTabProps) {
       {loadError ? (
         <StateView kind="error" title="Không tải được sổ lệnh" detail={loadError} onRetry={() => void loadData()} />
       ) : !ledger ? (
-        <StateView kind="loading" title="Đang tải sổ lệnh..." />
+        <LedgerSkeleton />
       ) : (
         <>
           {s && (
