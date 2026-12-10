@@ -120,7 +120,7 @@ export function LedgerTab({ refreshTick, onBetMutated }: LedgerTabProps) {
   const clvSamples = s?.clv_sample_count ?? 0;
 
   return (
-    <div className="grid gap-5">
+    <div className="grid grid-cols-1 gap-5">
       <header className="flex flex-wrap items-end justify-between gap-4">
         <div className="grid gap-2">
           <h1 className="m-0 font-display text-[34px] font-extrabold italic leading-none">Sổ lệnh</h1>

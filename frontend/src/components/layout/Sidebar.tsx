@@ -1,3 +1,4 @@
+import { useEffect, useRef } from 'react';
 import type { AutoBetStatusResponse } from '../../types/api';
 import { SETTINGS_SECTIONS, routeHref, type Route } from '../../routing';
 import { LogOutIcon } from '../ui/icons';
@@ -22,18 +23,27 @@ const MAIN_ITEMS: { route: Route; label: string }[] = [
 ];
 
 const itemCls =
-  'flex min-h-[42px] items-center justify-between px-4 font-display text-[17px] font-semibold text-muted no-underline transition hover:bg-panel hover:text-fg aria-[current=page]:bg-[linear-gradient(90deg,rgb(0_71_171/0.5),transparent_80%)] aria-[current=page]:text-fg';
+  'flex min-h-[42px] items-center max-lg:min-h-11 justify-between px-4 font-display text-[17px] font-semibold text-muted no-underline transition hover:bg-panel hover:text-fg aria-[current=page]:bg-[linear-gradient(90deg,rgb(0_71_171/0.5),transparent_80%)] aria-[current=page]:text-fg';
 
 export function Sidebar({ route, open, signalCount, autoBetStatus, authRequired, onNavigate, onLogout }: SidebarProps) {
+  const asideRef = useRef<HTMLElement>(null);
+
+  useEffect(() => {
+    if (!open) return;
+    const nav = asideRef.current;
+    (nav?.querySelector<HTMLElement>('a[aria-current="page"]') ?? nav?.querySelector<HTMLElement>('a'))?.focus();
+  }, [open]);
+
   return (
     <aside
+      ref={asideRef}
       id="app-nav"
       aria-label="Điều hướng chính"
       className={`flex w-[224px] shrink-0 flex-col gap-5 overflow-y-auto border-r border-line bg-bg py-4 max-lg:fixed max-lg:inset-y-0 max-lg:left-0 max-lg:z-50 max-lg:w-[min(86vw,300px)] max-lg:transition-transform lg:h-screen lg:sticky lg:top-0 ${
         open ? 'max-lg:translate-x-0' : 'max-lg:invisible max-lg:-translate-x-full'
       }`}
     >
-      <a href="#/signals" onClick={onNavigate} className="px-4 text-fg no-underline" aria-label="Raybet Quant Desk, về Signals">
+      <a href="#/signals" onClick={onNavigate} className="flex min-h-11 items-center px-4 text-fg no-underline" aria-label="Raybet Quant Desk, về Signals">
         <Logo />
       </a>
       <nav aria-label="Màn hình">

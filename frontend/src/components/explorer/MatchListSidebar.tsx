@@ -16,7 +16,7 @@ export function MatchListSidebar({ matches, selectedMatchId, onSelectMatch }: Ma
       {matches.length === 0 ? (
         <p className="m-0 bg-panel p-4 text-[13.5px] text-muted">Chưa có trận LoL pre-match nào. Bấm Quét ngay để đồng bộ từ Raybet.</p>
       ) : (
-        <ul className="m-0 grid list-none gap-1 p-0">
+        <ul className="m-0 grid list-none grid-cols-1 gap-1 p-0">
           {matches.map((m) => {
             const outright = m.bo_format?.toUpperCase() === 'OUTRIGHT';
             const hasTier = m.best_tier && m.best_tier !== 'SKIP';
@@ -26,18 +26,18 @@ export function MatchListSidebar({ matches, selectedMatchId, onSelectMatch }: Ma
                   type="button"
                   aria-current={m.match_id === selectedMatchId ? 'true' : undefined}
                   onClick={() => onSelectMatch(m.match_id)}
-                  className="grid w-full gap-1 bg-panel px-3 py-2.5 text-left transition hover:bg-raise aria-[current=true]:bg-raise aria-[current=true]:shadow-[inset_3px_0_0_var(--color-cobalt-text)]"
+                  className="grid w-full grid-cols-1 gap-1 bg-panel px-3 py-2.5 text-left transition hover:bg-raise aria-[current=true]:bg-raise aria-[current=true]:shadow-[inset_3px_0_0_var(--color-cobalt-text)]"
                 >
                   <span className="flex justify-between gap-2 text-[12.5px] text-muted">
-                    <span className="truncate">{m.tournament}</span>
+                    <span className="min-w-0 truncate">{m.tournament}</span>
                     <span className="num shrink-0">{outright ? 'Chung cuộc' : m.bo_format}</span>
                   </span>
                   {outright ? (
-                    <span className="truncate font-display text-[17px] font-bold">{m.team_a.name}</span>
+                    <span className="min-w-0 truncate font-display text-[17px] font-bold">{m.team_a.name}</span>
                   ) : (
                     [m.team_a, m.team_b].map((t) => (
                       <span key={t.name} className="flex items-baseline justify-between gap-2">
-                        <span className="truncate font-display text-[17px] font-bold leading-tight">{t.name}</span>
+                        <span className="min-w-0 truncate font-display text-[17px] font-bold leading-tight">{t.name}</span>
                         <span className="num font-display text-[17px] font-semibold">{formatOdds(t.match_odds)}</span>
                       </span>
                     ))

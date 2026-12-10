@@ -34,24 +34,27 @@ export function FeaturedSignal({ signal, selected, onSelect }: RowProps) {
       type="button"
       aria-current={selected ? 'true' : undefined}
       onClick={() => onSelect(signal)}
-      className="cut-corner-lg relative mb-3.5 grid w-full grid-cols-[1fr_auto_1fr] items-center bg-panel px-6 pb-5 pt-10 text-left transition hover:bg-raise aria-[current=true]:shadow-[inset_0_3px_0_var(--color-cobalt-text)] max-md:px-4"
+      className="cut-corner-lg relative mb-3.5 grid w-full grid-cols-[1fr_auto_1fr] items-center bg-panel px-6 pb-5 pt-4 text-left transition hover:bg-raise aria-[current=true]:shadow-[inset_0_3px_0_var(--color-cobalt-text)] max-md:px-4"
     >
-      <span className="absolute left-6 top-3.5 text-[13px] text-muted max-md:left-4">
+      <span className="col-span-3 mb-3 text-[13px] text-muted">
         Kèo tốt nhất · Tier {signal.tier} · {signal.tournament}
       </span>
-      <span className="truncate font-display text-[clamp(40px,6vw,84px)] font-extrabold leading-[0.9]">{signal.team_a}</span>
-      <span className="px-4 text-center">
+      <span className="min-w-0 font-display text-[clamp(22px,6vw,84px)] font-extrabold leading-[0.95] [overflow-wrap:break-word]">{signal.team_a}</span>
+      <span className="px-4 text-center max-md:px-2">
         <span className="block font-display text-[22px] italic text-muted">{out ? 'vô địch' : 'vs'}</span>
         <span className="num block text-[13px] text-muted">
           {formatShortTime(signal.start_time)} · {formatUntil(signal.start_time)}
         </span>
       </span>
-      <span className="truncate text-right font-display text-[clamp(40px,6vw,84px)] font-extrabold leading-[0.9] text-dim">
+      <span className="min-w-0 text-right font-display text-[clamp(22px,6vw,84px)] font-extrabold leading-[0.95] text-dim [overflow-wrap:break-word]">
         {out ? '' : signal.team_b}
       </span>
-      <span aria-hidden="true" className="col-span-3 mt-4 flex h-2.5 gap-1">
-        <i className="block -skew-x-[20deg] bg-cobalt" style={{ width: `${a}%` }} />
-        <i className="block -skew-x-[20deg] bg-line-2" style={{ width: `${100 - a}%` }} />
+      <span className="col-span-3 mt-4 grid grid-cols-[auto_1fr] items-center gap-3 text-[13px] text-muted">
+        <span>Win kèo này</span>
+        <span aria-hidden="true" className="flex h-2.5 gap-1">
+          <i className="block -skew-x-[20deg] bg-cobalt" style={{ width: `${a}%` }} />
+          <i className="block flex-1 -skew-x-[20deg] bg-line-2" />
+        </span>
       </span>
       <span className="col-span-3 mt-3 flex flex-wrap items-baseline gap-x-6 gap-y-1 text-[14px] text-muted">
         <span>

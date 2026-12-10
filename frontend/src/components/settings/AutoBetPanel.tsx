@@ -17,7 +17,7 @@ export function AutoBetPanel({ config, autoBetStatus, onConfigPatch }: AutoBetPa
       title="Auto-Bet 24/7"
       description="Sau mỗi lượt quét, Auto-Bet chấm các signal qua ba lớp khóa vốn bên dưới rồi tự đặt đơn."
       actions={
-        <a href="#/autobet" className="text-[14px] font-semibold underline decoration-cobalt-text decoration-2 underline-offset-4">
+        <a href="#/autobet" className="inline-flex min-h-11 items-center text-[14px] font-semibold underline decoration-cobalt-text decoration-2 underline-offset-4">
           Xem trạng thái và nhật ký
         </a>
       }

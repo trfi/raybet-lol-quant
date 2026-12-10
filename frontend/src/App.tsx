@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { api, onUnauthorized } from './api/client';
+import { api, ApiError, onUnauthorized } from './api/client';
 import { LoginGate } from './components/auth/LoginGate';
 import { Sidebar } from './components/layout/Sidebar';
 import { StatusBanners } from './components/layout/StatusBanners';
@@ -70,6 +70,7 @@ function loadSavedFilters(): SignalsFilterState {
 export default function App() {
   const [authChecked, setAuthChecked] = useState(false);
   const [authRequired, setAuthRequired] = useState(false);
+  const [authError, setAuthError] = useState<string | null>(null);
   const [authenticated, setAuthenticated] = useState(true);
   const route = useHashRoute();
   const [navOpen, setNavOpen] = useState(false);
@@ -99,15 +100,21 @@ export default function App() {
   }, []);
 
   const checkAuth = useCallback(() => {
+    setAuthError(null);
+    setAuthChecked(false);
     api
       .getAuthStatus()
       .then((res) => {
         setAuthRequired(res.auth_required);
         setAuthenticated(!res.auth_required || res.authenticated);
       })
-      .catch(() => {
-        setAuthRequired(false);
-        setAuthenticated(true);
+      .catch((err) => {
+        if (err instanceof ApiError && err.status === 401) {
+          setAuthRequired(true);
+          setAuthenticated(false);
+        } else {
+          setAuthError(err instanceof Error ? err.message : 'Không kết nối được backend');
+        }
       })
       .finally(() => setAuthChecked(true));
   }, []);
@@ -189,13 +196,16 @@ export default function App() {
   useEffect(() => {
     setNavOpen(false);
     mainRef.current?.scrollTo({ top: 0 });
+    window.scrollTo({ top: 0 });
     if (route.page !== 'signals' && route.page !== 'matches' && !slipBusyRef.current) setSelection(null);
   }, [route]);
 
   useEffect(() => {
     if (!navOpen) return;
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setNavOpen(false);
+      if (e.key !== 'Escape') return;
+      setNavOpen(false);
+      document.querySelector<HTMLElement>('[aria-controls="app-nav"]')?.focus();
     };
     document.addEventListener('keydown', onKey);
     return () => document.removeEventListener('keydown', onKey);
@@ -206,6 +216,14 @@ export default function App() {
       <div className="flex min-h-screen items-center justify-center">
         <StateView kind="loading" title="Đang kiểm tra phiên đăng nhập..." compact />
       </div>
+    );
+  }
+
+  if (authError) {
+    return (
+      <main className="grid min-h-dvh place-items-center p-4">
+        <StateView kind="error" title="Không kết nối được backend" detail={authError} onRetry={checkAuth} />
+      </main>
     );
   }
 

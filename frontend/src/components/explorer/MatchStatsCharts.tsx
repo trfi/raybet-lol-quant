@@ -39,7 +39,9 @@ export function MatchStatsCharts({ detail }: MatchStatsChartsProps) {
     { metric: 'Max kills', [teamA]: compA.max_player_kills_avg, [teamB]: compB.max_player_kills_avg },
     { metric: 'SP kills', [teamA]: compA.support_avg_kills, [teamB]: compB.support_avg_kills },
   ];
-  const movementData = movement.map((pt) => ({ time: formatShortTime(pt.timestamp), teamA: pt.team_a_odds, teamB: pt.team_b_odds }));
+  const movementData = movement
+    .filter((pt) => pt.team_a_odds != null || pt.team_b_odds != null)
+    .map((pt) => ({ time: formatShortTime(pt.timestamp), teamA: pt.team_a_odds, teamB: pt.team_b_odds }));
   const avgKills =
     compA?.avg_total_kills != null && compB?.avg_total_kills != null
       ? `${((compA.avg_total_kills + compB.avg_total_kills) / 2).toFixed(1)} mạng`
@@ -61,7 +63,7 @@ export function MatchStatsCharts({ detail }: MatchStatsChartsProps) {
   ];
 
   return (
-    <div className="grid gap-3">
+    <div className="grid grid-cols-1 gap-3">
       <TournamentMetaCard stats={stats} teamAName={teamA} teamBName={teamB} />
 
       <div className="grid grid-cols-1 gap-3 xl:grid-cols-2">
@@ -128,8 +130,8 @@ export function MatchStatsCharts({ detail }: MatchStatsChartsProps) {
                   <YAxis {...chartAxis} domain={['auto', 'auto']} />
                   <Tooltip {...chartTooltip} />
                   <Legend {...chartLegend} />
-                  <Line type="monotone" dataKey="teamA" name={teamA} stroke={CHART.primary} strokeWidth={2} dot={false} />
-                  <Line type="monotone" dataKey="teamB" name={teamB} stroke={CHART.secondary} strokeWidth={2} dot={false} />
+                  <Line type="monotone" dataKey="teamA" name={teamA} stroke={CHART.primary} strokeWidth={2} dot={{ r: 2.5 }} connectNulls />
+                  <Line type="monotone" dataKey="teamB" name={teamB} stroke={CHART.secondary} strokeWidth={2} dot={{ r: 2.5 }} connectNulls />
                 </LineChart>
               </ResponsiveContainer>
             </div>

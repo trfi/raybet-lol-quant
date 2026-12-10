@@ -51,7 +51,7 @@ export function AutoBetSummary({ status }: AutoBetSummaryProps) {
           Hạn mức {formatK(l.today_staked_k)} / {formatK(l.daily_max_stake_k)}
         </span>
       </div>
-      <a href="#/autobet" className="text-[13.5px] font-semibold text-fg underline-offset-4 hover:underline">
+      <a href="#/autobet" className="inline-flex min-h-11 items-center text-[13.5px] font-semibold text-fg underline-offset-4 hover:underline">
         Mở Auto-Bet
       </a>
     </section>

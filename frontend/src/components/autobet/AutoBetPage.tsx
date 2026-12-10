@@ -69,7 +69,7 @@ export function AutoBetPage({ status, error, onRefresh }: AutoBetPageProps) {
   ];
 
   return (
-    <div className="grid gap-6">
+    <div className="grid grid-cols-1 gap-6">
       <header className="flex flex-wrap items-end justify-between gap-4">
         <div>
           <h1 className="m-0 font-display text-[34px] font-extrabold italic leading-none">Auto-Bet</h1>

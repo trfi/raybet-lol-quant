@@ -5,7 +5,7 @@ React 19 + TypeScript + Vite + Tailwind CSS v4 under frontend/, consuming the RE
 ## Shell and routing
 
 - frontend/src/routing.ts: hash routes `#/signals`, `#/matches/<id>`, `#/autobet`, `#/ledger`, `#/settings/<section>` (sections: autobet, llm, proxy, telegram, system; unknown falls back to autobet). Hash routing needs no server rewrite rules, so the single-container FastAPI static mount keeps working, and every view, match and settings section is deep-linkable (the session-expired banner links to `#/settings/telegram`, the TopBar AI cost to `#/settings/llm`).
-- frontend/src/App.tsx: auth gate, status polling (15 s) plus SSE pipeline events, persisted signal filters, manual DRY-RUN/LIVE mode, and the right-hand bet drawer. Route changes close the mobile nav and scroll main to top; leaving Signals/Matches closes the drawer unless a LIVE order is in flight.
+- frontend/src/App.tsx: auth gate (a 401 shows LoginGate; any other auth-status failure shows a retryable error and never the app shell, so the desk fails closed), status polling (15 s) plus SSE pipeline events, persisted signal filters, manual DRY-RUN/LIVE mode, and the right-hand bet drawer. Route changes close the mobile nav and scroll main to top; leaving Signals/Matches closes the drawer unless a LIVE order is in flight.
 - components/layout/: Sidebar (nav, Settings sub-links, always-visible AutoBetSummary), TopBar (provider health, auto-scan toggle with server-synced countdown, Quét ngay, balance, AI cost, DRY-RUN/LIVE switch), StatusBanners (session expired, striped LIVE banner).
 
 ## Views
@@ -24,7 +24,7 @@ Selecting a signal or market opens BetDrawerContent (components/betslip/): proba
 2. Review: POST /api/bets/preview for live odds, drift, suspension, updated EV and balance.
 3. Confirm: POST /api/bets/place with `mode`, `dry_run = !isLive`, `confirm_live = isLive`, `expected_odds` from the preview and the configured `max_odds_drift_pct`.
 
-Preview and place are separate steps so the operator always sees the live odds they are confirming; the backend still re-checks drift and suspension (HTTP 409).
+Preview and place are separate steps so the operator always sees the live odds they are confirming. Confirm stays disabled while the preview's `can_place` is false (suspended, drift over the limit, or stake outside the min/safe-cap range); the backend still re-checks the same conditions on place (HTTP 409 for drift/suspension, 400 for stake).
 
 ## Safety decisions
 

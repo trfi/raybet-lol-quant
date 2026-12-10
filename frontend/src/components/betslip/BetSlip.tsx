@@ -150,6 +150,9 @@ export function BetSlip({ target, betMode, maxOddsDriftPct, onPlaced, onBusyChan
             {preview.is_suspended && (
               <p className="m-0 border-l-2 border-live-text pl-3 text-[13.5px] text-live-text">Kèo đang bị khóa trên Raybet, chưa thể đặt.</p>
             )}
+            {!preview.can_place && !preview.is_suspended && (
+              <p className="m-0 border-l-2 border-live-text pl-3 text-[13.5px] text-live-text">Backend báo chưa thể đặt đơn này, xem cảnh báo bên dưới.</p>
+            )}
             {preview.warnings.map((w) => (
               <p key={w} className="m-0 border-l-2 border-line-2 pl-3 text-[13.5px] text-muted">
                 {w}
@@ -174,7 +177,7 @@ export function BetSlip({ target, betMode, maxOddsDriftPct, onPlaced, onBusyChan
             variant={isLive ? 'danger' : 'primary'}
             size="lg"
             className="flex-1"
-            disabled={!preview || submitting || preview.is_suspended}
+            disabled={!preview || submitting || preview.is_suspended || !preview.can_place}
             onClick={confirm}
           >
             {submitting ? 'Đang gửi...' : `Đặt ${formatK(stakeK)} ${modeWord}`}

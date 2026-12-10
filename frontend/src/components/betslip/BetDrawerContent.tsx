@@ -49,7 +49,7 @@ export function BetDrawerContent({ selection, betMode, maxOddsDriftPct, onPlaced
     : `${target.tournament}${roundSuffix(target.round_label)}`;
 
   return (
-    <div className="grid gap-5 px-5 pb-8 pt-5 max-md:px-4">
+    <div className="grid grid-cols-1 gap-5 px-5 pb-8 pt-5 max-md:px-4">
       <header className="pr-12">
         <p className="m-0 text-[13px] text-muted">{meta}</p>
         <h2 tabIndex={-1} data-drawer-focus className="m-0 mt-0.5 font-display text-[32px] font-extrabold italic leading-none outline-none">
@@ -100,7 +100,7 @@ export function BetDrawerContent({ selection, betMode, maxOddsDriftPct, onPlaced
           <Warnings items={signal.warnings} />
           <a
             href={`#/matches/${encodeURIComponent(signal.match_id)}`}
-            className="mt-3 inline-block text-[14px] font-semibold text-fg underline decoration-cobalt-text decoration-2 underline-offset-4"
+            className="mt-3 inline-flex min-h-11 items-center text-[14px] font-semibold text-fg underline decoration-cobalt-text decoration-2 underline-offset-4"
           >
             Xem toàn bộ kèo của trận
           </a>

@@ -1,5 +1,6 @@
 import { useEffect, useId, useRef, type ReactNode } from 'react';
 import { CloseIcon } from './icons';
+import { trapTabKey } from './focusTrap';
 
 interface ModalProps {
   open: boolean;
@@ -27,20 +28,7 @@ export function Modal({ open, title, onClose, tone = 'default', children, footer
         onCloseRef.current();
         return;
       }
-      if (e.key !== 'Tab' || !panel) return;
-      const focusables = panel.querySelectorAll<HTMLElement>(
-        'button:not(:disabled), input:not(:disabled), select:not(:disabled), textarea:not(:disabled), a[href]',
-      );
-      if (focusables.length === 0) return;
-      const first = focusables[0];
-      const last = focusables[focusables.length - 1];
-      if (e.shiftKey && document.activeElement === first) {
-        e.preventDefault();
-        last.focus();
-      } else if (!e.shiftKey && document.activeElement === last) {
-        e.preventDefault();
-        first.focus();
-      }
+      if (panel) trapTabKey(e, panel);
     };
     document.addEventListener('keydown', onKey, true);
     return () => {

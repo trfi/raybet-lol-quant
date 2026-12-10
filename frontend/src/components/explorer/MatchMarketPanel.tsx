@@ -66,7 +66,7 @@ export function MatchMarketPanel({ detail, selectedSelectionId, onSelectBet }: M
       {markets.length === 0 ? (
         <p className="m-0 bg-panel p-5 text-[13.5px] text-muted">Không có kèo phù hợp trong {activeRound?.round_label ?? 'vòng này'}.</p>
       ) : (
-        <div className="grid gap-3">
+        <div className="grid grid-cols-1 gap-3">
           {markets.map((market) => (
             <section key={market.market_id} aria-label={market.market_name_vi} className="bg-panel p-4 max-md:p-3">
               <div className="mb-2.5 flex flex-wrap items-baseline justify-between gap-x-3 gap-y-0.5">
@@ -93,7 +93,7 @@ export function MatchMarketPanel({ detail, selectedSelectionId, onSelectBet }: M
                     >
                       <span className="min-w-0">
                         <span className="flex items-baseline gap-2">
-                          <span className="truncate font-semibold">{sel.name_vi}</span>
+                          <span className="min-w-0 font-semibold [overflow-wrap:anywhere]">{sel.name_vi}</span>
                           {sel.tier !== 'SKIP' && (
                             <b className={`font-display text-[15px] ${tierTextClass(sel.tier)}`}>
                               <span className="sr-only">Tier </span>
