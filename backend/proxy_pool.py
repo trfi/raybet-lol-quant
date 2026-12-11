@@ -7,6 +7,7 @@ import threading
 import time
 from collections.abc import Sequence
 from dataclasses import dataclass
+from datetime import datetime, timezone
 from typing import Any
 from urllib.parse import quote
 
@@ -105,12 +106,17 @@ def is_proxy_error(exc: BaseException) -> bool:
     return False
 
 
+def _utc_now_iso() -> str:
+    return datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
+
+
 @dataclass
 class _ProxyState:
     url: str
     failure_count: int = 0
     cooldown_until: float = 0.0
     last_error: str = ""
+    last_error_at: str | None = None
     last_success_at: float | None = None
     last_test_ok: bool | None = None
     last_test_latency_ms: int | None = None
@@ -183,6 +189,7 @@ class ProxyPoolManager:
             cd = self.default_cooldown_sec if cooldown_sec is None else max(0.0, float(cooldown_sec))
             st.cooldown_until = now + cd
             st.last_error = _sanitize_error_reason(reason)
+            st.last_error_at = _utc_now_iso()
 
             n = len(self._proxies)
             failed_idx = self._proxies.index(norm)
@@ -206,6 +213,7 @@ class ProxyPoolManager:
             st.failure_count = 0
             st.cooldown_until = 0.0
             st.last_error = ""
+            st.last_error_at = None
             st.last_success_at = time.time()
             if norm in self._proxies:
                 self.active_index = self._proxies.index(norm)
@@ -225,6 +233,7 @@ class ProxyPoolManager:
             st.failure_count = 0
             st.cooldown_until = 0.0
             st.last_error = ""
+            st.last_error_at = None
             self.active_index = index
             return self.status_payload()
 
@@ -253,6 +262,7 @@ class ProxyPoolManager:
                 st.failure_count = 0
                 st.cooldown_until = 0.0
                 st.last_error = ""
+                st.last_error_at = None
                 st.last_success_at = time.time()
                 return self.status_payload()
 
@@ -261,6 +271,7 @@ class ProxyPoolManager:
             cd = self.default_cooldown_sec if cooldown_sec is None else max(0.0, float(cooldown_sec))
             st.cooldown_until = now + cd
             st.last_error = _sanitize_error_reason(reason)
+            st.last_error_at = tested_at or _utc_now_iso()
 
             failed_idx = self._proxies.index(norm)
             if failed_idx == (self.active_index % len(self._proxies)):
@@ -319,6 +330,7 @@ class ProxyPoolManager:
                 st.failure_count = 0
                 st.cooldown_until = 0.0
                 st.last_error = ""
+                st.last_error_at = None
             self.active_index = 0
             return self.status_payload()
 
@@ -340,6 +352,7 @@ class ProxyPoolManager:
                     "failure_count": st.failure_count,
                     "cooldown_remaining_sec": int(math.ceil(rem)) if rem > 0.0 else 0,
                     "last_error": st.last_error,
+                    "last_error_at": st.last_error_at,
                     "last_test": (
                         {
                             "ok": st.last_test_ok,

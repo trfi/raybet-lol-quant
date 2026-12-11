@@ -31,7 +31,7 @@ Reads or updates SQLite runtime settings. Masked secret fields (`proxy_url`, `pr
 {
   "proxy_url": "http://demo_user:****@192.0.2.10:8080",
   "proxy_urls": ["http://demo_user:****@192.0.2.10:8080"],
-  "proxy_pool_status": [{ "index": 0, "proxy": "http://demo_user:****@192.0.2.10:8080", "is_active": true, "healthy": true, "failure_count": 0, "cooldown_remaining_sec": 0, "last_error": "", "last_test": { "ok": true, "latency_ms": 180, "exit_ip": "192.0.2.10", "error": "", "tested_at": "2026-12-11T03:00:00Z" } }],
+  "proxy_pool_status": [{ "index": 0, "proxy": "http://demo_user:****@192.0.2.10:8080", "is_active": true, "healthy": true, "failure_count": 0, "cooldown_remaining_sec": 0, "last_error": "", "last_error_at": null, "last_test": { "ok": true, "latency_ms": 180, "exit_ip": "192.0.2.10", "error": "", "tested_at": "2026-12-11T03:00:00Z" } }],
   "proxy_enabled": false, "scan_interval_minutes": 5, "scheduler_enabled": true, "scheduler_resume_at": null,
   "bankroll_k": 206.0, "kelly_fraction": 0.25, "max_single_stake_k": 50.0,
   "min_win_prob": 0.60, "min_ev_pct": 2.0, "max_odds_drift_pct": 3.0, "allow_live_execution": false,

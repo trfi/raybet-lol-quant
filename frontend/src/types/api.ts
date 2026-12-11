@@ -90,6 +90,7 @@ export interface ProxyPoolEntry {
   failure_count: number;
   cooldown_remaining_sec: number;
   last_error: string;
+  last_error_at?: string | null;
   last_test?: ProxyLastTest | null;
 }
 

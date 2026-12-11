@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { api } from '../../api/client';
 import type { AppConfig, ProxyPoolEntry } from '../../types/api';
-import { formatTimeVi } from '../../utils/format';
+import { formatShortTime, formatTimeVi } from '../../utils/format';
 import { parseProxyDisplay } from '../../utils/proxy';
 import { Button } from '../ui/Button';
 import { CheckRow, NoticeLine, SettingsBlock, type InlineNotice } from './fields';
@@ -19,11 +19,18 @@ function entryState(e: ProxyPoolEntry): { text: string; cls: string } {
   const cooldown = Math.max(0, Math.ceil(e.cooldown_remaining_sec));
   if (!e.healthy || cooldown > 0) {
     return {
-      text: cooldown > 0 ? `Tạm nghỉ ${cooldown}s (lỗi ${e.failure_count})` : `Lỗi (${e.failure_count})`,
-      cls: e.failure_count >= 3 ? 'text-neg' : 'text-muted',
+      text: cooldown > 0 ? `Tạm nghỉ ${cooldown}s · lỗi ${e.failure_count}` : `Lỗi (${e.failure_count})`,
+      cls: 'text-neg',
     };
   }
-  return e.is_active ? { text: 'Đang dùng', cls: 'text-pos' } : { text: 'Dự phòng', cls: 'text-muted' };
+  if (e.is_active) {
+    return { text: 'Đang dùng', cls: 'text-pos' };
+  }
+  if (e.failure_count > 0 || e.last_error) {
+    const count = Math.max(1, e.failure_count);
+    return { text: `Dự phòng · từng lỗi (${count})`, cls: 'text-live-text' };
+  }
+  return { text: 'Dự phòng', cls: 'text-muted' };
 }
 
 export function ProxySettingsPanel({ config, onProxyConfigSynced, onPoolStatusUpdated }: ProxySettingsPanelProps) {
@@ -189,7 +196,7 @@ export function ProxySettingsPanel({ config, onProxyConfigSynced, onPoolStatusUp
           </div>
         ) : (
           <div className="overflow-x-auto border border-line bg-bg">
-            <table className="w-full min-w-[780px] border-collapse text-left text-[13.5px]">
+            <table className="w-full min-w-[820px] border-collapse text-left text-[13.5px]">
               <thead>
                 <tr className="border-b border-line bg-panel text-[12.5px] font-medium text-dim">
                   <th scope="col" className="w-12 px-3 py-2.5">
@@ -201,7 +208,7 @@ export function ProxySettingsPanel({ config, onProxyConfigSynced, onPoolStatusUp
                   <th scope="col" className="px-3 py-2.5">
                     Host &amp; Port
                   </th>
-                  <th scope="col" className="w-36 px-3 py-2.5">
+                  <th scope="col" className="w-56 px-3 py-2.5">
                     Trạng thái
                   </th>
                   <th scope="col" className="px-3 py-2.5">
@@ -234,8 +241,23 @@ export function ProxySettingsPanel({ config, onProxyConfigSynced, onPoolStatusUp
                       <td className="px-3 py-2.5" title={e.proxy}>
                         <span className="num font-mono text-[13.5px] text-fg">{parts.hostPort}</span>
                       </td>
-                      <td className="px-3 py-2.5" title={e.last_error || undefined}>
-                        <span className={`font-semibold ${st.cls}`}>{st.text}</span>
+                      <td
+                        className="px-3 py-2.5"
+                        title={
+                          e.last_error
+                            ? [e.last_error_at ? `Lúc ${formatTimeVi(e.last_error_at)}` : null, e.last_error]
+                                .filter(Boolean)
+                                .join(' · ')
+                            : undefined
+                        }
+                      >
+                        <span className={`block font-semibold ${st.cls}`}>{st.text}</span>
+                        {e.last_error && (
+                          <span className="mt-0.5 block max-w-[220px] truncate text-[12.5px] text-muted">
+                            {e.last_error_at ? `${formatShortTime(e.last_error_at)} · ` : ''}
+                            {e.last_error}
+                          </span>
+                        )}
                       </td>
                       <td
                         key={isFlashed ? `flash-${flashedTest.seq}` : 'idle'}

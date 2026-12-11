@@ -451,8 +451,10 @@ async def test_raybet_client_multi_proxy_failover(monkeypatch: pytest.MonkeyPatc
     assert status[0]["healthy"] is False
     assert status[0]["failure_count"] == 1
     assert "demo_pass1" not in status[0]["last_error"]
+    assert status[0]["last_error_at"].endswith("Z")
     assert status[1]["healthy"] is True
     assert status[1]["is_active"] is True
+    assert status[1]["last_error_at"] is None
 
 
 @pytest.mark.asyncio
