@@ -251,7 +251,7 @@ export function SystemOpsPanel({ config, onConfigPatch }: SystemOpsPanelProps) {
               <div className="grid content-start gap-2">
                 <CheckRow
                   label="Tự bật lại khi có trận sắp diễn ra"
-                  hint="Khi đang tạm dừng, kiểm tra danh sách trận LOL công khai mỗi 5 phút (không tốn AI) và tự bật lại kèm quét ngay. Bỏ qua showmatch và kèo chung cuộc."
+                  hint="Khi đang tạm dừng, kiểm tra danh sách trận LOL công khai mỗi 5 phút và tự bật lại kèm quét ngay. Bỏ qua showmatch và kèo chung cuộc."
                   checked={beforeMatchEnabled}
                   onChange={(v) => onConfigPatch({ scheduler_auto_resume_before_match_enabled: v })}
                 />

@@ -16,7 +16,7 @@ import {
   offsetHoursToLocalInput,
   RESUME_PRESETS,
 } from '../../utils/schedule';
-import { CheckRow, inputCls } from '../settings/fields';
+import { inputCls } from '../settings/fields';
 import { Button } from '../ui/Button';
 import { Modal } from '../ui/Modal';
 
@@ -360,69 +360,95 @@ export function AutoScanModal({ open, scheduler, busy, onClose, onUpdate }: Auto
           </div>
         </div>
 
-        <div className="grid gap-2.5 border-t border-line pt-3.5">
-          <CheckRow
-            label="Tự bật khi có trận sắp diễn ra"
-            hint="Kiểm tra lịch trận LOL công khai mỗi 5 phút. Bỏ qua showmatch và kèo chung cuộc."
-            checked={beforeMatchEnabled}
-            disabled={busy}
-            onChange={(v) => {
-              setBeforeMatchEnabled(v);
-              setError(null);
-            }}
-          />
-          <div className="flex flex-wrap items-center justify-between gap-2 pl-8">
-            <label htmlFor={beforeMatchHoursId} className="text-[13.5px] text-muted">
-              Bật trước giờ đấu (giờ)
+        <div className="grid gap-2">
+          <div className="flex items-center justify-between gap-3 border border-line bg-bg px-3 py-2">
+            <label className="flex min-h-9 min-w-0 flex-1 items-center gap-2.5 max-md:min-h-11">
+              <input
+                type="checkbox"
+                checked={beforeMatchEnabled}
+                disabled={busy}
+                onChange={(e) => {
+                  setBeforeMatchEnabled(e.target.checked);
+                  setError(null);
+                }}
+                className="h-4 w-4 shrink-0 accent-cobalt-text"
+              />
+              <span className="min-w-0">
+                <span className="block text-[14px] font-medium leading-tight text-fg">Tự bật trước trận</span>
+                <span className="mt-0.5 block text-[12px] leading-snug text-muted">
+                  Quét lịch công khai mỗi 5 phút, bỏ qua showmatch
+                </span>
+              </span>
             </label>
-            <input
-              id={beforeMatchHoursId}
-              type="number"
-              inputMode="decimal"
-              min={MIN_BEFORE_MATCH_HOURS}
-              max={MAX_BEFORE_MATCH_HOURS}
-              step={0.5}
-              disabled={busy || !beforeMatchEnabled}
-              value={beforeMatchHoursInput}
-              onChange={(e) => {
-                setBeforeMatchHoursInput(e.target.value);
-                setError(null);
-              }}
-              className={`num ${inputCls} !w-28`}
-            />
+            <label
+              htmlFor={beforeMatchHoursId}
+              className={`flex min-h-9 w-[86px] shrink-0 items-center gap-1 border border-line-2 bg-panel px-2 transition focus-within:outline focus-within:outline-2 focus-within:outline-offset-2 focus-within:outline-cobalt-text max-md:min-h-11 ${
+                busy || !beforeMatchEnabled ? 'opacity-50' : 'hover:border-cobalt-text'
+              }`}
+            >
+              <input
+                id={beforeMatchHoursId}
+                type="number"
+                inputMode="decimal"
+                min={MIN_BEFORE_MATCH_HOURS}
+                max={MAX_BEFORE_MATCH_HOURS}
+                step={0.5}
+                disabled={busy || !beforeMatchEnabled}
+                aria-label="Bật trước giờ đấu (giờ)"
+                value={beforeMatchHoursInput}
+                onChange={(e) => {
+                  setBeforeMatchHoursInput(e.target.value);
+                  setError(null);
+                }}
+                className="num w-full min-w-0 bg-transparent text-center text-[14px] font-medium text-fg focus:outline-none [appearance:textfield] [&::-webkit-inner-spin-button]:appearance-none [&::-webkit-outer-spin-button]:appearance-none"
+              />
+              <span className="shrink-0 text-[12px] text-muted">giờ</span>
+            </label>
           </div>
-        </div>
 
-        <div className="grid gap-2.5 border-t border-line pt-3.5">
-          <CheckRow
-            label="Tự tắt khi không có trận sắp diễn ra"
-            hint="Sau lượt quét định kỳ thành công, tự dừng auto-scan nếu trống lịch LOL chuyên nghiệp."
-            checked={noMatchPauseEnabled}
-            disabled={busy}
-            onChange={(v) => {
-              setNoMatchPauseEnabled(v);
-              setError(null);
-            }}
-          />
-          <div className="flex flex-wrap items-center justify-between gap-2 pl-8">
-            <label htmlFor={noMatchPauseHoursId} className="text-[13.5px] text-muted">
-              Tắt nếu trống lịch (giờ)
+          <div className="flex items-center justify-between gap-3 border border-line bg-bg px-3 py-2">
+            <label className="flex min-h-9 min-w-0 flex-1 items-center gap-2.5 max-md:min-h-11">
+              <input
+                type="checkbox"
+                checked={noMatchPauseEnabled}
+                disabled={busy}
+                onChange={(e) => {
+                  setNoMatchPauseEnabled(e.target.checked);
+                  setError(null);
+                }}
+                className="h-4 w-4 shrink-0 accent-cobalt-text"
+              />
+              <span className="min-w-0">
+                <span className="block text-[14px] font-medium leading-tight text-fg">Tự tắt khi trống lịch</span>
+                <span className="mt-0.5 block text-[12px] leading-snug text-muted">
+                  Tự dừng sau lượt quét định kỳ nếu không có trận
+                </span>
+              </span>
             </label>
-            <input
-              id={noMatchPauseHoursId}
-              type="number"
-              inputMode="decimal"
-              min={MIN_NO_MATCH_PAUSE_HOURS}
-              max={MAX_NO_MATCH_PAUSE_HOURS}
-              step={1}
-              disabled={busy || !noMatchPauseEnabled}
-              value={noMatchPauseHoursInput}
-              onChange={(e) => {
-                setNoMatchPauseHoursInput(e.target.value);
-                setError(null);
-              }}
-              className={`num ${inputCls} !w-28`}
-            />
+            <label
+              htmlFor={noMatchPauseHoursId}
+              className={`flex min-h-9 w-[86px] shrink-0 items-center gap-1 border border-line-2 bg-panel px-2 transition focus-within:outline focus-within:outline-2 focus-within:outline-offset-2 focus-within:outline-cobalt-text max-md:min-h-11 ${
+                busy || !noMatchPauseEnabled ? 'opacity-50' : 'hover:border-cobalt-text'
+              }`}
+            >
+              <input
+                id={noMatchPauseHoursId}
+                type="number"
+                inputMode="decimal"
+                min={MIN_NO_MATCH_PAUSE_HOURS}
+                max={MAX_NO_MATCH_PAUSE_HOURS}
+                step={1}
+                disabled={busy || !noMatchPauseEnabled}
+                aria-label="Tắt nếu trống lịch (giờ)"
+                value={noMatchPauseHoursInput}
+                onChange={(e) => {
+                  setNoMatchPauseHoursInput(e.target.value);
+                  setError(null);
+                }}
+                className="num w-full min-w-0 bg-transparent text-center text-[14px] font-medium text-fg focus:outline-none [appearance:textfield] [&::-webkit-inner-spin-button]:appearance-none [&::-webkit-outer-spin-button]:appearance-none"
+              />
+              <span className="shrink-0 text-[12px] text-muted">giờ</span>
+            </label>
           </div>
         </div>
 
