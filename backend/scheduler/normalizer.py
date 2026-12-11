@@ -34,6 +34,12 @@ def extract_match_fields(raw_match: Any) -> dict[str, Any]:
     elif isinstance(start_time, (int, float)) and start_time > 0:
         ts = start_time / 1000.0 if start_time > 1e12 else start_time
         start_time = datetime.fromtimestamp(ts, tz=timezone.utc)
+    if isinstance(start_time, datetime):
+        start_time = (
+            start_time.astimezone(timezone.utc)
+            if start_time.tzinfo is not None
+            else start_time.replace(tzinfo=timezone.utc)
+        )
 
     bo_fmt_str = str(d.get("bo_format") or "").strip().upper()
     bo_val = d.get("bo_type")

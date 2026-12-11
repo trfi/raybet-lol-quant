@@ -186,7 +186,7 @@ export function TelegramAndSessionPanel({
               </p>
             </div>
             <Button variant="outline" size="sm" disabled={checkingMatches || watcherStatus?.running} onClick={checkNewMatchesNow}>
-              {checkingMatches || watcherStatus?.running ? 'Đang quét...' : 'Quét thử ngay'}
+              {checkingMatches || watcherStatus?.running ? 'Đang quét...' : 'Quét ngay'}
             </Button>
           </div>
 

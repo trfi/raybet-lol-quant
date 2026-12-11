@@ -1185,3 +1185,71 @@ async def test_sqlite_timestamps_emit_explicit_utc_z_suffix(api_client: AsyncCli
 
     usage = (await api_client.get("/api/usage/ai")).json()
     assert usage["recent_logs"][0]["created_at"].endswith("Z")
+
+
+@pytest.mark.asyncio
+async def test_non_utc_start_time_persists_as_utc_without_offset_shift(api_client: AsyncClient) -> None:
+    from backend.providers.raybet.i18n_catalog import parse_raybet_time
+    from backend.scheduler.normalizer import extract_match_fields
+
+    # Raybet returns UTC+8 ("2026-12-12 01:00:00"), which is 00:00 UTC+7 = 17:00 UTC on 2026-12-11.
+    vn_dt = parse_raybet_time("2026-12-12 01:00:00")
+    assert vn_dt is not None
+    assert vn_dt.utcoffset() == timedelta(hours=7)
+
+    mdata = extract_match_fields(
+        {
+            "match_id": "m_tz_1",
+            "tournament_name": "Prime League",
+            "bo_type": 5,
+            "status": "pre_match",
+            "start_time": vn_dt,
+            "team_home": "DKB XPERION NXT",
+            "team_away": "The Bandits Prime",
+            "markets": [],
+        }
+    )
+    assert mdata["start_time"] == datetime(2026, 12, 11, 17, 0, 0, tzinfo=timezone.utc)
+
+    # Also verify direct +07:00 writes through UTCDateTime convert to UTC rather than stripping +07:00.
+    async with get_session() as session:
+        await upsert_match(
+            session,
+            {
+                **mdata,
+                "start_time": vn_dt,
+            },
+        )
+        await replace_match_predictions(
+            session,
+            "m_tz_1",
+            [
+                {
+                    "signal_id": "sig_tz_1",
+                    "market_id": "mkt_tz",
+                    "selection_id": "sel_tz",
+                    "tournament": "Prime League",
+                    "bo_format": "BO5",
+                    "team_a": "DKB XPERION NXT",
+                    "team_b": "The Bandits Prime",
+                    "round_label": "Toàn trận",
+                    "market_name_vi": "Đội thắng",
+                    "market_category": "main",
+                    "market_type": "match_winner",
+                    "selection_name_vi": "The Bandits Prime",
+                    "decimal_odds": 1.70,
+                    "win_prob": 0.70,
+                    "ev_pct": 19.0,
+                    "data_reliability": 0.85,
+                    "kelly_stake_k": 34.0,
+                    "tier": "S",
+                    "start_time": vn_dt,
+                }
+            ],
+        )
+
+    detail = (await api_client.get("/api/matches/m_tz_1")).json()
+    assert detail["match"]["start_time"] == "2026-12-11T17:00:00Z"
+
+    sigs = (await api_client.get("/api/signals", params={"min_win_prob": 0.5, "tiers": "S,A,B", "match_id": "m_tz_1"})).json()
+    assert sigs["items"][0]["start_time"] == "2026-12-11T17:00:00Z"

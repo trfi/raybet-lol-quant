@@ -30,7 +30,7 @@ def _as_utc(dt: datetime | str | None) -> datetime | None:
             dt = datetime.fromisoformat(dt.replace("Z", "+00:00"))
         except ValueError:
             return None
-    return dt if dt.tzinfo is not None else dt.replace(tzinfo=timezone.utc)
+    return dt.astimezone(timezone.utc) if dt.tzinfo is not None else dt.replace(tzinfo=timezone.utc)
 
 
 async def upsert_match(session: AsyncSession, data: dict[str, Any]) -> MatchRecord:
