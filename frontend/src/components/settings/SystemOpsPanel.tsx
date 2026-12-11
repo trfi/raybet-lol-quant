@@ -3,9 +3,13 @@ import { api } from '../../api/client';
 import type { AppConfig } from '../../types/api';
 import { formatTimeVi, formatUntil } from '../../utils/format';
 import {
+  DEFAULT_BEFORE_MATCH_HOURS,
+  formatLeadHoursVi,
   isoToLocalDateTimeInput,
   localDateTimeInputToIso,
+  MAX_BEFORE_MATCH_HOURS,
   MAX_CUSTOM_RESUME_HOURS,
+  MIN_BEFORE_MATCH_HOURS,
   minLocalDateTimeInput,
   offsetHoursToIso,
   RESUME_PRESETS,
@@ -26,6 +30,8 @@ export function SystemOpsPanel({ config, onConfigPatch }: SystemOpsPanelProps) {
   const [customHours, setCustomHours] = useState('');
   const [customError, setCustomError] = useState<string | null>(null);
   const autoSync = config.auto_sync_bankroll ?? false;
+  const beforeMatchEnabled = config.scheduler_auto_resume_before_match_enabled ?? false;
+  const beforeMatchHours = config.scheduler_auto_resume_before_match_hours ?? DEFAULT_BEFORE_MATCH_HOURS;
   const resumeAt = config.scheduler_resume_at ?? null;
   const resumeInputValue = isoToLocalDateTimeInput(resumeAt);
   const resumeMs = resumeAt ? Date.parse(resumeAt) : Number.NaN;
@@ -93,7 +99,9 @@ export function SystemOpsPanel({ config, onConfigPatch }: SystemOpsPanelProps) {
                 ? 'Tự động quét kèo và phân tích theo chu kỳ phía trên.'
                 : resumeAt && !resumeInPast
                   ? `Đang tạm dừng. Tự bật lại và quét ngay lúc ${formatTimeVi(resumeAt)}.`
-                  : 'Đang tạm dừng. Có thể hẹn giờ tự bật lại bên dưới.'
+                  : beforeMatchEnabled
+                    ? `Đang tạm dừng. Tự bật lại trước trận ${formatLeadHoursVi(beforeMatchHours)}.`
+                    : 'Đang tạm dừng. Có thể hẹn giờ tự bật lại bên dưới.'
             }
             checked={config.scheduler_enabled}
             onChange={(v) => {
@@ -227,6 +235,27 @@ export function SystemOpsPanel({ config, onConfigPatch }: SystemOpsPanelProps) {
                 )}
               </p>
             )}
+
+            <div className="mt-4 border-t border-line pt-3">
+              <CheckRow
+                label="Tự bật lại khi phát hiện trận đấu sắp diễn ra"
+                hint="Khi auto-scan đang tạm dừng, kiểm tra danh sách trận LOL công khai mỗi 5 phút (không tốn AI) và tự bật lại kèm quét ngay khi có trận sắp đấu. Bỏ qua showmatch và kèo chung cuộc."
+                checked={beforeMatchEnabled}
+                onChange={(v) => onConfigPatch({ scheduler_auto_resume_before_match_enabled: v })}
+              />
+              <div className="mt-2 max-w-xs">
+                <NumberField
+                  label="Bật trước giờ đấu (giờ)"
+                  hint="Mặc định 3 giờ (từ 0.25 đến 48 giờ). Dùng được cùng hẹn giờ cố định; điều kiện nào tới trước sẽ bật trước."
+                  min={MIN_BEFORE_MATCH_HOURS}
+                  max={MAX_BEFORE_MATCH_HOURS}
+                  step={0.5}
+                  disabled={!beforeMatchEnabled}
+                  value={beforeMatchHours}
+                  onChange={(v) => onConfigPatch({ scheduler_auto_resume_before_match_hours: v })}
+                />
+              </div>
+            </div>
           </div>
         </div>
 

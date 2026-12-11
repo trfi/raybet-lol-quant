@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import type { BetMode, PipelineEvent, ProviderHealth, SystemStatusResponse } from '../../types/api';
 import { formatCountdown, formatK, formatShortTime, formatTimeVi, formatUsd } from '../../utils/format';
+import { DEFAULT_BEFORE_MATCH_HOURS, formatLeadHoursShort, formatLeadHoursVi } from '../../utils/schedule';
 import { LogOutIcon, MenuIcon, RefreshIcon } from '../ui/icons';
 
 interface TopBarProps {
@@ -81,10 +82,22 @@ export function TopBar({
   const isLive = betMode === 'live';
   const schedulerEnabled = status?.scheduler.enabled ?? false;
   const resumeAt = !schedulerEnabled ? (status?.scheduler.resume_at ?? null) : null;
+  const beforeMatchEnabled = !schedulerEnabled && Boolean(status?.scheduler.auto_resume_before_match_enabled);
+  const beforeMatchHours = status?.scheduler.auto_resume_before_match_hours ?? DEFAULT_BEFORE_MATCH_HOURS;
+  const nextUpcomingLabel = status?.scheduler.next_upcoming_match_label ?? null;
+  const nextUpcomingAt = status?.scheduler.next_upcoming_match_at ?? null;
   const isRunning = scanning || status?.scheduler.running || false;
   const countdown = useTargetCountdown(status?.scheduler.next_run_at ?? null, status?.server_time ?? null, schedulerEnabled && !isRunning);
   const resumeCountdown = useTargetCountdown(resumeAt, status?.server_time ?? null, Boolean(resumeAt) && !isRunning);
   const progress = isRunning && pipelineEvent && pipelineEvent.stage !== 'idle' ? pipelineEvent.progress_pct : null;
+
+  const pausedNotes = [
+    resumeAt ? `Tự bật lúc ${formatTimeVi(resumeAt)}` : null,
+    beforeMatchEnabled ? `Tự bật trước trận ${formatLeadHoursVi(beforeMatchHours)}` : null,
+    beforeMatchEnabled && nextUpcomingLabel && nextUpcomingAt
+      ? `Trận gần nhất: ${nextUpcomingLabel} (${formatTimeVi(nextUpcomingAt)})`
+      : null,
+  ].filter(Boolean);
 
   const schedulerTitle = schedulerEnabled
     ? [
@@ -94,9 +107,11 @@ export function TopBar({
       ]
         .filter(Boolean)
         .join(' · ')
-    : resumeAt
-      ? `Đang tạm dừng · Tự bật lúc ${formatTimeVi(resumeAt)} · Bấm để bật ngay hoặc đổi hẹn giờ`
+    : pausedNotes.length > 0
+      ? `Đang tạm dừng · ${pausedNotes.join(' · ')} · Bấm để bật ngay hoặc đổi hẹn giờ`
       : 'Bấm để bật ngay hoặc hẹn giờ tự bật auto-scan';
+
+  const hasAutoWake = Boolean(resumeAt) || beforeMatchEnabled;
 
   return (
     <header className="relative flex min-h-[58px] shrink-0 items-stretch border-b border-line bg-bg [&>*+*]:border-l [&>*+*]:border-line">
@@ -138,8 +153,16 @@ export function TopBar({
           aria-haspopup={schedulerEnabled ? undefined : 'dialog'}
           className="hidden min-h-11 flex-col items-start justify-center px-1 text-left leading-tight hover:bg-panel disabled:opacity-60 md:flex"
         >
-          <span className={`text-xs ${resumeAt && !isRunning ? 'text-cobalt-text' : 'text-muted'}`}>
-            {isRunning ? 'Auto-scan' : schedulerEnabled ? 'Auto-scan sau' : resumeAt ? 'Tự bật sau' : 'Auto-scan'}
+          <span className={`text-xs ${hasAutoWake && !isRunning ? 'text-cobalt-text' : 'text-muted'}`}>
+            {isRunning
+              ? 'Auto-scan'
+              : schedulerEnabled
+                ? 'Auto-scan sau'
+                : resumeAt
+                  ? 'Tự bật sau'
+                  : beforeMatchEnabled
+                    ? 'Chờ trận'
+                    : 'Auto-scan'}
           </span>
           <span className="num font-display text-[22px] font-bold leading-none">
             {isRunning
@@ -148,7 +171,9 @@ export function TopBar({
                 ? countdown || '...'
                 : resumeAt
                   ? resumeCountdown || 'Đang bật'
-                  : 'Tắt'}
+                  : beforeMatchEnabled
+                    ? `Trước ${formatLeadHoursShort(beforeMatchHours)}`
+                    : 'Tắt'}
           </span>
         </button>
         <button

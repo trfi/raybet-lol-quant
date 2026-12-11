@@ -20,6 +20,8 @@ class ConfigPatchRequest(BaseModel):
     scan_interval_minutes: int | None = Field(default=None, ge=1, le=120)
     scheduler_enabled: bool | None = None
     scheduler_resume_at: str | None = None
+    scheduler_auto_resume_before_match_enabled: bool | None = None
+    scheduler_auto_resume_before_match_hours: float | None = Field(default=None, ge=0.25, le=48.0)
     bankroll_k: float | None = Field(default=None, gt=0)
     kelly_fraction: float | None = Field(default=None, ge=0.05, le=1.0)
     max_single_stake_k: float | None = Field(default=None, gt=0)

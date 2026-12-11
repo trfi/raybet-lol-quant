@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import inspect
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -18,6 +19,7 @@ from backend.notifications.telegram import get_telegram_notifier
 from backend.providers.lol_stats.entity_resolver import is_showmatch_tournament
 from backend.scheduler.adapters import fetch_raybet_prematch_match_summaries
 from backend.scheduler.events import iso_now
+from backend.scheduler.upcoming_match_resume import get_upcoming_match_resume_watcher
 
 
 @dataclass
@@ -179,7 +181,11 @@ class NewMatchWatcher:
     async def _execute(self, *, trigger: str) -> dict[str, Any]:
         self.state.running = True
         try:
-            summaries, health = await fetch_raybet_prematch_match_summaries()
+            fetch_fn = fetch_raybet_prematch_match_summaries
+            if trigger == "manual" and "force_refresh" in inspect.signature(fetch_fn).parameters:
+                summaries, health = await fetch_fn(force_refresh=True)
+            else:
+                summaries, health = await fetch_fn()
             checked_at = iso_now()
             self.state.last_checked_at = checked_at
 
@@ -200,6 +206,13 @@ class NewMatchWatcher:
                     "new_matches": [],
                     "message": self.state.last_message,
                 }
+
+            cfg = get_config_store().settings
+            if not cfg.scheduler_enabled and bool(getattr(cfg, "scheduler_auto_resume_before_match_enabled", False)):
+                try:
+                    await get_upcoming_match_resume_watcher().evaluate_summaries(summaries)
+                except Exception:
+                    pass
 
             qualifying: list[dict[str, Any]] = []
             filtered_count = 0

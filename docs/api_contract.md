@@ -16,7 +16,7 @@
 Returns account balance, provider health, scheduler state, safety defaults, and KPIs.
 - account: `{ username, balance_k, currency: "VND_K", session_valid, token_expires_in_sec, last_synced_at }`
 - providers: `{ raybet, lol_stats, jev, llm }`, each `{ status: "healthy" | "degraded" | "offline" | "unconfigured", latency_ms, message, last_check_at }`
-- scheduler: `{ enabled, running, interval_minutes, last_run_at, next_run_at, resume_at, current_stage: "idle" | "scraping_raybet" | "fetching_lol_stats" | "running_quant_jev_llm" | "saving_signals" | "error", progress_pct, last_run_summary }`
+- scheduler: `{ enabled, running, interval_minutes, last_run_at, next_run_at, resume_at, auto_resume_before_match_enabled, auto_resume_before_match_hours, next_upcoming_match_label, next_upcoming_match_at, current_stage: "idle" | "scraping_raybet" | "fetching_lol_stats" | "running_quant_jev_llm" | "saving_signals" | "error", progress_pct, last_run_summary }`
 - safety: `{ dry_run_default: true, allow_live_execution: false, max_single_stake_k, max_odds_drift_pct }`
 - kpis: `{ upcoming_matches, total_markets_analyzed, active_signals, tier_s_signals, avg_top_win_prob, avg_top_ev_pct }`
 
@@ -25,7 +25,7 @@ Returns account balance, provider health, scheduler state, safety defaults, and 
 - GET /api/pipeline/events: `text/event-stream` emitting `{ "run_id", "stage", "progress_pct", "message", "matches_found", "signals_generated", "timestamp" }`.
 
 ### GET /api/config & PATCH /api/config
-Reads or updates SQLite runtime settings. Masked secret fields (`proxy_url`, `proxy_urls[*]`, `proxy_pool_status[*].proxy`, `telegram_bot_token`) display `****`; untouched `****` entries on PATCH preserve stored credentials. Proxy entries accept `http://user:pass@host:port`, `socks5://...`, `host:port:user:pass`, or `host:port`. `scheduler_resume_at` accepts a future UTC ISO-8601 timestamp (pausing `scheduler_enabled` until that time, then automatically enabling and scanning once) or `null` / `""` to clear; enabling `scheduler_enabled` automatically clears it, and past timestamps fail PATCH with `422` (while stale timers are dropped on config import).
+Reads or updates SQLite runtime settings. Masked secret fields (`proxy_url`, `proxy_urls[*]`, `proxy_pool_status[*].proxy`, `telegram_bot_token`) display `****`; untouched `****` entries on PATCH preserve stored credentials. Proxy entries accept `http://user:pass@host:port`, `socks5://...`, `host:port:user:pass`, or `host:port`. `scheduler_resume_at` accepts a future UTC ISO-8601 timestamp (pausing `scheduler_enabled` until that time, then automatically enabling and scanning once) or `null` / `""` to clear; enabling `scheduler_enabled` automatically clears it, and past timestamps fail PATCH with `422` (while stale timers are dropped on config import). `scheduler_auto_resume_before_match_enabled` (bool, default `false`) and `scheduler_auto_resume_before_match_hours` (float `0.25`-`48.0`, default `3.0`) persist a lightweight watcher rule that checks public Raybet match listings every 5 minutes while auto-scan is paused and automatically turns auto-scan back on (triggering an immediate scan) when a qualifying pro match enters the lead window.
 
 ```json
 {
@@ -33,6 +33,7 @@ Reads or updates SQLite runtime settings. Masked secret fields (`proxy_url`, `pr
   "proxy_urls": ["http://demo_user:****@192.0.2.10:8080"],
   "proxy_pool_status": [{ "index": 0, "proxy": "http://demo_user:****@192.0.2.10:8080", "is_active": true, "healthy": true, "failure_count": 0, "cooldown_remaining_sec": 0, "last_error": "", "last_error_at": null, "last_test": { "ok": true, "latency_ms": 180, "exit_ip": "192.0.2.10", "error": "", "tested_at": "2026-12-11T03:00:00Z" } }],
   "proxy_enabled": false, "scan_interval_minutes": 5, "scheduler_enabled": true, "scheduler_resume_at": null,
+  "scheduler_auto_resume_before_match_enabled": false, "scheduler_auto_resume_before_match_hours": 3.0,
   "bankroll_k": 206.0, "kelly_fraction": 0.25, "max_single_stake_k": 50.0,
   "min_win_prob": 0.60, "min_ev_pct": 2.0, "max_odds_drift_pct": 3.0, "allow_live_execution": false,
   "llm_model": "gpt-6.2-astra", "llm_fallback_enabled": true, "llm_fallback_model": "",

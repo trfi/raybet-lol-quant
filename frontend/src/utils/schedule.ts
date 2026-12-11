@@ -10,6 +10,21 @@ export const RESUME_PRESETS: ResumePreset[] = [
 ];
 
 export const MAX_CUSTOM_RESUME_HOURS = 720;
+export const MIN_BEFORE_MATCH_HOURS = 0.25;
+export const MAX_BEFORE_MATCH_HOURS = 48;
+export const DEFAULT_BEFORE_MATCH_HOURS = 3;
+
+export function formatLeadHoursShort(hours: number): string {
+  if (!Number.isFinite(hours) || hours <= 0) return '3g';
+  if (hours < 1) return `${Math.round(hours * 60)}p`;
+  return `${Number(hours.toFixed(2))}g`;
+}
+
+export function formatLeadHoursVi(hours: number): string {
+  if (!Number.isFinite(hours) || hours <= 0) return '3 giờ';
+  if (hours < 1) return `${Math.round(hours * 60)} phút`;
+  return `${Number(hours.toFixed(2))} giờ`;
+}
 
 function pad2(n: number): string {
   return String(n).padStart(2, '0');

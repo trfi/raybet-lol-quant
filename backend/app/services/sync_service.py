@@ -27,6 +27,7 @@ from backend.db.engine import backup_sqlite_db, close_db, get_session, init_db
 from backend.db.repository import load_proxy_test_results, load_runtime_settings, save_runtime_settings
 from backend.scheduler.events import get_event_bus
 from backend.scheduler.pipeline import get_scheduler_manager
+from backend.scheduler.upcoming_match_resume import get_upcoming_match_resume_watcher
 
 CONFIG_EXPORT_SCHEMA_VERSION = 1
 SQLITE_MAGIC_HEADER = b"SQLite format 3\x00"
@@ -136,6 +137,9 @@ async def apply_runtime_config_updates(
 ) -> tuple[dict[str, Any], list[str], list[str], list[str]]:
     store = get_config_store()
     cfg = store.settings
+    prev_scheduler_enabled = bool(cfg.scheduler_enabled)
+    prev_before_match_enabled = bool(getattr(cfg, "scheduler_auto_resume_before_match_enabled", False))
+    prev_before_match_hours = float(getattr(cfg, "scheduler_auto_resume_before_match_hours", 3.0))
     updates, skipped_masked = _resolve_updates_preserving_masked_secrets(raw_updates)
 
     if "scheduler_resume_at" in updates:
@@ -177,10 +181,27 @@ async def apply_runtime_config_updates(
 
     cfg.dry_run_default = True
     get_proxy_pool().sync_proxies(store.all_configured_proxies())
-    get_scheduler_manager().reschedule()
 
+    watcher = get_upcoming_match_resume_watcher()
     async with get_session() as session:
         await save_runtime_settings(session, store.persist_dict())
+        if cfg.scheduler_enabled:
+            watcher.reset_state()
+        elif prev_scheduler_enabled and not cfg.scheduler_enabled and cfg.scheduler_auto_resume_before_match_enabled:
+            await watcher.snapshot_in_window_matches(
+                session,
+                lead_hours=float(cfg.scheduler_auto_resume_before_match_hours),
+            )
+        elif not cfg.scheduler_enabled and (
+            (not prev_before_match_enabled and cfg.scheduler_auto_resume_before_match_enabled)
+            or (
+                cfg.scheduler_auto_resume_before_match_enabled
+                and float(cfg.scheduler_auto_resume_before_match_hours) != prev_before_match_hours
+            )
+        ):
+            watcher.clear_ignored()
+
+    get_scheduler_manager().reschedule()
 
     return store.public_config_dict(), applied_keys, safe_overrides_applied, skipped_masked
 

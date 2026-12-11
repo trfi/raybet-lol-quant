@@ -2,14 +2,18 @@ import { useEffect, useId, useState } from 'react';
 import type { ConfigPatch, SchedulerStatus } from '../../types/api';
 import { formatShortTime, formatTimeVi, formatUntil } from '../../utils/format';
 import {
+  DEFAULT_BEFORE_MATCH_HOURS,
+  formatLeadHoursVi,
   isoToLocalDateTimeInput,
   localDateTimeInputToIso,
+  MAX_BEFORE_MATCH_HOURS,
   MAX_CUSTOM_RESUME_HOURS,
+  MIN_BEFORE_MATCH_HOURS,
   minLocalDateTimeInput,
   offsetHoursToLocalInput,
   RESUME_PRESETS,
 } from '../../utils/schedule';
-import { inputCls } from '../settings/fields';
+import { CheckRow, inputCls } from '../settings/fields';
 import { Button } from '../ui/Button';
 import { Modal } from '../ui/Modal';
 
@@ -24,26 +28,42 @@ interface AutoScanModalProps {
 export function AutoScanModal({ open, scheduler, busy, onClose, onUpdate }: AutoScanModalProps) {
   const inputId = useId();
   const customHoursId = useId();
+  const beforeMatchHoursId = useId();
   const [dateTimeValue, setDateTimeValue] = useState('');
   const [activePreset, setActivePreset] = useState<number | null>(null);
   const [customHours, setCustomHours] = useState('');
+  const [beforeMatchEnabled, setBeforeMatchEnabled] = useState(false);
+  const [beforeMatchHoursInput, setBeforeMatchHoursInput] = useState(String(DEFAULT_BEFORE_MATCH_HOURS));
   const [error, setError] = useState<string | null>(null);
 
   const isEnabled = scheduler?.enabled ?? false;
   const activeResumeAt = scheduler?.resume_at ?? null;
+  const savedBeforeMatchEnabled = Boolean(scheduler?.auto_resume_before_match_enabled);
+  const savedBeforeMatchHours = scheduler?.auto_resume_before_match_hours ?? DEFAULT_BEFORE_MATCH_HOURS;
+  const nextUpcomingLabel = scheduler?.next_upcoming_match_label ?? null;
+  const nextUpcomingAt = scheduler?.next_upcoming_match_at ?? null;
 
   useEffect(() => {
     if (!open) return;
     setDateTimeValue(isoToLocalDateTimeInput(activeResumeAt));
     setActivePreset(null);
     setCustomHours('');
+    setBeforeMatchEnabled(savedBeforeMatchEnabled);
+    setBeforeMatchHoursInput(String(savedBeforeMatchHours));
     setError(null);
-  }, [open, activeResumeAt]);
+  }, [open, activeResumeAt, savedBeforeMatchEnabled, savedBeforeMatchHours]);
 
   const parsedIso = localDateTimeInputToIso(dateTimeValue);
   const minInput = minLocalDateTimeInput();
   const customHoursNum = Number(customHours);
   const customActive = customHours.trim() !== '' && Number.isFinite(customHoursNum) && customHoursNum > 0;
+  const parsedBeforeMatchHours = Number(beforeMatchHoursInput);
+
+  const dateTimeDirty = dateTimeValue !== isoToLocalDateTimeInput(activeResumeAt);
+  const beforeMatchDirty =
+    beforeMatchEnabled !== savedBeforeMatchEnabled ||
+    (beforeMatchEnabled && parsedBeforeMatchHours !== savedBeforeMatchHours);
+  const canSave = Boolean(dateTimeValue) || beforeMatchDirty;
 
   const applyPreset = (hours: number) => {
     setDateTimeValue(offsetHoursToLocalInput(hours));
@@ -86,23 +106,57 @@ export function AutoScanModal({ open, scheduler, busy, onClose, onUpdate }: Auto
   };
 
   const handleClearTimer = () => {
-    void runAction({ scheduler_resume_at: null }, 'Đã hủy hẹn giờ tự bật Auto-Scan.');
+    void runAction({ scheduler_resume_at: null }, 'Đã hủy hẹn giờ cố định.');
   };
 
-  const handleSaveTimer = () => {
-    if (!parsedIso) {
-      setError('Vui lòng chọn thời điểm tự bật lại.');
+  const handleSave = () => {
+    const patch: ConfigPatch = {};
+    const notices: string[] = [];
+
+    if (dateTimeValue && (dateTimeDirty || !beforeMatchDirty)) {
+      if (!parsedIso) {
+        setError('Vui lòng chọn thời điểm tự bật lại hợp lệ.');
+        return;
+      }
+      if (Date.parse(parsedIso) <= Date.now()) {
+        setError('Thời điểm hẹn bật phải ở tương lai.');
+        return;
+      }
+      patch.scheduler_enabled = false;
+      patch.scheduler_resume_at = parsedIso;
+      notices.push(`hẹn bật lúc ${formatTimeVi(parsedIso)}`);
+    } else if (!dateTimeValue && dateTimeDirty) {
+      patch.scheduler_resume_at = null;
+      notices.push('đã xóa hẹn giờ cố định');
+    }
+
+    if (beforeMatchDirty) {
+      if (beforeMatchEnabled) {
+        if (
+          !Number.isFinite(parsedBeforeMatchHours) ||
+          parsedBeforeMatchHours < MIN_BEFORE_MATCH_HOURS ||
+          parsedBeforeMatchHours > MAX_BEFORE_MATCH_HOURS
+        ) {
+          setError(`Số giờ bật trước trận phải từ ${MIN_BEFORE_MATCH_HOURS} đến ${MAX_BEFORE_MATCH_HOURS} giờ.`);
+          return;
+        }
+        patch.scheduler_auto_resume_before_match_enabled = true;
+        patch.scheduler_auto_resume_before_match_hours = parsedBeforeMatchHours;
+        notices.push(`tự bật trước trận ${formatLeadHoursVi(parsedBeforeMatchHours)}`);
+      } else {
+        patch.scheduler_auto_resume_before_match_enabled = false;
+        notices.push('đã tắt tự bật trước trận');
+      }
+    }
+
+    if (Object.keys(patch).length === 0) {
+      onClose();
       return;
     }
-    if (Date.parse(parsedIso) <= Date.now()) {
-      setError('Thời điểm hẹn bật phải ở tương lai.');
-      return;
-    }
-    const label = formatTimeVi(parsedIso);
-    void runAction(
-      { scheduler_enabled: false, scheduler_resume_at: parsedIso },
-      `Đã hẹn tự bật Auto-Scan lúc ${label}.`,
-    );
+
+    const toastMsg =
+      notices.length > 0 ? `Đã lưu Auto-Scan: ${notices.join(', ')}.` : 'Đã cập nhật lịch hẹn Auto-Scan.';
+    void runAction(patch, toastMsg);
   };
 
   return (
@@ -121,13 +175,13 @@ export function AutoScanModal({ open, scheduler, busy, onClose, onUpdate }: Auto
           <Button variant="ghost" disabled={busy} onClick={onClose}>
             Đóng
           </Button>
-          <Button variant="primary" disabled={busy || !dateTimeValue} onClick={handleSaveTimer}>
-            {busy ? 'Đang lưu...' : isEnabled ? 'Tạm dừng và hẹn giờ' : 'Đặt hẹn giờ'}
+          <Button variant="primary" disabled={busy || !canSave} onClick={handleSave}>
+            {busy ? 'Đang lưu...' : dateTimeDirty && dateTimeValue ? 'Đặt hẹn giờ' : 'Lưu cài đặt'}
           </Button>
         </>
       }
     >
-      <div className="grid gap-4 text-[14px]">
+      <div className="grid max-h-[68vh] gap-4 overflow-y-auto pr-0.5 text-[14px]">
         <div className="border border-line bg-bg px-3.5 py-3">
           {isEnabled ? (
             <p className="m-0 text-fg">
@@ -139,14 +193,34 @@ export function AutoScanModal({ open, scheduler, busy, onClose, onUpdate }: Auto
                 </>
               )}
             </p>
-          ) : activeResumeAt ? (
-            <p className="m-0 text-fg">
-              Đang tạm dừng. Tự bật lại lúc{' '}
-              <strong className="num text-cobalt-text">{formatTimeVi(activeResumeAt)}</strong>{' '}
-              <span className="num text-muted">({formatUntil(activeResumeAt)})</span>.
-            </p>
           ) : (
-            <p className="m-0 text-fg">Đang tạm dừng, chưa hẹn giờ tự bật lại.</p>
+            <div className="grid gap-1">
+              {activeResumeAt ? (
+                <p className="m-0 text-fg">
+                  Đang tạm dừng. Tự bật lúc{' '}
+                  <strong className="num text-cobalt-text">{formatTimeVi(activeResumeAt)}</strong>{' '}
+                  <span className="num text-muted">({formatUntil(activeResumeAt)})</span>.
+                </p>
+              ) : savedBeforeMatchEnabled ? (
+                <p className="m-0 text-fg">
+                  Đang tạm dừng. Tự bật trước trận{' '}
+                  <strong className="num text-cobalt-text">{formatLeadHoursVi(savedBeforeMatchHours)}</strong>.
+                </p>
+              ) : (
+                <p className="m-0 text-fg">Đang tạm dừng, chưa bật chế độ tự bật lại.</p>
+              )}
+              {savedBeforeMatchEnabled && activeResumeAt && (
+                <p className="m-0 text-[13px] text-muted">
+                  Hoặc tự bật trước trận <strong className="num text-fg">{formatLeadHoursVi(savedBeforeMatchHours)}</strong>.
+                </p>
+              )}
+              {savedBeforeMatchEnabled && nextUpcomingLabel && nextUpcomingAt && (
+                <p className="m-0 text-[12.5px] text-muted">
+                  Trận gần nhất: <span className="text-fg">{nextUpcomingLabel}</span> lúc{' '}
+                  <span className="num text-fg">{formatTimeVi(nextUpcomingAt)}</span> ({formatUntil(nextUpcomingAt)}).
+                </p>
+              )}
+            </div>
           )}
 
           <div className="mt-3">
@@ -165,10 +239,8 @@ export function AutoScanModal({ open, scheduler, busy, onClose, onUpdate }: Auto
         <div className="grid gap-3">
           <div>
             <p className="m-0 font-display text-lg font-bold leading-tight">Hẹn giờ tự bật lại</p>
-            <p className="m-0 mt-1 text-[13px] text-muted">
-              {isEnabled
-                ? 'Tạm dừng ngay và tự bật lại vào thời điểm đã chọn. Hệ thống sẽ quét một lượt ngay khi tới giờ.'
-                : 'Hệ thống sẽ tự bật lại auto-scan và chạy một lượt quét ngay khi tới giờ.'}
+            <p className="m-0 mt-0.5 text-[13px] text-muted">
+              Tự bật lại auto-scan và chạy một lượt quét ngay khi tới giờ.
             </p>
           </div>
 
@@ -246,13 +318,46 @@ export function AutoScanModal({ open, scheduler, busy, onClose, onUpdate }: Auto
               </p>
             )}
           </div>
-
-          {error && (
-            <p role="alert" className="m-0 text-[13.5px] text-live-text">
-              {error}
-            </p>
-          )}
         </div>
+
+        <div className="grid gap-2.5 border-t border-line pt-3.5">
+          <CheckRow
+            label="Tự bật khi có trận sắp diễn ra"
+            hint="Kiểm tra lịch trận LOL công khai mỗi 5 phút (không tốn AI). Bỏ qua showmatch và kèo chung cuộc."
+            checked={beforeMatchEnabled}
+            disabled={busy}
+            onChange={(v) => {
+              setBeforeMatchEnabled(v);
+              setError(null);
+            }}
+          />
+          <div className="flex flex-wrap items-center justify-between gap-2 pl-8">
+            <label htmlFor={beforeMatchHoursId} className="text-[13.5px] text-muted">
+              Bật trước giờ đấu (giờ)
+            </label>
+            <input
+              id={beforeMatchHoursId}
+              type="number"
+              inputMode="decimal"
+              min={MIN_BEFORE_MATCH_HOURS}
+              max={MAX_BEFORE_MATCH_HOURS}
+              step={0.5}
+              disabled={busy || !beforeMatchEnabled}
+              value={beforeMatchHoursInput}
+              onChange={(e) => {
+                setBeforeMatchHoursInput(e.target.value);
+                setError(null);
+              }}
+              className={`num ${inputCls} !w-28`}
+            />
+          </div>
+        </div>
+
+        {error && (
+          <p role="alert" className="m-0 text-[13.5px] text-live-text">
+            {error}
+          </p>
+        )}
       </div>
     </Modal>
   );

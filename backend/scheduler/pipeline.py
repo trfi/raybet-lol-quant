@@ -36,6 +36,10 @@ from backend.scheduler.adapters import (
 )
 from backend.scheduler.events import get_event_bus, iso_now
 from backend.scheduler.new_match_watcher import get_new_match_watcher
+from backend.scheduler.upcoming_match_resume import (
+    UPCOMING_MATCH_WATCH_INTERVAL_MINUTES,
+    get_upcoming_match_resume_watcher,
+)
 from backend.scheduler.normalizer import (
     build_snapshots,
     extract_historical_api_payload,
@@ -403,10 +407,12 @@ class SchedulerManager:
         self._scheduler: AsyncIOScheduler | None = None
         self._job_id = "prematch_lol_scan"
         self._resume_job_id = "prematch_lol_auto_resume"
+        self._upcoming_resume_job_id = "prematch_lol_upcoming_match_watch"
         self._new_match_job_id = "new_match_watch"
         self._maintenance_job_id = "daily_db_maintenance"
         self._digest_job_id = "daily_telegram_digest"
         get_new_match_watcher().set_on_check_finished(self.sync_new_match_next_run_at)
+        get_upcoming_match_resume_watcher().set_on_trigger_resume(self._activate_auto_resume)
 
     def _on_job_event(self, event: Any) -> None:
         jid = getattr(event, "job_id", None)
@@ -499,18 +505,25 @@ class SchedulerManager:
         elif listener.is_running:
             asyncio.create_task(listener.stop())
 
-    async def _execute_scheduled_resume(self) -> bool:
+    async def _activate_auto_resume(self, trigger: str = "scheduled_resume") -> bool:
         store = get_config_store()
         cfg = store.settings
-        if cfg.scheduler_enabled or not cfg.scheduler_resume_at:
+        if cfg.scheduler_enabled:
             return False
         cfg.scheduler_enabled = True
         cfg.scheduler_resume_at = ""
+        get_upcoming_match_resume_watcher().reset_state()
         async with get_session() as session:
             await save_runtime_settings(session, store.persist_dict())
         self.reschedule()
-        self.trigger_background(force_refresh_stats=False, include_props=True, trigger="scheduled_resume")
+        self.trigger_background(force_refresh_stats=False, include_props=True, trigger=trigger)
         return True
+
+    async def _execute_scheduled_resume(self) -> bool:
+        cfg = get_config_store().settings
+        if cfg.scheduler_enabled or not cfg.scheduler_resume_at:
+            return False
+        return await self._activate_auto_resume(trigger="scheduled_resume")
 
     def reschedule(self) -> None:
         if self._scheduler is None:
@@ -520,6 +533,8 @@ class SchedulerManager:
             self._scheduler.remove_job(self._job_id)
         if self._scheduler.get_job(self._resume_job_id):
             self._scheduler.remove_job(self._resume_job_id)
+        if self._scheduler.get_job(self._upcoming_resume_job_id):
+            self._scheduler.remove_job(self._upcoming_resume_job_id)
         if cfg.scheduler_enabled:
             if cfg.scheduler_resume_at:
                 cfg.scheduler_resume_at = ""
@@ -532,18 +547,31 @@ class SchedulerManager:
                 max_instances=1,
                 coalesce=True,
             )
-        elif cfg.scheduler_resume_at:
-            resume_dt = parse_iso_utc(cfg.scheduler_resume_at)
-            if resume_dt is not None:
-                now_utc = datetime.now(timezone.utc)
-                run_date = resume_dt if resume_dt > now_utc else now_utc
+        else:
+            if cfg.scheduler_resume_at:
+                resume_dt = parse_iso_utc(cfg.scheduler_resume_at)
+                if resume_dt is not None:
+                    now_utc = datetime.now(timezone.utc)
+                    run_date = resume_dt if resume_dt > now_utc else now_utc
+                    self._scheduler.add_job(
+                        self._execute_scheduled_resume,
+                        DateTrigger(run_date=run_date),
+                        id=self._resume_job_id,
+                        max_instances=1,
+                        coalesce=True,
+                        misfire_grace_time=None,
+                        replace_existing=True,
+                    )
+            if bool(getattr(cfg, "scheduler_auto_resume_before_match_enabled", False)):
+                upcoming_watcher = get_upcoming_match_resume_watcher()
+                upcoming_watcher.set_on_trigger_resume(self._activate_auto_resume)
                 self._scheduler.add_job(
-                    self._execute_scheduled_resume,
-                    DateTrigger(run_date=run_date),
-                    id=self._resume_job_id,
+                    upcoming_watcher.check_once,
+                    "interval",
+                    minutes=UPCOMING_MATCH_WATCH_INTERVAL_MINUTES,
+                    id=self._upcoming_resume_job_id,
                     max_instances=1,
                     coalesce=True,
-                    misfire_grace_time=None,
                     replace_existing=True,
                 )
         self.sync_next_run_at()
@@ -585,6 +613,7 @@ class SchedulerManager:
         self._scheduler = None
         self.pipeline.bus.state.next_run_at = None
         get_new_match_watcher().state.next_run_at = None
+        get_upcoming_match_resume_watcher().reset_state()
 
 
 _manager: SchedulerManager | None = None

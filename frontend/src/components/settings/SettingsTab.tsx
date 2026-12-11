@@ -116,20 +116,30 @@ export function SettingsTab({ section, status, autoBetStatus, refreshTick, onCon
 
   const liveSchedulerEnabled = status?.scheduler.enabled;
   const liveSchedulerResumeAt = status?.scheduler.resume_at ?? null;
+  const liveBeforeMatchEnabled = status?.scheduler.auto_resume_before_match_enabled;
+  const liveBeforeMatchHours = status?.scheduler.auto_resume_before_match_hours;
   useEffect(() => {
     if (liveSchedulerEnabled === undefined || !saved) return;
+    const nextBeforeEnabled = liveBeforeMatchEnabled ?? saved.scheduler_auto_resume_before_match_enabled;
+    const nextBeforeHours = liveBeforeMatchHours ?? saved.scheduler_auto_resume_before_match_hours;
     if (
       saved.scheduler_enabled === liveSchedulerEnabled &&
-      (saved.scheduler_resume_at ?? null) === liveSchedulerResumeAt
+      (saved.scheduler_resume_at ?? null) === liveSchedulerResumeAt &&
+      saved.scheduler_auto_resume_before_match_enabled === nextBeforeEnabled &&
+      saved.scheduler_auto_resume_before_match_hours === nextBeforeHours
     ) {
       return;
     }
     const prevEnabled = saved.scheduler_enabled;
     const prevResume = saved.scheduler_resume_at ?? null;
+    const prevBeforeEnabled = saved.scheduler_auto_resume_before_match_enabled;
+    const prevBeforeHours = saved.scheduler_auto_resume_before_match_hours;
     setSaved({
       ...saved,
       scheduler_enabled: liveSchedulerEnabled,
       scheduler_resume_at: liveSchedulerResumeAt,
+      scheduler_auto_resume_before_match_enabled: nextBeforeEnabled,
+      scheduler_auto_resume_before_match_hours: nextBeforeHours,
     });
     setConfig((prev) => {
       if (!prev) return prev;
@@ -138,9 +148,17 @@ export function SettingsTab({ section, status, autoBetStatus, refreshTick, onCon
         scheduler_enabled: prev.scheduler_enabled === prevEnabled ? liveSchedulerEnabled : prev.scheduler_enabled,
         scheduler_resume_at:
           (prev.scheduler_resume_at ?? null) === prevResume ? liveSchedulerResumeAt : prev.scheduler_resume_at,
+        scheduler_auto_resume_before_match_enabled:
+          prev.scheduler_auto_resume_before_match_enabled === prevBeforeEnabled
+            ? nextBeforeEnabled
+            : prev.scheduler_auto_resume_before_match_enabled,
+        scheduler_auto_resume_before_match_hours:
+          prev.scheduler_auto_resume_before_match_hours === prevBeforeHours
+            ? nextBeforeHours
+            : prev.scheduler_auto_resume_before_match_hours,
       };
     });
-  }, [liveSchedulerEnabled, liveSchedulerResumeAt, saved]);
+  }, [liveSchedulerEnabled, liveSchedulerResumeAt, liveBeforeMatchEnabled, liveBeforeMatchHours, saved]);
 
   const dirtyKeys = useMemo(() => (config && saved ? changedKeys(config, saved) : []), [config, saved]);
   const dirtyCount = dirtyKeys.length;

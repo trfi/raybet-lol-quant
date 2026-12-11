@@ -23,6 +23,8 @@ async def api_client(tmp_path: Path):
     old_db = store.settings.db_path
     old_sched = store.settings.scheduler_enabled
     old_resume = store.settings.scheduler_resume_at
+    old_before_match_enabled = store.settings.scheduler_auto_resume_before_match_enabled
+    old_before_match_hours = store.settings.scheduler_auto_resume_before_match_hours
     old_live = store.settings.allow_live_execution
     old_proxy_url = store.settings.proxy_url
     old_proxy_urls = list(store.settings.proxy_urls)
@@ -35,6 +37,8 @@ async def api_client(tmp_path: Path):
     store.settings.db_path = db_file
     store.settings.scheduler_enabled = False
     store.settings.scheduler_resume_at = ""
+    store.settings.scheduler_auto_resume_before_match_enabled = False
+    store.settings.scheduler_auto_resume_before_match_hours = 3.0
     store.settings.allow_live_execution = False
     store.settings.proxy_url = ""
     store.settings.proxy_urls = []
@@ -53,6 +57,8 @@ async def api_client(tmp_path: Path):
     store.settings.db_path = old_db
     store.settings.scheduler_enabled = old_sched
     store.settings.scheduler_resume_at = old_resume
+    store.settings.scheduler_auto_resume_before_match_enabled = old_before_match_enabled
+    store.settings.scheduler_auto_resume_before_match_hours = old_before_match_hours
     store.settings.allow_live_execution = old_live
     store.settings.proxy_url = old_proxy_url
     store.settings.proxy_urls = old_proxy_urls
@@ -732,6 +738,262 @@ async def test_scheduler_auto_resume_config_and_execution(api_client: AsyncClien
         assert imp.status_code == 200
         assert imp.json()["config"]["scheduler_resume_at"] is None
     finally:
+        manager.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_upcoming_match_auto_resume_watcher_and_pause_guard(api_client: AsyncClient, monkeypatch) -> None:
+    from types import SimpleNamespace
+
+    from backend.db.repository import load_runtime_settings
+    from backend.scheduler import upcoming_match_resume as umr_mod
+    from backend.scheduler.events import ProviderHealth
+    from backend.scheduler.pipeline import get_scheduler_manager
+
+    manager = get_scheduler_manager()
+    watcher = umr_mod.get_upcoming_match_resume_watcher()
+    watcher.reset_state()
+    manager.start()
+    try:
+        # 1. Validation bounds for lead hours (0.25..48.0)
+        too_small = await api_client.patch("/api/config", json={"scheduler_auto_resume_before_match_hours": 0.1})
+        assert too_small.status_code == 422
+        too_large = await api_client.patch("/api/config", json={"scheduler_auto_resume_before_match_hours": 72.0})
+        assert too_large.status_code == 422
+
+        # 2. Enable before-match auto-resume while paused -> schedules lightweight watch job
+        cfg_resp = await api_client.patch(
+            "/api/config",
+            json={
+                "scheduler_enabled": False,
+                "scheduler_auto_resume_before_match_enabled": True,
+                "scheduler_auto_resume_before_match_hours": 3.0,
+            },
+        )
+        assert cfg_resp.status_code == 200
+        assert cfg_resp.json()["scheduler_auto_resume_before_match_enabled"] is True
+        assert cfg_resp.json()["scheduler_auto_resume_before_match_hours"] == 3.0
+        assert manager._scheduler is not None
+        assert manager._scheduler.get_job(manager._upcoming_resume_job_id) is not None
+
+        now = datetime.now(timezone.utc)
+        showmatch_soon = SimpleNamespace(
+            match_id="m_show",
+            tournament_name="LOL Caster and Host Championship",
+            bo_type=3,
+            bo_format="BO3",
+            team_home="OIG",
+            team_away="WEG",
+            start_time=now + timedelta(hours=1),
+        )
+        outright_soon = SimpleNamespace(
+            match_id="m_outright",
+            tournament_name="Worlds 2026",
+            bo_type=0,
+            bo_format="OUTRIGHT",
+            team_home="Tournament Winner",
+            team_away="",
+            start_time=now + timedelta(hours=1),
+        )
+        pro_far = SimpleNamespace(
+            match_id="m_pro_far",
+            tournament_name="LCK Spring",
+            bo_type=3,
+            bo_format="BO3",
+            team_home="T1",
+            team_away="GEN",
+            start_time=now + timedelta(hours=5),
+        )
+
+        async def fake_fetch_far():
+            return [showmatch_soon, outright_soon, pro_far], ProviderHealth("healthy", 20, "ok")
+
+        monkeypatch.setattr(umr_mod, "fetch_raybet_prematch_match_summaries", fake_fetch_far)
+        res_far = await watcher.check_once()
+        assert res_far["checked"] is True
+        assert res_far["resumed"] is False
+        assert res_far["next_match_label"] == "T1 vs GEN"
+
+        st_far = (await api_client.get("/api/system/status")).json()["scheduler"]
+        assert st_far["enabled"] is False
+        assert st_far["auto_resume_before_match_enabled"] is True
+        assert st_far["auto_resume_before_match_hours"] == 3.0
+        assert st_far["next_upcoming_match_label"] == "T1 vs GEN"
+        assert st_far["next_upcoming_match_at"] is not None
+
+        # 3. Qualifying match within 3h triggers auto-resume, clears one-shot timer, keeps preference ON
+        future_timer = (now + timedelta(hours=8)).replace(microsecond=0).isoformat().replace("+00:00", "Z")
+        await api_client.patch("/api/config", json={"scheduler_resume_at": future_timer})
+
+        pro_soon = SimpleNamespace(
+            match_id="m_pro_soon",
+            tournament_name="LCK Spring",
+            bo_type=3,
+            bo_format="BO3",
+            team_home="HLE",
+            team_away="DK",
+            start_time=now + timedelta(hours=2, minutes=30),
+        )
+
+        async def fake_fetch_soon():
+            return [pro_soon, pro_far], ProviderHealth("healthy", 18, "ok")
+
+        triggered: list[str] = []
+
+        def fake_trigger(force_refresh_stats: bool = False, include_props: bool = True, trigger: str = "manual"):
+            triggered.append(trigger)
+            return {"run_id": "run_umr", "status": "started", "started_at": future_timer, "message": "ok"}
+
+        monkeypatch.setattr(umr_mod, "fetch_raybet_prematch_match_summaries", fake_fetch_soon)
+        monkeypatch.setattr(manager, "trigger_background", fake_trigger)
+
+        res_soon = await watcher.check_once()
+        assert res_soon["resumed"] is True
+        assert res_soon["match_id"] == "m_pro_soon"
+        assert triggered == ["upcoming_match_resume"]
+
+        cfg_after = (await api_client.get("/api/config")).json()
+        assert cfg_after["scheduler_enabled"] is True
+        assert cfg_after["scheduler_resume_at"] is None
+        assert cfg_after["scheduler_auto_resume_before_match_enabled"] is True
+        assert manager._scheduler.get_job(manager._job_id) is not None
+        assert manager._scheduler.get_job(manager._upcoming_resume_job_id) is None
+
+        async with get_session() as session:
+            persisted = await load_runtime_settings(session)
+        assert persisted["scheduler_enabled"] is True
+        assert persisted["scheduler_auto_resume_before_match_enabled"] is True
+
+        # 4. Manual pause while m_pro_soon is already within 3h snapshots it as ignored so pause sticks
+        async with get_session() as session:
+            await upsert_match(
+                session,
+                {
+                    "match_id": "m_pro_soon",
+                    "tournament_name": "LCK Spring",
+                    "bo_type": 3,
+                    "status": "pre_match",
+                    "start_time": now + timedelta(hours=2),
+                    "team_home": "HLE",
+                    "team_away": "DK",
+                    "market_count": 1,
+                },
+            )
+
+        pause_resp = await api_client.patch("/api/config", json={"scheduler_enabled": False})
+        assert pause_resp.status_code == 200
+        assert "m_pro_soon" in watcher.state.ignored_match_ids
+
+        res_ignored = await watcher.check_once()
+        assert res_ignored["resumed"] is False
+        assert res_ignored["next_match_label"] == "T1 vs GEN"
+        assert (await api_client.get("/api/config")).json()["scheduler_enabled"] is False
+
+        # 5. Fallback to SQLite cached matches when Raybet summary fetch is offline
+        async with get_session() as session:
+            await upsert_match(
+                session,
+                {
+                    "match_id": "m_db_fallback",
+                    "tournament_name": "LPL Spring",
+                    "bo_type": 3,
+                    "status": "pre_match",
+                    "start_time": now + timedelta(hours=1, minutes=30),
+                    "team_home": "BLG",
+                    "team_away": "TES",
+                    "market_count": 1,
+                },
+            )
+
+        async def fake_fetch_offline():
+            return [], ProviderHealth("offline", 0, "timeout")
+
+        monkeypatch.setattr(umr_mod, "fetch_raybet_prematch_match_summaries", fake_fetch_offline)
+        res_fallback = await watcher.check_once()
+        assert res_fallback["resumed"] is True
+        assert res_fallback["match_id"] == "m_db_fallback"
+        assert triggered == ["upcoming_match_resume", "upcoming_match_resume"]
+    finally:
+        manager.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_shared_match_summaries_cache_and_new_match_handoff(api_client: AsyncClient, monkeypatch) -> None:
+    from types import SimpleNamespace
+
+    from backend.scheduler import adapters as adapters_mod
+    from backend.scheduler import new_match_watcher as nmw_mod
+    from backend.scheduler import upcoming_match_resume as umr_mod
+    from backend.scheduler.pipeline import get_scheduler_manager
+
+    adapters_mod.clear_match_summaries_cache()
+    manager = get_scheduler_manager()
+    upcoming_watcher = umr_mod.get_upcoming_match_resume_watcher()
+    upcoming_watcher.reset_state()
+    manager.start()
+    try:
+        # 1. Shared 60s cache coalesces repeated fetches and bypasses on force_refresh=True
+        fetch_calls = 0
+        now = datetime.now(timezone.utc)
+        sample_match = SimpleNamespace(
+            match_id="m_shared_1",
+            tournament_name="LCK Spring",
+            bo_type=3,
+            bo_format="BO3",
+            team_home="T1",
+            team_away="HLE",
+            start_time=now + timedelta(hours=2),
+            markets=[],
+            home_team_info=None,
+            away_team_info=None,
+        )
+
+        async def fake_provider_summaries(proxy_url: str | None = None):
+            nonlocal fetch_calls
+            fetch_calls += 1
+            return [sample_match]
+
+        fake_mod = SimpleNamespace(fetch_prematch_lol_match_summaries=fake_provider_summaries)
+        monkeypatch.setattr(adapters_mod, "_try_import", lambda path: fake_mod if path == "backend.providers.raybet" else None)
+
+        res1, h1 = await adapters_mod.fetch_raybet_prematch_match_summaries()
+        res2, h2 = await adapters_mod.fetch_raybet_prematch_match_summaries()
+        assert h1.status == "healthy" and h2.status == "healthy"
+        assert len(res1) == 1 and len(res2) == 1
+        assert fetch_calls == 1
+
+        res3, _ = await adapters_mod.fetch_raybet_prematch_match_summaries(force_refresh=True)
+        assert len(res3) == 1
+        assert fetch_calls == 2
+
+        # 2. NewMatchWatcher hands off its fetched summaries to UpcomingMatchResumeWatcher with 0 extra fetches
+        await api_client.patch(
+            "/api/config",
+            json={
+                "scheduler_enabled": False,
+                "scheduler_auto_resume_before_match_enabled": True,
+                "scheduler_auto_resume_before_match_hours": 3.0,
+            },
+        )
+        triggered: list[str] = []
+
+        def fake_trigger(force_refresh_stats: bool = False, include_props: bool = True, trigger: str = "manual"):
+            triggered.append(trigger)
+            return {"run_id": "run_handoff", "status": "started", "started_at": now.isoformat(), "message": "ok"}
+
+        monkeypatch.setattr(manager, "trigger_background", fake_trigger)
+        monkeypatch.setattr(nmw_mod, "fetch_raybet_prematch_match_summaries", adapters_mod.fetch_raybet_prematch_match_summaries)
+
+        nmw = nmw_mod.NewMatchWatcher()
+        fetch_calls_before = fetch_calls
+        nmw_res = await nmw.check_once(trigger="scheduled")
+        assert nmw_res["ok"] is True
+        # Reused the cached summary (0 new HTTP fetches) AND woke up auto-scan via direct handoff!
+        assert fetch_calls == fetch_calls_before
+        assert triggered == ["upcoming_match_resume"]
+        assert (await api_client.get("/api/config")).json()["scheduler_enabled"] is True
+    finally:
+        adapters_mod.clear_match_summaries_cache()
         manager.shutdown()
 
 

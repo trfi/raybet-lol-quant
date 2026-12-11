@@ -45,6 +45,7 @@ from backend.notifications.telegram import get_telegram_notifier
 from backend.scheduler.adapters import check_all_providers_health
 from backend.scheduler.events import get_event_bus, iso_now
 from backend.scheduler.pipeline import get_scheduler_manager
+from backend.scheduler.upcoming_match_resume import get_upcoming_match_resume_watcher
 
 router = APIRouter(prefix="/api", tags=["system"])
 
@@ -73,6 +74,10 @@ async def get_system_status() -> dict[str, Any]:
         if state.account_session_valid is None
         else bool(state.account_session_valid)
     )
+    upcoming_state = get_upcoming_match_resume_watcher().state
+    watching_upcoming = not cfg.scheduler_enabled and bool(
+        getattr(cfg, "scheduler_auto_resume_before_match_enabled", False)
+    )
     return {
         "server_time": iso_now(),
         "account": {
@@ -91,6 +96,14 @@ async def get_system_status() -> dict[str, Any]:
             "last_run_at": state.last_run_at,
             "next_run_at": state.next_run_at,
             "resume_at": cfg.scheduler_resume_at or None,
+            "auto_resume_before_match_enabled": bool(
+                getattr(cfg, "scheduler_auto_resume_before_match_enabled", False)
+            ),
+            "auto_resume_before_match_hours": float(
+                getattr(cfg, "scheduler_auto_resume_before_match_hours", 3.0)
+            ),
+            "next_upcoming_match_label": upcoming_state.next_upcoming_match_label if watching_upcoming else None,
+            "next_upcoming_match_at": upcoming_state.next_upcoming_match_at if watching_upcoming else None,
             "current_stage": state.current_stage,
             "progress_pct": state.progress_pct,
             "last_run_summary": state.last_run_summary,
