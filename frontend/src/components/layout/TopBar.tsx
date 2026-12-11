@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import type { BetMode, PipelineEvent, ProviderHealth, SystemStatusResponse } from '../../types/api';
-import { formatCountdown, formatK, formatShortTime, formatUsd } from '../../utils/format';
+import { formatCountdown, formatK, formatShortTime, formatTimeVi, formatUsd } from '../../utils/format';
 import { LogOutIcon, MenuIcon, RefreshIcon } from '../ui/icons';
 
 interface TopBarProps {
@@ -14,7 +14,8 @@ interface TopBarProps {
   onToggleNav: () => void;
   onLogout: () => void;
   onRequestModeSwitch: (nextMode: BetMode) => void;
-  onToggleScheduler: () => void;
+  onPauseScheduler: () => void;
+  onOpenAutoScanModal: () => void;
   onManualScan: () => void;
 }
 
@@ -40,27 +41,24 @@ function providerMarkClass(health: ProviderHealth | undefined): string {
   }
 }
 
-function useScanCountdown(status: SystemStatusResponse | null, isRunning: boolean): string {
-  const enabled = status?.scheduler.enabled ?? false;
-  const nextRunAt = status?.scheduler.next_run_at ?? null;
-  const serverTime = status?.server_time ?? null;
+function useTargetCountdown(targetIso: string | null, serverTime: string | null, active: boolean): string {
   const [clock, setClock] = useState({ nowMs: Date.now(), offsetMs: 0 });
 
   useEffect(() => {
     const now = Date.now();
     const parsed = serverTime ? Date.parse(serverTime) : Number.NaN;
     setClock({ nowMs: now, offsetMs: Number.isFinite(parsed) ? parsed - now : 0 });
-  }, [serverTime, nextRunAt]);
+  }, [serverTime, targetIso]);
 
   useEffect(() => {
-    if (!enabled || isRunning || !nextRunAt) return;
+    if (!active || !targetIso) return;
     const id = window.setInterval(() => setClock((prev) => ({ ...prev, nowMs: Date.now() })), 1000);
     return () => window.clearInterval(id);
-  }, [enabled, isRunning, nextRunAt]);
+  }, [active, targetIso]);
 
-  const nextMs = nextRunAt ? Date.parse(nextRunAt) : Number.NaN;
-  if (!enabled || isRunning || !Number.isFinite(nextMs)) return '';
-  return formatCountdown(Math.max(0, Math.ceil((nextMs - (clock.nowMs + clock.offsetMs)) / 1000)));
+  const targetMs = targetIso ? Date.parse(targetIso) : Number.NaN;
+  if (!active || !Number.isFinite(targetMs)) return '';
+  return formatCountdown(Math.max(0, Math.ceil((targetMs - (clock.nowMs + clock.offsetMs)) / 1000)));
 }
 
 const cell = 'flex items-center px-4 max-md:px-2.5';
@@ -76,24 +74,29 @@ export function TopBar({
   onToggleNav,
   onLogout,
   onRequestModeSwitch,
-  onToggleScheduler,
+  onPauseScheduler,
+  onOpenAutoScanModal,
   onManualScan,
 }: TopBarProps) {
   const isLive = betMode === 'live';
   const schedulerEnabled = status?.scheduler.enabled ?? false;
+  const resumeAt = !schedulerEnabled ? (status?.scheduler.resume_at ?? null) : null;
   const isRunning = scanning || status?.scheduler.running || false;
-  const countdown = useScanCountdown(status, isRunning);
+  const countdown = useTargetCountdown(status?.scheduler.next_run_at ?? null, status?.server_time ?? null, schedulerEnabled && !isRunning);
+  const resumeCountdown = useTargetCountdown(resumeAt, status?.server_time ?? null, Boolean(resumeAt) && !isRunning);
   const progress = isRunning && pipelineEvent && pipelineEvent.stage !== 'idle' ? pipelineEvent.progress_pct : null;
 
   const schedulerTitle = schedulerEnabled
     ? [
-        'Bấm để tạm dừng quét tự động',
+        'Bấm để tạm dừng auto-scan',
         status?.scheduler.next_run_at ? `Lần tới ${formatShortTime(status.scheduler.next_run_at)}` : null,
         status?.scheduler.last_run_at ? `Lần cuối ${formatShortTime(status.scheduler.last_run_at)}` : null,
       ]
         .filter(Boolean)
         .join(' · ')
-    : 'Bấm để bật quét tự động';
+    : resumeAt
+      ? `Đang tạm dừng · Tự bật lúc ${formatTimeVi(resumeAt)} · Bấm để bật ngay hoặc đổi hẹn giờ`
+      : 'Bấm để bật ngay hoặc hẹn giờ tự bật auto-scan';
 
   return (
     <header className="relative flex min-h-[58px] shrink-0 items-stretch border-b border-line bg-bg [&>*+*]:border-l [&>*+*]:border-line">
@@ -129,14 +132,23 @@ export function TopBar({
       <div className={`${cell} gap-3`}>
         <button
           type="button"
-          onClick={onToggleScheduler}
+          onClick={schedulerEnabled ? onPauseScheduler : onOpenAutoScanModal}
+          disabled={!status}
           title={schedulerTitle}
-          aria-pressed={schedulerEnabled}
-          className="hidden min-h-11 flex-col items-start justify-center px-1 text-left leading-tight hover:bg-panel md:flex"
+          aria-haspopup={schedulerEnabled ? undefined : 'dialog'}
+          className="hidden min-h-11 flex-col items-start justify-center px-1 text-left leading-tight hover:bg-panel disabled:opacity-60 md:flex"
         >
-          <span className="text-xs text-muted">{schedulerEnabled ? 'Auto-scan sau' : 'Auto-scan'}</span>
+          <span className={`text-xs ${resumeAt && !isRunning ? 'text-cobalt-text' : 'text-muted'}`}>
+            {isRunning ? 'Auto-scan' : schedulerEnabled ? 'Auto-scan sau' : resumeAt ? 'Tự bật sau' : 'Auto-scan'}
+          </span>
           <span className="num font-display text-[22px] font-bold leading-none">
-            {isRunning ? 'Đang quét' : schedulerEnabled ? countdown || '...' : 'Tắt'}
+            {isRunning
+              ? 'Đang quét'
+              : schedulerEnabled
+                ? countdown || '...'
+                : resumeAt
+                  ? resumeCountdown || 'Đang bật'
+                  : 'Tắt'}
           </span>
         </button>
         <button

@@ -90,6 +90,7 @@ async def get_system_status() -> dict[str, Any]:
             "interval_minutes": cfg.scan_interval_minutes,
             "last_run_at": state.last_run_at,
             "next_run_at": state.next_run_at,
+            "resume_at": cfg.scheduler_resume_at or None,
             "current_stage": state.current_stage,
             "progress_pct": state.progress_pct,
             "last_run_summary": state.last_run_summary,
@@ -262,8 +263,11 @@ async def get_runtime_config() -> dict[str, Any]:
 
 @router.patch("/config")
 async def patch_runtime_config(patch: ConfigPatchRequest) -> dict[str, Any]:
+    raw_patch = patch.model_dump(exclude_none=True)
+    if "scheduler_resume_at" in patch.model_fields_set and patch.scheduler_resume_at is None:
+        raw_patch["scheduler_resume_at"] = ""
     public_cfg, _, _, _ = await apply_runtime_config_updates(
-        patch.model_dump(exclude_none=True),
+        raw_patch,
         safe_mode=False,
     )
     return public_cfg

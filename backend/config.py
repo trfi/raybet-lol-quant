@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 from dataclasses import dataclass, field
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Annotated, Any
 from urllib.parse import urlsplit
@@ -50,6 +51,8 @@ __all__ = [
     "is_proxy_error",
     "get_proxy_pool",
     "mask_secret_token",
+    "parse_iso_utc",
+    "normalize_iso_utc",
     "load_raybet_credentials",
     "load_llm_credentials",
     "load_llm_fallback_credentials",
@@ -73,6 +76,7 @@ class Settings(BaseSettings):
     proxy_urls: Annotated[list[str], NoDecode] = Field(default_factory=list, alias="PROXY_URLS")
     proxy_enabled: bool = Field(default=False, alias="PROXY_ENABLED")
     scheduler_enabled: bool = Field(default=True, alias="SCHEDULER_ENABLED")
+    scheduler_resume_at: str = Field(default="", alias="SCHEDULER_RESUME_AT")
     scan_interval_minutes: int = Field(default=5, alias="SCAN_INTERVAL_MINUTES")
 
     bankroll_k: float = Field(default=206.0, alias="BANKROLL_K")
@@ -157,6 +161,13 @@ class Settings(BaseSettings):
             return parse_proxy_list([str(x) for x in value])
         return []
 
+    @field_validator("scheduler_resume_at", mode="before")
+    @classmethod
+    def _coerce_scheduler_resume_at(cls, value: Any) -> str:
+        if value is None:
+            return ""
+        return normalize_iso_utc(str(value))
+
 
 def mask_proxy_url(url: str) -> str:
     return mask_proxy_entry(url)
@@ -183,6 +194,27 @@ def mask_secret_token(token: str) -> str:
     return f"{t[:4]}****{t[-4:]}"
 
 
+def parse_iso_utc(raw: str | None) -> datetime | None:
+    text = (raw or "").strip()
+    if not text:
+        return None
+    normalized = f"{text[:-1]}+00:00" if text.endswith(("Z", "z")) else text
+    try:
+        dt = datetime.fromisoformat(normalized)
+    except ValueError:
+        return None
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=timezone.utc)
+    return dt.astimezone(timezone.utc)
+
+
+def normalize_iso_utc(raw: str | None) -> str:
+    dt = parse_iso_utc(raw)
+    if dt is None:
+        return ""
+    return dt.replace(microsecond=0).isoformat().replace("+00:00", "Z")
+
+
 def load_jev_credentials(data_dir: Path = DATA_DIR, settings: Settings | None = None) -> JevCredentials:
     return _load_jev_raw(data_dir=data_dir, settings=settings or get_settings())
 
@@ -193,6 +225,7 @@ PERSISTED_SETTING_KEYS: tuple[str, ...] = (
     "proxy_enabled",
     "scan_interval_minutes",
     "scheduler_enabled",
+    "scheduler_resume_at",
     "bankroll_k",
     "kelly_fraction",
     "max_single_stake_k",
@@ -272,6 +305,7 @@ class RuntimeConfigStore:
             "proxy_enabled": s.proxy_enabled,
             "scan_interval_minutes": s.scan_interval_minutes,
             "scheduler_enabled": s.scheduler_enabled,
+            "scheduler_resume_at": s.scheduler_resume_at or None,
             "bankroll_k": s.bankroll_k,
             "kelly_fraction": s.kelly_fraction,
             "max_single_stake_k": s.max_single_stake_k,

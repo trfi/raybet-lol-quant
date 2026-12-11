@@ -7,11 +7,12 @@ interface ModalProps {
   title: string;
   onClose: () => void;
   tone?: 'default' | 'live';
+  autoFocusInput?: boolean;
   children: ReactNode;
   footer?: ReactNode;
 }
 
-export function Modal({ open, title, onClose, tone = 'default', children, footer }: ModalProps) {
+export function Modal({ open, title, onClose, tone = 'default', autoFocusInput = true, children, footer }: ModalProps) {
   const titleId = useId();
   const panelRef = useRef<HTMLDivElement>(null);
   const onCloseRef = useRef(onClose);
@@ -21,7 +22,7 @@ export function Modal({ open, title, onClose, tone = 'default', children, footer
     if (!open) return;
     const previous = document.activeElement as HTMLElement | null;
     const panel = panelRef.current;
-    (panel?.querySelector<HTMLElement>('input, select, textarea') ?? panel)?.focus();
+    ((autoFocusInput ? panel?.querySelector<HTMLElement>('input, select, textarea') : null) ?? panel)?.focus();
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         e.stopPropagation();
@@ -35,7 +36,7 @@ export function Modal({ open, title, onClose, tone = 'default', children, footer
       document.removeEventListener('keydown', onKey, true);
       if (previous && document.contains(previous)) previous.focus();
     };
-  }, [open]);
+  }, [open, autoFocusInput]);
 
   if (!open) return null;
 

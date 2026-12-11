@@ -105,6 +105,34 @@ export function SettingsTab({ section, status, autoBetStatus, refreshTick, onCon
     setDiagNotice(null);
   }, [section]);
 
+  const liveSchedulerEnabled = status?.scheduler.enabled;
+  const liveSchedulerResumeAt = status?.scheduler.resume_at ?? null;
+  useEffect(() => {
+    if (liveSchedulerEnabled === undefined || !saved) return;
+    if (
+      saved.scheduler_enabled === liveSchedulerEnabled &&
+      (saved.scheduler_resume_at ?? null) === liveSchedulerResumeAt
+    ) {
+      return;
+    }
+    const prevEnabled = saved.scheduler_enabled;
+    const prevResume = saved.scheduler_resume_at ?? null;
+    setSaved({
+      ...saved,
+      scheduler_enabled: liveSchedulerEnabled,
+      scheduler_resume_at: liveSchedulerResumeAt,
+    });
+    setConfig((prev) => {
+      if (!prev) return prev;
+      return {
+        ...prev,
+        scheduler_enabled: prev.scheduler_enabled === prevEnabled ? liveSchedulerEnabled : prev.scheduler_enabled,
+        scheduler_resume_at:
+          (prev.scheduler_resume_at ?? null) === prevResume ? liveSchedulerResumeAt : prev.scheduler_resume_at,
+      };
+    });
+  }, [liveSchedulerEnabled, liveSchedulerResumeAt, saved]);
+
   const dirtyKeys = useMemo(() => (config && saved ? changedKeys(config, saved) : []), [config, saved]);
   const proxyDirty = saved != null && proxyText !== buildProxyTextFromConfig(saved);
   const dirtyCount = dirtyKeys.length + (proxyDirty ? 1 : 0);

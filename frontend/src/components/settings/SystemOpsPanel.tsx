@@ -1,8 +1,17 @@
-import { useState } from 'react';
+import { useId, useState } from 'react';
 import { api } from '../../api/client';
 import type { AppConfig } from '../../types/api';
+import { formatTimeVi, formatUntil } from '../../utils/format';
+import {
+  isoToLocalDateTimeInput,
+  localDateTimeInputToIso,
+  MAX_CUSTOM_RESUME_HOURS,
+  minLocalDateTimeInput,
+  offsetHoursToIso,
+  RESUME_PRESETS,
+} from '../../utils/schedule';
 import { Button } from '../ui/Button';
-import { CheckRow, FieldGrid, NoticeLine, NumberField, SettingsBlock, type InlineNotice } from './fields';
+import { CheckRow, FieldGrid, inputCls, NoticeLine, NumberField, SettingsBlock, type InlineNotice } from './fields';
 
 interface SystemOpsPanelProps {
   config: AppConfig;
@@ -10,9 +19,36 @@ interface SystemOpsPanelProps {
 }
 
 export function SystemOpsPanel({ config, onConfigPatch }: SystemOpsPanelProps) {
+  const resumeInputId = useId();
+  const customHoursId = useId();
   const [backingUp, setBackingUp] = useState(false);
   const [notice, setNotice] = useState<InlineNotice | null>(null);
+  const [customHours, setCustomHours] = useState('');
+  const [customError, setCustomError] = useState<string | null>(null);
   const autoSync = config.auto_sync_bankroll ?? false;
+  const resumeAt = config.scheduler_resume_at ?? null;
+  const resumeInputValue = isoToLocalDateTimeInput(resumeAt);
+  const resumeMs = resumeAt ? Date.parse(resumeAt) : Number.NaN;
+  const resumeInPast = Number.isFinite(resumeMs) && resumeMs <= Date.now();
+  const customHoursNum = Number(customHours);
+  const customActive = Boolean(resumeAt) && customHours.trim() !== '' && Number.isFinite(customHoursNum) && customHoursNum > 0;
+
+  const handleCustomHoursChange = (raw: string) => {
+    setCustomHours(raw);
+    setCustomError(null);
+    const trimmed = raw.trim();
+    if (!trimmed) return;
+    const hours = Number(trimmed);
+    if (!Number.isFinite(hours) || hours <= 0) return;
+    if (hours > MAX_CUSTOM_RESUME_HOURS) {
+      setCustomError(`Số giờ tùy chỉnh tối đa ${MAX_CUSTOM_RESUME_HOURS} giờ.`);
+      return;
+    }
+    onConfigPatch({
+      scheduler_enabled: false,
+      scheduler_resume_at: offsetHoursToIso(hours),
+    });
+  };
 
   const backupNow = async () => {
     setBackingUp(true);
@@ -49,6 +85,151 @@ export function SystemOpsPanel({ config, onConfigPatch }: SystemOpsPanelProps) {
             onChange={(v) => onConfigPatch({ snapshot_retention_days: Math.max(1, Math.round(v)) })}
           />
         </FieldGrid>
+        <div className="mt-3">
+          <CheckRow
+            label="Bật auto-scan định kỳ"
+            hint={
+              config.scheduler_enabled
+                ? 'Tự động quét kèo và phân tích theo chu kỳ phía trên.'
+                : resumeAt && !resumeInPast
+                  ? `Đang tạm dừng. Tự bật lại và quét ngay lúc ${formatTimeVi(resumeAt)}.`
+                  : 'Đang tạm dừng. Có thể hẹn giờ tự bật lại bên dưới.'
+            }
+            checked={config.scheduler_enabled}
+            onChange={(v) => {
+              if (v) {
+                setCustomHours('');
+                setCustomError(null);
+                onConfigPatch({ scheduler_enabled: true, scheduler_resume_at: null });
+              } else {
+                onConfigPatch({ scheduler_enabled: false });
+              }
+            }}
+          />
+
+          <div className="mt-2 border border-line bg-bg p-4 max-md:p-3.5">
+            <div className="flex flex-wrap items-start justify-between gap-2">
+              <div className="min-w-0 max-w-2xl">
+                <p className="m-0 text-[14.5px] font-medium text-fg">Hẹn giờ tự bật lại auto-scan</p>
+                <p className="m-0 mt-0.5 text-[13px] text-muted">
+                  {config.scheduler_enabled
+                    ? 'Chọn thời điểm bên dưới sẽ tạm dừng auto-scan khi lưu và tự bật lại (kèm quét ngay) lúc tới giờ.'
+                    : 'Hệ thống tự bật lại auto-scan và chạy một lượt quét ngay khi tới thời điểm đã hẹn.'}
+                </p>
+              </div>
+              {resumeAt && (
+                <Button
+                  variant="outline"
+                  size="sm"
+                  onClick={() => {
+                    setCustomHours('');
+                    setCustomError(null);
+                    onConfigPatch({ scheduler_resume_at: null });
+                  }}
+                >
+                  Xóa hẹn giờ
+                </Button>
+              )}
+            </div>
+
+            <div className="mt-3 flex flex-wrap items-end gap-3">
+              <div className="grid min-w-[210px] max-w-xs flex-1 content-start gap-1.5">
+                <label htmlFor={resumeInputId} className="text-[13px] text-muted">
+                  Thời điểm tự bật lại
+                </label>
+                <input
+                  id={resumeInputId}
+                  type="datetime-local"
+                  min={minLocalDateTimeInput()}
+                  value={resumeInputValue}
+                  onChange={(e) => {
+                    setCustomHours('');
+                    setCustomError(null);
+                    const raw = e.target.value;
+                    if (!raw) {
+                      onConfigPatch({ scheduler_resume_at: null });
+                      return;
+                    }
+                    const iso = localDateTimeInputToIso(raw);
+                    if (iso) {
+                      onConfigPatch({ scheduler_enabled: false, scheduler_resume_at: iso });
+                    }
+                  }}
+                  className={`num ${inputCls} [color-scheme:dark]`}
+                />
+              </div>
+
+              <div className="grid grid-cols-2 gap-2 sm:grid-cols-4" role="group" aria-label="Mốc hẹn nhanh">
+                {RESUME_PRESETS.map((preset) => (
+                  <button
+                    key={preset.hours}
+                    type="button"
+                    onClick={() => {
+                      setCustomHours('');
+                      setCustomError(null);
+                      onConfigPatch({
+                        scheduler_enabled: false,
+                        scheduler_resume_at: offsetHoursToIso(preset.hours),
+                      });
+                    }}
+                    className="num min-h-11 border border-line-2 bg-panel px-3 text-[13.5px] font-medium text-fg transition hover:border-cobalt-text hover:bg-raise active:bg-line"
+                  >
+                    {preset.label}
+                  </button>
+                ))}
+                <label
+                  htmlFor={customHoursId}
+                  className={`flex min-h-11 w-full min-w-[104px] items-center gap-1 border px-2.5 transition focus-within:outline focus-within:outline-2 focus-within:outline-offset-2 focus-within:outline-cobalt-text ${
+                    customActive
+                      ? 'border-cobalt-text bg-raise text-cobalt-text'
+                      : 'border-line-2 bg-panel text-fg hover:border-cobalt-text'
+                  }`}
+                >
+                  <span aria-hidden="true" className="shrink-0 text-[13px] text-muted">
+                    +
+                  </span>
+                  <input
+                    id={customHoursId}
+                    type="number"
+                    inputMode="decimal"
+                    min={0.25}
+                    max={MAX_CUSTOM_RESUME_HOURS}
+                    step="any"
+                    placeholder="Khác"
+                    aria-label="Nhập số giờ tùy chỉnh"
+                    value={customHours}
+                    onChange={(e) => handleCustomHoursChange(e.target.value)}
+                    className="num w-full min-w-0 bg-transparent text-center text-[13.5px] font-medium text-fg placeholder:text-dim focus:outline-none [appearance:textfield] [&::-webkit-inner-spin-button]:appearance-none [&::-webkit-outer-spin-button]:appearance-none"
+                  />
+                  <span className="shrink-0 text-[12.5px] text-muted">giờ</span>
+                </label>
+              </div>
+            </div>
+
+            {customError && (
+              <p role="alert" className="m-0 mt-2 text-[13px] text-live-text">
+                {customError}
+              </p>
+            )}
+
+            {resumeAt && Number.isFinite(resumeMs) && (
+              <p
+                role={resumeInPast ? 'alert' : undefined}
+                className={`m-0 mt-2.5 text-[13px] ${resumeInPast ? 'text-live-text' : 'text-cobalt-text'}`}
+              >
+                {resumeInPast ? (
+                  'Thời điểm đã chọn nằm ở quá khứ. Hãy chọn giờ mới ở tương lai trước khi lưu.'
+                ) : (
+                  <>
+                    Sẽ tự bật và quét ngay lúc <strong className="num">{formatTimeVi(resumeAt)}</strong> (
+                    {formatUntil(resumeAt)}).
+                  </>
+                )}
+              </p>
+            )}
+          </div>
+        </div>
+
         <div className="mt-3">
           <CheckRow
             label="Nghe tất toán tức thì qua WebSocket Raybet (SocketCluster)"

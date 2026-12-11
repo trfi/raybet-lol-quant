@@ -1,7 +1,7 @@
 """API and safety unit tests for FastAPI backend, SQLite WAL DB, and Dry-Run enforcement."""
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
@@ -22,6 +22,7 @@ async def api_client(tmp_path: Path):
     store = get_config_store()
     old_db = store.settings.db_path
     old_sched = store.settings.scheduler_enabled
+    old_resume = store.settings.scheduler_resume_at
     old_live = store.settings.allow_live_execution
     old_proxy_url = store.settings.proxy_url
     old_proxy_urls = list(store.settings.proxy_urls)
@@ -33,6 +34,7 @@ async def api_client(tmp_path: Path):
 
     store.settings.db_path = db_file
     store.settings.scheduler_enabled = False
+    store.settings.scheduler_resume_at = ""
     store.settings.allow_live_execution = False
     store.settings.proxy_url = ""
     store.settings.proxy_urls = []
@@ -50,6 +52,7 @@ async def api_client(tmp_path: Path):
     await close_db()
     store.settings.db_path = old_db
     store.settings.scheduler_enabled = old_sched
+    store.settings.scheduler_resume_at = old_resume
     store.settings.allow_live_execution = old_live
     store.settings.proxy_url = old_proxy_url
     store.settings.proxy_urls = old_proxy_urls
@@ -640,3 +643,93 @@ async def test_autobet_three_locks_and_stop_loss(api_client: AsyncClient) -> Non
     finally:
         for k, v in old_vals.items():
             setattr(store.settings, k, v)
+
+
+@pytest.mark.asyncio
+async def test_scheduler_auto_resume_config_and_execution(api_client: AsyncClient, monkeypatch) -> None:
+    from backend.db.repository import load_runtime_settings
+    from backend.scheduler.pipeline import get_scheduler_manager
+
+    manager = get_scheduler_manager()
+    manager.start()
+    try:
+        # 1. Invalid format and past timestamp rejected with 422
+        bad_fmt = await api_client.patch("/api/config", json={"scheduler_resume_at": "not-a-timestamp"})
+        assert bad_fmt.status_code == 422
+
+        past_iso = (datetime.now(timezone.utc) - timedelta(minutes=5)).replace(microsecond=0).isoformat().replace("+00:00", "Z")
+        bad_past = await api_client.patch("/api/config", json={"scheduler_resume_at": past_iso})
+        assert bad_past.status_code == 422
+
+        # 2. Setting future scheduler_resume_at while enabled pauses auto-scan and schedules one-shot job
+        on_resp = await api_client.patch("/api/config", json={"scheduler_enabled": True})
+        assert on_resp.status_code == 200
+        assert on_resp.json()["scheduler_enabled"] is True
+        assert on_resp.json()["scheduler_resume_at"] is None
+
+        future_iso = (datetime.now(timezone.utc) + timedelta(hours=2)).replace(microsecond=0).isoformat().replace("+00:00", "Z")
+        set_resp = await api_client.patch("/api/config", json={"scheduler_resume_at": future_iso})
+        assert set_resp.status_code == 200
+        body = set_resp.json()
+        assert body["scheduler_enabled"] is False
+        assert body["scheduler_resume_at"] == future_iso
+        assert manager._scheduler is not None
+        assert manager._scheduler.get_job(manager._job_id) is None
+        assert manager._scheduler.get_job(manager._resume_job_id) is not None
+
+        status_resp = await api_client.get("/api/system/status")
+        assert status_resp.status_code == 200
+        sched = status_resp.json()["scheduler"]
+        assert sched["enabled"] is False
+        assert sched["resume_at"] == future_iso
+        assert sched["next_run_at"] is None
+
+        # 3. Clearing scheduler_resume_at via null keeps auto-scan paused and removes the one-shot job
+        clear_resp = await api_client.patch("/api/config", json={"scheduler_resume_at": None})
+        assert clear_resp.status_code == 200
+        assert clear_resp.json()["scheduler_enabled"] is False
+        assert clear_resp.json()["scheduler_resume_at"] is None
+        assert manager._scheduler.get_job(manager._resume_job_id) is None
+
+        # 4. Re-set timer then manually enable auto-scan -> timer is cleared automatically
+        await api_client.patch("/api/config", json={"scheduler_resume_at": future_iso})
+        enable_resp = await api_client.patch("/api/config", json={"scheduler_enabled": True})
+        assert enable_resp.status_code == 200
+        assert enable_resp.json()["scheduler_enabled"] is True
+        assert enable_resp.json()["scheduler_resume_at"] is None
+        assert manager._scheduler.get_job(manager._resume_job_id) is None
+        assert manager._scheduler.get_job(manager._job_id) is not None
+
+        # 5. Executing the scheduled resume turns scheduler ON, clears timer in DB, reschedules interval, and triggers scan
+        await api_client.patch("/api/config", json={"scheduler_enabled": False, "scheduler_resume_at": future_iso})
+        triggered: list[str] = []
+
+        def fake_trigger(force_refresh_stats: bool = False, include_props: bool = True, trigger: str = "manual"):
+            triggered.append(trigger)
+            return {"run_id": "run_test", "status": "started", "started_at": future_iso, "message": "ok"}
+
+        monkeypatch.setattr(manager, "trigger_background", fake_trigger)
+        resumed = await manager._execute_scheduled_resume()
+        assert resumed is True
+        assert triggered == ["scheduled_resume"]
+
+        cfg_after = (await api_client.get("/api/config")).json()
+        assert cfg_after["scheduler_enabled"] is True
+        assert cfg_after["scheduler_resume_at"] is None
+        assert manager._scheduler.get_job(manager._job_id) is not None
+        assert manager._scheduler.get_job(manager._resume_job_id) is None
+
+        async with get_session() as session:
+            persisted = await load_runtime_settings(session)
+        assert persisted["scheduler_enabled"] is True
+        assert persisted["scheduler_resume_at"] == ""
+
+        # 6. Importing a config JSON containing an expired scheduler_resume_at succeeds and drops the stale timer
+        imp = await api_client.post(
+            "/api/system/config/import",
+            json={"settings": {"scheduler_enabled": False, "scheduler_resume_at": past_iso}, "safe_mode": True},
+        )
+        assert imp.status_code == 200
+        assert imp.json()["config"]["scheduler_resume_at"] is None
+    finally:
+        manager.shutdown()

@@ -3,7 +3,9 @@ from __future__ import annotations
 
 from typing import Any, Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
+
+from backend.config import parse_iso_utc
 
 
 class PipelineRunRequest(BaseModel):
@@ -17,6 +19,7 @@ class ConfigPatchRequest(BaseModel):
     proxy_enabled: bool | None = None
     scan_interval_minutes: int | None = Field(default=None, ge=1, le=120)
     scheduler_enabled: bool | None = None
+    scheduler_resume_at: str | None = None
     bankroll_k: float | None = Field(default=None, gt=0)
     kelly_fraction: float | None = Field(default=None, ge=0.05, le=1.0)
     max_single_stake_k: float | None = Field(default=None, gt=0)
@@ -56,6 +59,19 @@ class ConfigPatchRequest(BaseModel):
     telegram_commands_enabled: bool | None = None
     socketcluster_enabled: bool | None = None
     snapshot_retention_days: int | None = Field(default=None, ge=1, le=365)
+
+    @field_validator("scheduler_resume_at", mode="before")
+    @classmethod
+    def _validate_scheduler_resume_at(cls, value: Any) -> str | None:
+        if value is None:
+            return None
+        text = str(value).strip()
+        if not text:
+            return ""
+        dt = parse_iso_utc(text)
+        if dt is None:
+            raise ValueError("Thời điểm hẹn bật auto-scan không đúng định dạng ISO-8601.")
+        return dt.replace(microsecond=0).isoformat().replace("+00:00", "Z")
 
 
 class ConfigImportRequest(BaseModel):

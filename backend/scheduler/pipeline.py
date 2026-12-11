@@ -9,10 +9,11 @@ from typing import Any
 from apscheduler.events import EVENT_JOB_ERROR, EVENT_JOB_EXECUTED, EVENT_JOB_MISSED
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from apscheduler.triggers.cron import CronTrigger
+from apscheduler.triggers.date import DateTrigger
 
 from sqlalchemy import select
 
-from backend.config import get_config_store
+from backend.config import get_config_store, parse_iso_utc
 from backend.db.engine import backup_sqlite_db, get_session
 from backend.db.models import BetLedgerRecord, PipelineRunRecord
 from backend.db.repository import (
@@ -398,6 +399,7 @@ class SchedulerManager:
         self.pipeline = PreMatchPipeline(on_run_finished=self.sync_next_run_at)
         self._scheduler: AsyncIOScheduler | None = None
         self._job_id = "prematch_lol_scan"
+        self._resume_job_id = "prematch_lol_auto_resume"
         self._maintenance_job_id = "daily_db_maintenance"
         self._digest_job_id = "daily_telegram_digest"
 
@@ -470,13 +472,30 @@ class SchedulerManager:
         elif listener.is_running:
             asyncio.create_task(listener.stop())
 
+    async def _execute_scheduled_resume(self) -> bool:
+        store = get_config_store()
+        cfg = store.settings
+        if cfg.scheduler_enabled or not cfg.scheduler_resume_at:
+            return False
+        cfg.scheduler_enabled = True
+        cfg.scheduler_resume_at = ""
+        async with get_session() as session:
+            await save_runtime_settings(session, store.persist_dict())
+        self.reschedule()
+        self.trigger_background(force_refresh_stats=False, include_props=True, trigger="scheduled_resume")
+        return True
+
     def reschedule(self) -> None:
         if self._scheduler is None:
             return
         cfg = get_config_store().settings
         if self._scheduler.get_job(self._job_id):
             self._scheduler.remove_job(self._job_id)
+        if self._scheduler.get_job(self._resume_job_id):
+            self._scheduler.remove_job(self._resume_job_id)
         if cfg.scheduler_enabled:
+            if cfg.scheduler_resume_at:
+                cfg.scheduler_resume_at = ""
             self._scheduler.add_job(
                 self.pipeline.run_once,
                 "interval",
@@ -486,16 +505,32 @@ class SchedulerManager:
                 max_instances=1,
                 coalesce=True,
             )
+        elif cfg.scheduler_resume_at:
+            resume_dt = parse_iso_utc(cfg.scheduler_resume_at)
+            if resume_dt is not None:
+                now_utc = datetime.now(timezone.utc)
+                run_date = resume_dt if resume_dt > now_utc else now_utc
+                self._scheduler.add_job(
+                    self._execute_scheduled_resume,
+                    DateTrigger(run_date=run_date),
+                    id=self._resume_job_id,
+                    max_instances=1,
+                    coalesce=True,
+                    misfire_grace_time=None,
+                    replace_existing=True,
+                )
         self.sync_next_run_at()
 
         self._ensure_daily_jobs()
         self._reconcile_opt_in_services()
 
-    def trigger_background(self, force_refresh_stats: bool = False, include_props: bool = True) -> dict[str, Any]:
+    def trigger_background(
+        self, force_refresh_stats: bool = False, include_props: bool = True, trigger: str = "manual"
+    ) -> dict[str, Any]:
         run_id = f"run_{datetime.now(timezone.utc).strftime('%Y%m%d_%H%M%S')}"
         if not self.pipeline.bus.state.running:
             asyncio.create_task(
-                self.pipeline.run_once(trigger="manual", force_refresh_stats=force_refresh_stats, include_props=include_props)
+                self.pipeline.run_once(trigger=trigger, force_refresh_stats=force_refresh_stats, include_props=include_props)
             )
             return {"run_id": run_id, "status": "started", "started_at": iso_now(), "message": "Đã kích hoạt quét & phân tích kèo LOL trước trận"}
         return {"run_id": self.pipeline.bus.state.current_run_id or run_id, "status": "already_running", "started_at": iso_now(), "message": "Hệ thống đang chạy lượt quét trước đó"}

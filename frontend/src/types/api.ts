@@ -28,6 +28,7 @@ export interface SchedulerStatus {
   interval_minutes: number;
   last_run_at: string | null;
   next_run_at: string | null;
+  resume_at: string | null;
   current_stage: string;
   progress_pct: number;
   last_run_summary: string;
@@ -133,6 +134,7 @@ export interface AppConfig {
   proxy_pool_status?: ProxyPoolEntry[];
   scan_interval_minutes: number;
   scheduler_enabled: boolean;
+  scheduler_resume_at: string | null;
   bankroll_k: number;
   kelly_fraction: number;
   max_single_stake_k: number;

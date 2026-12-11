@@ -15,11 +15,13 @@ import { AutoBetPage } from './components/autobet/AutoBetPage';
 import { BetDrawerContent, type BetSelection } from './components/betslip/BetDrawerContent';
 import { signalToBetTarget } from './components/signals/signalTarget';
 import { Drawer } from './components/ui/Drawer';
+import { AutoScanModal } from './components/modals/AutoScanModal';
 import { LiveModeConfirmModal } from './components/modals/LiveModeConfirmModal';
 import type {
   AutoBetStatusResponse,
   BetMode,
   BetTarget,
+  ConfigPatch,
   SignalItem,
   PipelineEvent,
   SignalsFilterState,
@@ -78,6 +80,8 @@ export default function App() {
   const [signalsFilters, setSignalsFilters] = useState<SignalsFilterState>(loadSavedFilters);
   const [betMode, setBetMode] = useState<BetMode>('dry_run');
   const [showLiveConfirm, setShowLiveConfirm] = useState(false);
+  const [showAutoScanModal, setShowAutoScanModal] = useState(false);
+  const [updatingAutoScan, setUpdatingAutoScan] = useState(false);
   const [selection, setSelection] = useState<BetSelection | null>(null);
   const slipBusyRef = useRef(false);
   const [status, setStatus] = useState<SystemStatusResponse | null>(null);
@@ -259,12 +263,21 @@ export default function App() {
     }
   };
 
-  const handleToggleScheduler = async () => {
-    if (!status) return;
+  const handleUpdateAutoScan = async (patch: ConfigPatch, toastMsg: string) => {
+    setUpdatingAutoScan(true);
     try {
-      await api.updateConfig({ scheduler_enabled: !status.scheduler.enabled });
+      await api.updateConfig(patch);
       loadStatus();
-      setToast(!status.scheduler.enabled ? 'Đã bật Auto-Scan định kỳ.' : 'Đã tạm dừng Auto-Scan.');
+      setToast(toastMsg);
+    } finally {
+      setUpdatingAutoScan(false);
+    }
+  };
+
+  const handlePauseScheduler = async () => {
+    if (!status || updatingAutoScan) return;
+    try {
+      await handleUpdateAutoScan({ scheduler_enabled: false, scheduler_resume_at: null }, 'Đã tạm dừng Auto-Scan.');
     } catch {
       setToast('Không thể cập nhật trạng thái Auto-Scan.');
     }
@@ -336,7 +349,8 @@ export default function App() {
             onToggleNav={() => setNavOpen((v) => !v)}
             onLogout={handleLogout}
             onRequestModeSwitch={handleRequestModeSwitch}
-            onToggleScheduler={handleToggleScheduler}
+            onPauseScheduler={() => void handlePauseScheduler()}
+            onOpenAutoScanModal={() => setShowAutoScanModal(true)}
             onManualScan={handleManualScan}
           />
           <StatusBanners isLive={isLive} sessionExpired={status !== null && status.account.session_valid === false} />
@@ -412,6 +426,14 @@ export default function App() {
       </div>
 
       <Toast message={toast} />
+
+      <AutoScanModal
+        open={showAutoScanModal}
+        scheduler={status?.scheduler ?? null}
+        busy={updatingAutoScan}
+        onClose={() => setShowAutoScanModal(false)}
+        onUpdate={handleUpdateAutoScan}
+      />
 
       <LiveModeConfirmModal
         open={showLiveConfirm}

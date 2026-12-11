@@ -20,6 +20,7 @@ from backend.config import (
     get_proxy_pool,
     mask_proxy_entry,
     normalize_proxy_entry,
+    parse_iso_utc,
     parse_proxy_list,
 )
 from backend.db.engine import backup_sqlite_db, close_db, get_session, init_db
@@ -131,10 +132,33 @@ async def apply_runtime_config_updates(
     raw_updates: dict[str, Any],
     *,
     safe_mode: bool = False,
+    allow_past_resume: bool = False,
 ) -> tuple[dict[str, Any], list[str], list[str], list[str]]:
     store = get_config_store()
     cfg = store.settings
     updates, skipped_masked = _resolve_updates_preserving_masked_secrets(raw_updates)
+
+    if "scheduler_resume_at" in updates:
+        raw_res = updates["scheduler_resume_at"]
+        if raw_res is None or not str(raw_res).strip():
+            updates["scheduler_resume_at"] = ""
+        else:
+            target_dt = parse_iso_utc(str(raw_res))
+            if target_dt is None:
+                raise HTTPException(status_code=422, detail="Thời điểm hẹn bật auto-scan không đúng định dạng ISO-8601.")
+            norm_res = target_dt.replace(microsecond=0).isoformat().replace("+00:00", "Z")
+            if norm_res != (cfg.scheduler_resume_at or "") and target_dt <= datetime.now(timezone.utc):
+                if allow_past_resume:
+                    updates["scheduler_resume_at"] = ""
+                else:
+                    raise HTTPException(status_code=422, detail="Thời điểm hẹn bật auto-scan phải ở tương lai.")
+            else:
+                updates["scheduler_resume_at"] = norm_res
+
+    if updates.get("scheduler_enabled") is True:
+        updates["scheduler_resume_at"] = ""
+    elif updates.get("scheduler_resume_at"):
+        updates["scheduler_enabled"] = False
 
     safe_overrides_applied: list[str] = []
     if safe_mode:
@@ -147,6 +171,9 @@ async def apply_runtime_config_updates(
         if hasattr(cfg, field_name):
             setattr(cfg, field_name, val)
             applied_keys.append(field_name)
+
+    if cfg.scheduler_enabled:
+        cfg.scheduler_resume_at = ""
 
     cfg.dry_run_default = True
     get_proxy_pool().sync_proxies(store.all_configured_proxies())
@@ -182,7 +209,9 @@ async def import_config_bundle(
         raise HTTPException(status_code=400, detail="File cấu hình JSON trống hoặc không hợp lệ.")
 
     known_keys = set(ConfigPatchRequest.model_fields.keys())
-    filtered = {k: v for k, v in raw_settings.items() if k in known_keys and v is not None}
+    filtered = {
+        k: v for k, v in raw_settings.items() if k in known_keys and (v is not None or k == "scheduler_resume_at")
+    }
     ignored_keys = sorted(k for k in raw_settings.keys() if k not in known_keys)
 
     if not filtered:
@@ -196,9 +225,14 @@ async def import_config_bundle(
         msg = first_err.get("msg", "Dữ liệu không hợp lệ")
         raise HTTPException(status_code=422, detail=f"Cấu hình không hợp lệ tại '{loc}': {msg}")
 
+    dumped = validated.model_dump(exclude_none=True)
+    if "scheduler_resume_at" in filtered and filtered["scheduler_resume_at"] is None:
+        dumped["scheduler_resume_at"] = ""
+
     public_cfg, applied_keys, safe_overrides, skipped_masked = await apply_runtime_config_updates(
-        validated.model_dump(exclude_none=True),
+        dumped,
         safe_mode=safe_mode,
+        allow_past_resume=True,
     )
 
     mode_note = (
