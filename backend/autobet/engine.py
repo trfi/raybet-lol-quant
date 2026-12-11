@@ -26,7 +26,13 @@ from backend.autobet.locks import (
 from backend.config import get_settings
 from backend.db.engine import get_session
 from backend.db.models import AutoBetDecisionRecord, BetLedgerRecord, MatchRecord, PredictionRecord
-from backend.db.repository import insert_auto_bet_decision, list_auto_bet_decisions, list_predictions
+from backend.db.repository import (
+    count_auto_bet_decisions,
+    insert_auto_bet_decision,
+    list_auto_bet_decisions,
+    list_auto_bet_decisions_page,
+    list_predictions,
+)
 from backend.notifications.telegram import get_telegram_notifier
 from backend.scheduler.events import format_iso_utc, iso_now
 
@@ -72,10 +78,13 @@ def _serialize_decision_record(rec: AutoBetDecisionRecord) -> dict[str, Any]:
     }
 
 
+RECENT_DECISIONS_LIMIT = 200
+
+
 class AutoBetEngine:
     def __init__(self) -> None:
         self._lock = asyncio.Lock()
-        self._recent_decisions: deque[dict[str, Any]] = deque(maxlen=40)
+        self._recent_decisions: deque[dict[str, Any]] = deque(maxlen=RECENT_DECISIONS_LIMIT)
 
     async def _record(
         self,
@@ -112,14 +121,41 @@ class AutoBetEngine:
             except Exception:
                 pass
 
-    async def _load_decisions(self, session: AsyncSession) -> list[dict[str, Any]]:
+    async def _load_decisions(self, session: AsyncSession, limit: int = RECENT_DECISIONS_LIMIT) -> list[dict[str, Any]]:
         try:
-            rows = await list_auto_bet_decisions(session, limit=40)
+            rows = await list_auto_bet_decisions(session, limit=limit)
             if rows:
                 return [_serialize_decision_record(r) for r in rows]
         except Exception:
             pass
         return list(self._recent_decisions)
+
+    async def get_decisions_page(
+        self,
+        *,
+        page: int = 1,
+        page_size: int = 25,
+        outcome: str = "all",
+    ) -> dict[str, Any]:
+        norm_outcome = (outcome or "all").strip().lower()
+        if norm_outcome not in {"all", "placed", "skipped", "blocked"}:
+            norm_outcome = "all"
+        async with get_session() as session:
+            result = await list_auto_bet_decisions_page(
+                session,
+                page=page,
+                page_size=page_size,
+                outcome=None if norm_outcome == "all" else norm_outcome,
+            )
+            return {
+                "page": result["page"],
+                "page_size": result["page_size"],
+                "total": result["total"],
+                "total_pages": result["total_pages"],
+                "outcome": norm_outcome,
+                "counts": result["counts"],
+                "items": [_serialize_decision_record(r) for r in result["rows"]],
+            }
 
     async def get_status(self) -> dict[str, Any]:
         cfg = get_settings()
@@ -379,6 +415,12 @@ class AutoBetEngine:
     async def _status_from_risk(self, risk: Any, *, session: AsyncSession | None = None) -> dict[str, Any]:
         cfg = get_settings()
         decisions = await self._load_decisions(session) if session is not None else list(self._recent_decisions)
+        total_count = len(decisions)
+        if session is not None:
+            try:
+                total_count = await count_auto_bet_decisions(session)
+            except Exception:
+                total_count = len(decisions)
         return {
             "enabled": bool(cfg.auto_bet_enabled),
             "mode": risk.mode,
@@ -386,6 +428,7 @@ class AutoBetEngine:
             "paused_reason": risk.paused_reason,
             "today_date_vn": risk.today_date_vn,
             "today_auto_bets_count": risk.today_auto_bets_count,
+            "decisions_total": total_count,
             "recent_decisions": decisions,
         }
 

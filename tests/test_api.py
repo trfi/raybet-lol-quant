@@ -1253,3 +1253,83 @@ async def test_non_utc_start_time_persists_as_utc_without_offset_shift(api_clien
 
     sigs = (await api_client.get("/api/signals", params={"min_win_prob": 0.5, "tiers": "S,A,B", "match_id": "m_tz_1"})).json()
     assert sigs["items"][0]["start_time"] == "2026-12-11T17:00:00Z"
+
+
+@pytest.mark.asyncio
+async def test_autobet_decisions_pagination_and_expanded_status_limit(api_client: AsyncClient) -> None:
+    from backend.db.repository import insert_auto_bet_decision
+
+    base_dt = datetime(2026, 12, 11, 10, 0, 0, tzinfo=timezone.utc)
+    async with get_session() as session:
+        for idx in range(65):
+            if idx < 5:
+                outcome = "placed"
+            elif idx < 8:
+                outcome = "blocked"
+            else:
+                outcome = "skipped"
+            await insert_auto_bet_decision(
+                session,
+                {
+                    "timestamp": base_dt + timedelta(minutes=idx),
+                    "match_id": f"m_pg_{idx}",
+                    "match_name": f"Team A{idx} vs Team B{idx}",
+                    "selection_label": f"R1 • Kèo #{idx}",
+                    "tier": "A",
+                    "odds": 1.85,
+                    "stake_k": 50.0,
+                    "mode": "dry_run",
+                    "outcome": outcome,
+                    "reason_vi": f"Lý do #{idx}",
+                    "correlation_group": "tempo_short:R1",
+                },
+            )
+
+    status_resp = await api_client.get("/api/autobet/status")
+    assert status_resp.status_code == 200
+    status_body = status_resp.json()
+    assert status_body["active_locks"]["anti_duplicate"] == "strict_selection_and_market"
+    assert status_body["decisions_total"] == 65
+    assert len(status_body["recent_decisions"]) == 65
+
+    page1_resp = await api_client.get("/api/autobet/decisions", params={"page": 1, "page_size": 25})
+    assert page1_resp.status_code == 200
+    page1 = page1_resp.json()
+    assert page1["page"] == 1
+    assert page1["page_size"] == 25
+    assert page1["total"] == 65
+    assert page1["total_pages"] == 3
+    assert page1["outcome"] == "all"
+    assert page1["counts"] == {"all": 65, "placed": 5, "skipped": 57, "blocked": 3}
+    assert len(page1["items"]) == 25
+    assert page1["items"][0]["selection_label"] == "R1 • Kèo #64"
+    assert page1["items"][-1]["selection_label"] == "R1 • Kèo #40"
+
+    page3 = (await api_client.get("/api/autobet/decisions", params={"page": 3, "page_size": 25})).json()
+    assert page3["page"] == 3
+    assert len(page3["items"]) == 15
+    assert page3["items"][0]["selection_label"] == "R1 • Kèo #14"
+    assert page3["items"][-1]["selection_label"] == "R1 • Kèo #0"
+
+    clamped = (await api_client.get("/api/autobet/decisions", params={"page": 99, "page_size": 25})).json()
+    assert clamped["page"] == 3
+    assert len(clamped["items"]) == 15
+
+    placed = (
+        await api_client.get("/api/autobet/decisions", params={"outcome": "placed", "page": 1, "page_size": 25})
+    ).json()
+    assert placed["outcome"] == "placed"
+    assert placed["total"] == 5
+    assert placed["total_pages"] == 1
+    assert placed["counts"] == {"all": 65, "placed": 5, "skipped": 57, "blocked": 3}
+    assert len(placed["items"]) == 5
+    assert all(item["outcome"] == "placed" for item in placed["items"])
+
+    for bad_params in (
+        {"page": 0},
+        {"page_size": 5},
+        {"page_size": 200},
+        {"outcome": "invalid"},
+    ):
+        bad_resp = await api_client.get("/api/autobet/decisions", params=bad_params)
+        assert bad_resp.status_code == 422

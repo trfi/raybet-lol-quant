@@ -3,9 +3,9 @@ from __future__ import annotations
 
 import importlib
 import inspect
-from typing import Any
+from typing import Any, Literal
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, Query
 
 from backend.app.schemas import RaybetCredentialsUpdateRequest
 from backend.autobet.engine import get_autobet_engine
@@ -20,6 +20,19 @@ router = APIRouter(prefix="/api", tags=["autobet"])
 @router.get("/autobet/status")
 async def get_autobet_status() -> dict[str, Any]:
     return await get_autobet_engine().get_status()
+
+
+@router.get("/autobet/decisions")
+async def get_autobet_decisions(
+    page: int = Query(1, ge=1),
+    page_size: int = Query(25, ge=10, le=100),
+    outcome: Literal["all", "placed", "skipped", "blocked"] = Query("all"),
+) -> dict[str, Any]:
+    return await get_autobet_engine().get_decisions_page(
+        page=page,
+        page_size=page_size,
+        outcome=outcome,
+    )
 
 
 @router.post("/autobet/run")

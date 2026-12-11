@@ -21,3 +21,11 @@ export const OUTCOME_LABEL: Record<AutoBetDecision['outcome'], string> = {
   skipped: 'Bỏ qua',
   blocked: 'Bị chặn',
 };
+
+const ANTI_DUPLICATE_LABEL: Record<string, string> = {
+  strict_selection_and_market: 'Chặn trùng kèo & cửa đặt',
+};
+
+export function formatAntiDuplicate(value: string): string {
+  return ANTI_DUPLICATE_LABEL[value.trim()] ?? value;
+}

@@ -8,7 +8,7 @@ import { SegmentBar } from '../ui/SegmentBar';
 import { StateView } from '../ui/StateView';
 import { AutoBetSkeleton } from './AutoBetSkeleton';
 import { Stat } from '../ui/Stat';
-import { autoBetState } from './autoBetState';
+import { autoBetState, formatAntiDuplicate } from './autoBetState';
 import { DecisionLog } from './DecisionLog';
 
 interface AutoBetPageProps {
@@ -21,6 +21,7 @@ export function AutoBetPage({ status, error, onRefresh }: AutoBetPageProps) {
   const [running, setRunning] = useState(false);
   const [confirmLive, setConfirmLive] = useState(false);
   const [msg, setMsg] = useState<{ text: string; error: boolean } | null>(null);
+  const [decisionsRefreshTick, setDecisionsRefreshTick] = useState(0);
 
   if (!status) {
     return error ? (
@@ -42,9 +43,13 @@ export function AutoBetPage({ status, error, onRefresh }: AutoBetPageProps) {
     setMsg(null);
     try {
       const res = await api.runAutoBet();
+      setDecisionsRefreshTick((t) => t + 1);
       onRefresh();
+      const totalDecisions = res.decisions_total ?? res.recent_decisions.length;
       setMsg({
-        text: res.paused_reason ? `Auto-Bet đang tạm dừng: ${res.paused_reason}` : `Đã chạy xong một lượt, ${res.recent_decisions.length} quyết định gần đây.`,
+        text: res.paused_reason
+          ? `Auto-Bet đang tạm dừng: ${res.paused_reason}`
+          : `Đã chạy xong một lượt, tổng ${totalDecisions} quyết định đã lưu.`,
         error: Boolean(res.paused_reason),
       });
     } catch (err) {
@@ -59,7 +64,7 @@ export function AutoBetPage({ status, error, onRefresh }: AutoBetPageProps) {
       ? `${l.time_window_min_mins ?? 0} phút đến ${l.time_window_max_hours ?? 'N/A'} giờ trước trận`
       : 'Không giới hạn';
   const locks: [string, string][] = [
-    ['Chống trùng', l.anti_duplicate],
+    ['Chống trùng', formatAntiDuplicate(l.anti_duplicate)],
     ['Tier được đặt', l.allowed_tiers.length ? l.allowed_tiers.join(', ') : 'Không tier nào'],
     ['Độ tin cậy dữ liệu', l.skip_low_reliability ? `Bỏ kèo dưới ${Math.round(l.min_reliability * 100)}%` : 'Không lọc'],
     ['Cửa sổ thời gian', timeWindow],
@@ -68,6 +73,7 @@ export function AutoBetPage({ status, error, onRefresh }: AutoBetPageProps) {
       l.correlation_haircut_enabled ? `Giảm stake còn ${Math.round((l.correlation_haircut_factor ?? 1) * 100)}%` : 'Không giảm',
     ],
   ];
+  const refreshSignal = `${decisionsRefreshTick}:${status.decisions_total ?? status.recent_decisions.length}:${status.today_auto_bets_count}:${status.recent_decisions[0]?.timestamp ?? ''}`;
 
   return (
     <div className="grid grid-cols-1 gap-6">
@@ -149,7 +155,7 @@ export function AutoBetPage({ status, error, onRefresh }: AutoBetPageProps) {
         </dl>
       </section>
 
-      <DecisionLog decisions={status.recent_decisions} />
+      <DecisionLog refreshSignal={refreshSignal} />
 
       <Modal
         open={confirmLive}

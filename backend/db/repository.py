@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import math
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
@@ -419,13 +420,71 @@ async def insert_auto_bet_decision(session: AsyncSession, data: dict[str, Any]) 
     return rec
 
 
-async def list_auto_bet_decisions(session: AsyncSession, limit: int = 50) -> list[AutoBetDecisionRecord]:
+async def list_auto_bet_decisions(session: AsyncSession, limit: int = 200) -> list[AutoBetDecisionRecord]:
     stmt = (
         select(AutoBetDecisionRecord)
         .order_by(desc(AutoBetDecisionRecord.timestamp), desc(AutoBetDecisionRecord.id))
         .limit(limit)
     )
     return list((await session.execute(stmt)).scalars().all())
+
+
+async def count_auto_bet_decisions(session: AsyncSession) -> int:
+    val = (await session.execute(select(func.count(AutoBetDecisionRecord.id)))).scalar_one_or_none()
+    return int(val or 0)
+
+
+async def list_auto_bet_decisions_page(
+    session: AsyncSession,
+    *,
+    page: int = 1,
+    page_size: int = 25,
+    outcome: str | None = None,
+) -> dict[str, Any]:
+    count_rows = (
+        await session.execute(
+            select(AutoBetDecisionRecord.outcome, func.count(AutoBetDecisionRecord.id)).group_by(
+                AutoBetDecisionRecord.outcome
+            )
+        )
+    ).all()
+    outcome_counts = {"placed": 0, "skipped": 0, "blocked": 0}
+    total_all = 0
+    for key, cnt in count_rows:
+        n = int(cnt or 0)
+        total_all += n
+        if key in outcome_counts:
+            outcome_counts[str(key)] = n
+    counts = {
+        "all": total_all,
+        "placed": outcome_counts["placed"],
+        "skipped": outcome_counts["skipped"],
+        "blocked": outcome_counts["blocked"],
+    }
+
+    filtered_outcome = outcome if outcome in {"placed", "skipped", "blocked"} else None
+    total = counts[filtered_outcome] if filtered_outcome else counts["all"]
+    safe_page_size = max(1, min(100, int(page_size)))
+    total_pages = max(1, math.ceil(total / safe_page_size))
+    safe_page = max(1, min(int(page), total_pages))
+
+    stmt = select(AutoBetDecisionRecord)
+    if filtered_outcome:
+        stmt = stmt.where(AutoBetDecisionRecord.outcome == filtered_outcome)
+    stmt = (
+        stmt.order_by(desc(AutoBetDecisionRecord.timestamp), desc(AutoBetDecisionRecord.id))
+        .offset((safe_page - 1) * safe_page_size)
+        .limit(safe_page_size)
+    )
+    rows = list((await session.execute(stmt)).scalars().all())
+    return {
+        "rows": rows,
+        "page": safe_page,
+        "page_size": safe_page_size,
+        "total": total,
+        "total_pages": total_pages,
+        "counts": counts,
+    }
 
 
 async def count_seen_new_matches(session: AsyncSession) -> int:

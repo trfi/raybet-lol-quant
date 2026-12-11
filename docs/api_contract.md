@@ -308,7 +308,7 @@ POST accepts `{ "mode": "walk_forward" | "replay", "max_matches": 200 }`. Return
 ## 7. 24/7 Auto-Bet Engine & Bankroll Safety Locks
 
 ### GET /api/autobet/status & POST /api/autobet/run
-GET returns live lock metrics (per UTC+7 day for `auto_bet_mode`) and recent decisions; POST triggers an immediate Auto-Bet pass under the global lock and returns the updated status.
+GET returns live lock metrics (per UTC+7 day for `auto_bet_mode`), total persisted decision count (`decisions_total`), and up to 200 newest recent decisions (`recent_decisions`); POST triggers an immediate Auto-Bet pass under the global lock and returns the updated status.
 
 ```json
 {
@@ -325,7 +325,31 @@ GET returns live lock metrics (per UTC+7 day for `auto_bet_mode`) and recent dec
   "paused_reason": null,
   "today_date_vn": "2026-12-09",
   "today_auto_bets_count": 2,
+  "decisions_total": 148,
   "recent_decisions": [
+    {
+      "timestamp": "2026-12-09T03:45:10Z", "match_id": "901283", "match_name": "OIG vs WEG",
+      "selection_label": "R1 • Giết địch tổng số: <27.5", "tier": "S", "odds": 1.71, "stake_k": 34.0,
+      "mode": "dry_run", "outcome": "skipped",
+      "reason_vi": "Bỏ qua do độ tin cậy dữ liệu thấp (15% < 40%)",
+      "correlation_group": "tempo_short:R1"
+    }
+  ]
+}
+```
+
+### GET /api/autobet/decisions
+Returns paginated Auto-Bet decisions from SQLite ordered newest-first (`timestamp DESC, id DESC`). Query parameters: `page` (int, default `1`, `>= 1`), `page_size` (int, default `25`, `10`-`100`), `outcome` (`"all" | "placed" | "skipped" | "blocked"`, default `"all"`). Out-of-range `page` clamps to `[1, total_pages]`, and `counts` always reports totals across all outcomes.
+
+```json
+{
+  "page": 1,
+  "page_size": 25,
+  "total": 148,
+  "total_pages": 6,
+  "outcome": "all",
+  "counts": { "all": 148, "placed": 12, "skipped": 130, "blocked": 6 },
+  "items": [
     {
       "timestamp": "2026-12-09T03:45:10Z", "match_id": "901283", "match_name": "OIG vs WEG",
       "selection_label": "R1 • Giết địch tổng số: <27.5", "tier": "S", "odds": 1.71, "stake_k": 34.0,

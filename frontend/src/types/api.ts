@@ -267,6 +267,25 @@ export interface AutoBetDecision {
   correlation_group?: string;
 }
 
+export type AutoBetDecisionFilter = 'all' | AutoBetDecision['outcome'];
+
+export interface AutoBetDecisionCounts {
+  all: number;
+  placed: number;
+  skipped: number;
+  blocked: number;
+}
+
+export interface AutoBetDecisionsResponse {
+  page: number;
+  page_size: number;
+  total: number;
+  total_pages: number;
+  outcome: AutoBetDecisionFilter;
+  counts: AutoBetDecisionCounts;
+  items: AutoBetDecision[];
+}
+
 export interface AutoBetStatusResponse {
   enabled: boolean;
   mode: BetMode;
@@ -290,6 +309,7 @@ export interface AutoBetStatusResponse {
   paused_reason: string | null;
   today_date_vn: string;
   today_auto_bets_count: number;
+  decisions_total?: number;
   recent_decisions: AutoBetDecision[];
 }
 

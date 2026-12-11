@@ -3,6 +3,8 @@ import type {
   AppConfig,
   AuthLoginResponse,
   AuthStatusResponse,
+  AutoBetDecisionFilter,
+  AutoBetDecisionsResponse,
   AutoBetStatusResponse,
   BacktestMode,
   BacktestResponse,
@@ -310,6 +312,15 @@ export const api = {
   getAiUsage: () => requestJson<AiUsageResponse>('/api/usage/ai'),
 
   getAutoBetStatus: () => requestJson<AutoBetStatusResponse>('/api/autobet/status'),
+
+  getAutoBetDecisions: (params?: { page?: number; page_size?: number; outcome?: AutoBetDecisionFilter }) => {
+    const q = new URLSearchParams();
+    if (params?.page !== undefined) q.set('page', String(params.page));
+    if (params?.page_size !== undefined) q.set('page_size', String(params.page_size));
+    if (params?.outcome) q.set('outcome', params.outcome);
+    const qs = q.toString();
+    return requestJson<AutoBetDecisionsResponse>(qs ? `/api/autobet/decisions?${qs}` : '/api/autobet/decisions');
+  },
 
   runAutoBet: () => requestJson<AutoBetStatusResponse>('/api/autobet/run', { method: 'POST' }),
 
