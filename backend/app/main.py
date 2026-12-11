@@ -15,9 +15,9 @@ from backend.app.routes_bets import router as bets_router
 from backend.app.routes_markets import router as markets_router
 from backend.app.routes_system import router as system_router
 from backend.app.services.usage_service import install_usage_sink
-from backend.config import get_config_store
+from backend.config import get_config_store, get_proxy_pool
 from backend.db.engine import close_db, get_session, init_db
-from backend.db.repository import load_runtime_settings
+from backend.db.repository import load_proxy_test_results, load_runtime_settings
 from backend.notifications.telegram import get_telegram_command_poller
 from backend.providers.raybet.socket_listener import get_socket_listener
 from backend.scheduler.adapters import check_all_providers_health
@@ -34,6 +34,11 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
         for key, val in saved.items():
             if hasattr(store.settings, key) and val is not None:
                 setattr(store.settings, key, val)
+        cached_proxy_tests = await load_proxy_test_results(session)
+
+    pool = get_proxy_pool()
+    pool.sync_proxies(store.all_configured_proxies())
+    pool.load_test_results(cached_proxy_tests)
 
     # Always enforce safe defaults on startup
     store.settings.dry_run_default = True

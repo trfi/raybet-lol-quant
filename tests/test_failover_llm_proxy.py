@@ -852,6 +852,12 @@ def test_api_select_and_test_single_proxy(tmp_path: Path, monkeypatch: pytest.Mo
         assert ok_body["exit_ip"] == "192.0.2.10"
         assert "demo_pass1" not in ok_body["proxy"]
         assert ok_body["proxy_pool_status"][1]["is_active"] is True
+        lt0 = ok_body["proxy_pool_status"][0]["last_test"]
+        assert lt0 is not None
+        assert lt0["ok"] is True
+        assert lt0["exit_ip"] == "192.0.2.10"
+        assert isinstance(lt0["latency_ms"], int)
+        assert lt0["tested_at"].endswith("Z")
 
         # Testing active proxy #2 (index 1) fails -> marks cooldown, masks password, advances active to #1
         r_fail = client.post("/api/system/proxies/1/test")
@@ -861,10 +867,25 @@ def test_api_select_and_test_single_proxy(tmp_path: Path, monkeypatch: pytest.Mo
         assert "demo_pass2" not in fail_body["message"]
         assert fail_body["proxy_pool_status"][1]["healthy"] is False
         assert fail_body["proxy_pool_status"][0]["is_active"] is True
+        lt1 = fail_body["proxy_pool_status"][1]["last_test"]
+        assert lt1 is not None
+        assert lt1["ok"] is False
+        assert "demo_pass2" not in lt1["error"]
+        assert lt1["tested_at"].endswith("Z")
 
         # Out-of-range index returns 404
         assert client.post("/api/system/proxies/9/select").status_code == 404
         assert client.post("/api/system/proxies/9/test").status_code == 404
+
+    # Simulate restart: wipe in-memory pool states and verify last_test reloads from SQLite
+    pool.sync_proxies([])
+    with TestClient(app) as client:
+        cfg_body = client.get("/api/config").json()
+        reloaded = cfg_body["proxy_pool_status"]
+        assert reloaded[0]["last_test"]["ok"] is True
+        assert reloaded[0]["last_test"]["exit_ip"] == "192.0.2.10"
+        assert reloaded[1]["last_test"]["ok"] is False
+        assert "demo_pass2" not in reloaded[1]["last_test"]["error"]
 
     asyncio.run(close_db())
 

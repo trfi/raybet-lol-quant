@@ -112,6 +112,11 @@ class _ProxyState:
     cooldown_until: float = 0.0
     last_error: str = ""
     last_success_at: float | None = None
+    last_test_ok: bool | None = None
+    last_test_latency_ms: int | None = None
+    last_test_exit_ip: str | None = None
+    last_test_error: str = ""
+    last_test_at: str | None = None
 
 
 class ProxyPoolManager:
@@ -230,12 +235,20 @@ class ProxyPoolManager:
         ok: bool,
         reason: str = "",
         cooldown_sec: float | None = None,
+        latency_ms: int | None = None,
+        exit_ip: str | None = None,
+        tested_at: str | None = None,
     ) -> list[dict[str, Any]]:
         norm = normalize_proxy_entry(proxy_url)
         with self._lock:
             st = self._states.get(norm)
             if st is None:
                 return self.status_payload()
+            st.last_test_ok = bool(ok)
+            st.last_test_latency_ms = int(latency_ms) if latency_ms is not None else None
+            st.last_test_exit_ip = (str(exit_ip).strip() or None) if ok and exit_ip else None
+            st.last_test_error = "" if ok else _sanitize_error_reason(reason)
+            st.last_test_at = tested_at
             if ok:
                 st.failure_count = 0
                 st.cooldown_until = 0.0
@@ -259,6 +272,46 @@ class ProxyPoolManager:
                         self.active_index = cand_idx
                         break
             return self.status_payload()
+
+    def export_test_results(self) -> dict[str, dict[str, Any]]:
+        with self._lock:
+            out: dict[str, dict[str, Any]] = {}
+            for proxy_url in self._proxies:
+                st = self._states.get(proxy_url)
+                if st is None or st.last_test_ok is None:
+                    continue
+                masked = mask_proxy_entry(proxy_url)
+                if not masked:
+                    continue
+                out[masked] = {
+                    "ok": st.last_test_ok,
+                    "latency_ms": st.last_test_latency_ms,
+                    "exit_ip": st.last_test_exit_ip,
+                    "error": st.last_test_error,
+                    "tested_at": st.last_test_at,
+                }
+            return out
+
+    def load_test_results(self, cached: dict[str, Any] | None) -> None:
+        if not isinstance(cached, dict):
+            return
+        with self._lock:
+            by_masked = {mask_proxy_entry(url): url for url in self._proxies}
+            for masked, entry in cached.items():
+                if not isinstance(entry, dict) or entry.get("ok") is None:
+                    continue
+                url = by_masked.get(str(masked))
+                if not url or url not in self._states:
+                    continue
+                st = self._states[url]
+                st.last_test_ok = bool(entry.get("ok"))
+                raw_ms = entry.get("latency_ms")
+                st.last_test_latency_ms = int(raw_ms) if isinstance(raw_ms, (int, float)) else None
+                raw_ip = entry.get("exit_ip")
+                st.last_test_exit_ip = str(raw_ip).strip() or None if (st.last_test_ok and raw_ip) else None
+                st.last_test_error = "" if st.last_test_ok else _sanitize_error_reason(str(entry.get("error") or ""))
+                raw_at = entry.get("tested_at")
+                st.last_test_at = str(raw_at) if raw_at else None
 
     def reset(self) -> list[dict[str, Any]]:
         with self._lock:
@@ -287,6 +340,17 @@ class ProxyPoolManager:
                     "failure_count": st.failure_count,
                     "cooldown_remaining_sec": int(math.ceil(rem)) if rem > 0.0 else 0,
                     "last_error": st.last_error,
+                    "last_test": (
+                        {
+                            "ok": st.last_test_ok,
+                            "latency_ms": st.last_test_latency_ms,
+                            "exit_ip": st.last_test_exit_ip,
+                            "error": st.last_test_error,
+                            "tested_at": st.last_test_at,
+                        }
+                        if st.last_test_ok is not None
+                        else None
+                    ),
                 })
             return rows
 

@@ -22,7 +22,7 @@ import { DataSyncPanel } from './DataSyncPanel';
 import { NoticeLine, type InlineNotice } from './fields';
 import { LlmProvidersPanel } from './LlmProvidersPanel';
 import { ProviderDiagnostics } from './ProviderDiagnostics';
-import { buildProxyTextFromConfig, parseProxyLinesFromText, ProxySettingsPanel } from './ProxySettingsPanel';
+import { ProxySettingsPanel } from './ProxySettingsPanel';
 import { RiskAndLiveConfigFields } from './RiskAndLiveConfigFields';
 import { SystemOpsPanel } from './SystemOpsPanel';
 import { TelegramAndSessionPanel } from './TelegramAndSessionPanel';
@@ -36,17 +36,28 @@ interface SettingsTabProps {
 }
 
 function writable(config: AppConfig): ConfigPatch {
-  const { proxy_pool_status: _a, llm_fallback_configured: _b, llm_fallback_base_url: _c, ...rest } = config;
+  const {
+    proxy_pool_status: _a,
+    llm_fallback_configured: _b,
+    llm_fallback_base_url: _c,
+    proxy_url: _d,
+    proxy_urls: _e,
+    proxy_enabled: _f,
+    ...rest
+  } = config;
   void _a;
   void _b;
   void _c;
+  void _d;
+  void _e;
+  void _f;
   return rest;
 }
 
 function changedKeys(draft: AppConfig, saved: AppConfig): string[] {
   const a = writable(draft) as Record<string, unknown>;
   const b = writable(saved) as Record<string, unknown>;
-  return Object.keys(a).filter((k) => k !== 'proxy_url' && k !== 'proxy_urls' && JSON.stringify(a[k]) !== JSON.stringify(b[k]));
+  return Object.keys(a).filter((k) => JSON.stringify(a[k]) !== JSON.stringify(b[k]));
 }
 
 const errText = (err: unknown, fallback: string) => (err instanceof Error ? err.message : fallback);
@@ -54,7 +65,6 @@ const errText = (err: unknown, fallback: string) => (err instanceof Error ? err.
 export function SettingsTab({ section, status, autoBetStatus, refreshTick, onConfigSaved }: SettingsTabProps) {
   const [config, setConfig] = useState<AppConfig | null>(null);
   const [saved, setSaved] = useState<AppConfig | null>(null);
-  const [proxyText, setProxyText] = useState('');
   const [loadError, setLoadError] = useState<string | null>(null);
   const [llmModelsMeta, setLlmModelsMeta] = useState<LlmModelsResponse | null>(null);
   const [usage, setUsage] = useState<AiUsageResponse | null>(null);
@@ -81,7 +91,6 @@ export function SettingsTab({ section, status, autoBetStatus, refreshTick, onCon
   const adoptSaved = useCallback((next: AppConfig) => {
     setConfig(next);
     setSaved(next);
-    setProxyText(buildProxyTextFromConfig(next));
   }, []);
 
   const loadConfig = useCallback(() => {
@@ -134,8 +143,7 @@ export function SettingsTab({ section, status, autoBetStatus, refreshTick, onCon
   }, [liveSchedulerEnabled, liveSchedulerResumeAt, saved]);
 
   const dirtyKeys = useMemo(() => (config && saved ? changedKeys(config, saved) : []), [config, saved]);
-  const proxyDirty = saved != null && proxyText !== buildProxyTextFromConfig(saved);
-  const dirtyCount = dirtyKeys.length + (proxyDirty ? 1 : 0);
+  const dirtyCount = dirtyKeys.length;
 
   const patchLocalConfig = (patch: Partial<AppConfig>) => {
     setSaveNotice(null);
@@ -148,6 +156,16 @@ export function SettingsTab({ section, status, autoBetStatus, refreshTick, onCon
   };
 
   const handlePoolStatusUpdated = (entries: ProxyPoolEntry[]) => mergeRuntime({ proxy_pool_status: entries });
+
+  const handleProxyConfigSynced = (updated: AppConfig) => {
+    mergeRuntime({
+      proxy_enabled: updated.proxy_enabled,
+      proxy_url: updated.proxy_url,
+      proxy_urls: updated.proxy_urls,
+      proxy_pool_status: updated.proxy_pool_status,
+    });
+    onConfigSaved();
+  };
 
   const refreshRuntimeFields = () => {
     api
@@ -174,8 +192,7 @@ export function SettingsTab({ section, status, autoBetStatus, refreshTick, onCon
     setSaving(true);
     setSaveNotice(null);
     try {
-      const lines = parseProxyLinesFromText(proxyText);
-      const updated = await api.updateConfig({ ...writable(config), proxy_url: lines[0] ?? '', proxy_urls: lines });
+      const updated = await api.updateConfig(writable(config));
       adoptSaved(updated);
       setSaveNotice({ ok: true, text: 'Đã lưu cấu hình.' });
       onConfigSaved();
@@ -190,7 +207,6 @@ export function SettingsTab({ section, status, autoBetStatus, refreshTick, onCon
   const discard = () => {
     if (!saved) return;
     setConfig(saved);
-    setProxyText(buildProxyTextFromConfig(saved));
     setSaveNotice(null);
   };
 
@@ -273,12 +289,7 @@ export function SettingsTab({ section, status, autoBetStatus, refreshTick, onCon
       {section === 'proxy' && (
         <ProxySettingsPanel
           config={config}
-          proxyText={proxyText}
-          onProxyTextChange={(t) => {
-            setSaveNotice(null);
-            setProxyText(t);
-          }}
-          onConfigPatch={patchLocalConfig}
+          onProxyConfigSynced={handleProxyConfigSynced}
           onPoolStatusUpdated={handlePoolStatusUpdated}
         />
       )}

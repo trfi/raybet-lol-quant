@@ -74,6 +74,14 @@ export interface PipelineEvent {
   timestamp: string;
 }
 
+export interface ProxyLastTest {
+  ok: boolean;
+  latency_ms: number | null;
+  exit_ip: string | null;
+  error: string;
+  tested_at: string | null;
+}
+
 export interface ProxyPoolEntry {
   index: number;
   proxy: string;
@@ -82,6 +90,7 @@ export interface ProxyPoolEntry {
   failure_count: number;
   cooldown_remaining_sec: number;
   last_error: string;
+  last_test?: ProxyLastTest | null;
 }
 
 export interface ProxyPoolResetResponse {

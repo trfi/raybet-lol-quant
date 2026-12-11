@@ -24,7 +24,7 @@ from backend.config import (
     parse_proxy_list,
 )
 from backend.db.engine import backup_sqlite_db, close_db, get_session, init_db
-from backend.db.repository import load_runtime_settings, save_runtime_settings
+from backend.db.repository import load_proxy_test_results, load_runtime_settings, save_runtime_settings
 from backend.scheduler.events import get_event_bus
 from backend.scheduler.pipeline import get_scheduler_manager
 
@@ -383,6 +383,7 @@ async def restore_sqlite_database(
                 for key, val in saved.items():
                     if hasattr(cfg, key) and val is not None:
                         setattr(cfg, key, val)
+                cached_proxy_tests = await load_proxy_test_results(session)
 
                 safe_overrides_applied: list[str] = []
                 if safe_mode:
@@ -392,7 +393,9 @@ async def restore_sqlite_database(
                     await save_runtime_settings(session, store.persist_dict())
 
             cfg.dry_run_default = True
-            get_proxy_pool().sync_proxies(store.all_configured_proxies())
+            pool = get_proxy_pool()
+            pool.sync_proxies(store.all_configured_proxies())
+            pool.load_test_results(cached_proxy_tests)
             get_scheduler_manager().reschedule()
 
             mode_note = (

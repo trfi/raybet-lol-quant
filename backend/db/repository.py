@@ -354,6 +354,26 @@ async def load_runtime_settings(session: AsyncSession) -> dict[str, Any]:
         return {}
 
 
+async def save_proxy_test_results(session: AsyncSession, payload: dict[str, Any]) -> None:
+    rec = await session.get(AppSettingRecord, "proxy_test_results")
+    if rec is None:
+        rec = AppSettingRecord(key="proxy_test_results")
+        session.add(rec)
+    rec.value_json = json.dumps(payload, ensure_ascii=False)
+    rec.updated_at = datetime.now(timezone.utc)
+
+
+async def load_proxy_test_results(session: AsyncSession) -> dict[str, Any]:
+    rec = await session.get(AppSettingRecord, "proxy_test_results")
+    if rec is None:
+        return {}
+    try:
+        loaded = json.loads(rec.value_json)
+        return loaded if isinstance(loaded, dict) else {}
+    except Exception:
+        return {}
+
+
 async def insert_ai_usage_log(session: AsyncSession, data: dict[str, Any]) -> AiUsageLogRecord:
     rec = AiUsageLogRecord(
         provider=str(data.get("provider", "llm")),

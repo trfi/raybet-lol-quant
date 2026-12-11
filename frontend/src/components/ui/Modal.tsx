@@ -7,12 +7,22 @@ interface ModalProps {
   title: string;
   onClose: () => void;
   tone?: 'default' | 'live';
+  size?: 'md' | 'lg';
   autoFocusInput?: boolean;
   children: ReactNode;
   footer?: ReactNode;
 }
 
-export function Modal({ open, title, onClose, tone = 'default', autoFocusInput = true, children, footer }: ModalProps) {
+export function Modal({
+  open,
+  title,
+  onClose,
+  tone = 'default',
+  size = 'md',
+  autoFocusInput = true,
+  children,
+  footer,
+}: ModalProps) {
   const titleId = useId();
   const panelRef = useRef<HTMLDivElement>(null);
   const onCloseRef = useRef(onClose);
@@ -49,7 +59,9 @@ export function Modal({ open, title, onClose, tone = 'default', autoFocusInput =
         aria-labelledby={titleId}
         tabIndex={-1}
         onMouseDown={(e) => e.stopPropagation()}
-        className={`cut-corner-lg relative w-full max-w-md animate-fade-in p-6 max-md:p-5 ${tone === 'live' ? 'bg-live-deep' : 'bg-panel'}`}
+        className={`cut-corner-lg relative w-full animate-fade-in p-6 max-md:p-5 ${
+          size === 'lg' ? 'max-w-xl' : 'max-w-md'
+        } ${tone === 'live' ? 'bg-live-deep' : 'bg-panel'}`}
       >
         <button
           type="button"

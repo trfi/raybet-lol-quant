@@ -9,6 +9,8 @@ from fastapi import HTTPException
 
 from backend.app.services.usage_service import install_usage_sink
 from backend.config import get_config_store, get_proxy_pool, mask_proxy_entry
+from backend.db.engine import get_session
+from backend.db.repository import save_proxy_test_results
 from backend.engine.llm_client import LlmClient
 from backend.notifications.telegram import get_telegram_notifier
 from backend.proxy_pool import _sanitize_error_reason
@@ -56,7 +58,18 @@ async def test_proxy_by_index(index: int, *, timeout_sec: float = 10.0) -> dict[
                 break
             if resp.status_code == 200:
                 exit_ip = _extract_exit_ip(resp)
-                status_rows = pool.record_test_result(raw_proxy, ok=True)
+                status_rows = pool.record_test_result(
+                    raw_proxy,
+                    ok=True,
+                    latency_ms=ms,
+                    exit_ip=exit_ip or None,
+                    tested_at=iso_now(),
+                )
+                try:
+                    async with get_session() as session:
+                        await save_proxy_test_results(session, pool.export_test_results())
+                except Exception:
+                    pass
                 ip_part = f" • IP {exit_ip}" if exit_ip else ""
                 return {
                     "ok": True,
@@ -74,7 +87,18 @@ async def test_proxy_by_index(index: int, *, timeout_sec: float = 10.0) -> dict[
 
     ms = int((time.perf_counter() - t0) * 1000)
     safe_err = _sanitize_error_reason(last_err) or "Kết nối thất bại"
-    status_rows = pool.record_test_result(raw_proxy, ok=False, reason=safe_err)
+    status_rows = pool.record_test_result(
+        raw_proxy,
+        ok=False,
+        reason=safe_err,
+        latency_ms=ms,
+        tested_at=iso_now(),
+    )
+    try:
+        async with get_session() as session:
+            await save_proxy_test_results(session, pool.export_test_results())
+    except Exception:
+        pass
     return {
         "ok": False,
         "index": index,
