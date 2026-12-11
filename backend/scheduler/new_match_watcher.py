@@ -229,7 +229,7 @@ class NewMatchWatcher:
                     self.state.last_status = "baseline"
                     if inserted > 0:
                         self.state.last_message = (
-                            f"Đã ghi nhận mốc ban đầu: {inserted} trận LOL đang mở (không gửi thông báo trận cũ)"
+                            f"Đã ghi nhận mốc ban đầu: {inserted} trận LOL đang mở"
                         )
                     else:
                         self.state.last_message = "Chưa có trận LOL chuyên nghiệp nào đang mở để ghi nhận mốc"

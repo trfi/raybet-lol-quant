@@ -109,18 +109,19 @@ interface CheckRowProps {
 }
 
 export function CheckRow({ label, checked, hint, disabled, onChange }: CheckRowProps) {
+  const hasHint = Boolean(hint);
   return (
-    <label className={`flex min-h-11 items-start gap-3 py-2 ${disabled ? 'opacity-50' : ''}`}>
+    <label className={`flex min-h-11 gap-3 py-2 ${hasHint ? 'items-start' : 'items-center'} ${disabled ? 'opacity-50' : ''}`}>
       <input
         type="checkbox"
         checked={checked}
         disabled={disabled}
         onChange={(e) => onChange(e.target.checked)}
-        className="mt-0.5 h-5 w-5 shrink-0 accent-cobalt-text"
+        className={`h-5 w-5 shrink-0 accent-cobalt-text ${hasHint ? 'mt-0.5' : ''}`}
       />
       <span className="min-w-0">
         <span className="block text-[15px]">{label}</span>
-        {hint && <span className="mt-0.5 block text-[13px] text-muted">{hint}</span>}
+        {hasHint && <span className="mt-0.5 block text-[13px] text-muted">{hint}</span>}
       </span>
     </label>
   );

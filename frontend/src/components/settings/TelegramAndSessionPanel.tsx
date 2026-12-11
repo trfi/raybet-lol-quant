@@ -180,9 +180,9 @@ export function TelegramAndSessionPanel({
         <div className="mt-5 border-t border-line pt-4">
           <div className="mb-2 flex flex-wrap items-start justify-between gap-3">
             <div className="min-w-0 max-w-2xl">
-              <h3 className="m-0 text-[15px] font-semibold">Quét trận LOL mới (độc lập với Auto-Scan)</h3>
+              <h3 className="m-0 text-[15px] font-semibold">Quét trận LOL mới</h3>
               <p className="m-0 mt-1 text-[13px] text-muted">
-                Bộ quét nhẹ riêng biệt chỉ gọi danh sách trận sắp đấu trên Raybet, tự lọc bỏ showmatch/amateur và vẫn chạy khi Auto-Scan tạm dừng.
+                Bộ quét nhẹ riêng biệt chỉ gọi danh sách trận sắp đấu trên Raybet, tự lọc bỏ showmatch/amateur.
               </p>
             </div>
             <Button variant="outline" size="sm" disabled={checkingMatches || watcherStatus?.running} onClick={checkNewMatchesNow}>
@@ -194,7 +194,6 @@ export function TelegramAndSessionPanel({
 
           <CheckRow
             label="Báo Telegram khi phát hiện trận LOL mới"
-            hint="Phụ thuộc công tắc tổng Bật thông báo Telegram ở trên. Lần chạy đầu chỉ ghi nhận mốc, không gửi trận cũ."
             checked={watcherEnabled}
             onChange={(v) => onConfigPatch({ telegram_notify_new_matches: v })}
           />
@@ -250,7 +249,7 @@ export function TelegramAndSessionPanel({
 
       <SettingsBlock
         title="Cập nhật phiên Raybet"
-        description="Khi userToken hết hạn, mở Raybet trên trình duyệt, copy JSON trong localStorage (hoặc chỉ userToken) và dán vào đây. Không cần SSH hay khởi động lại container. Mục này lưu riêng, không qua nút Lưu chung."
+        description="Khi userToken hết hạn, mở Raybet trên trình duyệt, copy JSON trong localStorage (hoặc chỉ userToken) và dán vào đây. Không cần SSH hay khởi động lại container."
       >
         <form onSubmit={updateCreds} className="grid gap-4">
           <NoticeLine notice={credNotice} />
