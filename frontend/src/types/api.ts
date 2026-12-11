@@ -31,6 +31,8 @@ export interface SchedulerStatus {
   resume_at: string | null;
   auto_resume_before_match_enabled?: boolean;
   auto_resume_before_match_hours?: number;
+  auto_pause_no_match_enabled?: boolean;
+  auto_pause_no_match_hours?: number;
   next_upcoming_match_label?: string | null;
   next_upcoming_match_at?: string | null;
   current_stage: string;
@@ -151,6 +153,8 @@ export interface AppConfig {
   scheduler_resume_at: string | null;
   scheduler_auto_resume_before_match_enabled: boolean;
   scheduler_auto_resume_before_match_hours: number;
+  scheduler_auto_pause_no_match_enabled: boolean;
+  scheduler_auto_pause_no_match_hours: number;
   bankroll_k: number;
   kelly_fraction: number;
   max_single_stake_k: number;

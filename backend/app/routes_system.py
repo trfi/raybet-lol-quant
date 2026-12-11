@@ -102,6 +102,12 @@ async def get_system_status() -> dict[str, Any]:
             "auto_resume_before_match_hours": float(
                 getattr(cfg, "scheduler_auto_resume_before_match_hours", 3.0)
             ),
+            "auto_pause_no_match_enabled": bool(
+                getattr(cfg, "scheduler_auto_pause_no_match_enabled", False)
+            ),
+            "auto_pause_no_match_hours": float(
+                getattr(cfg, "scheduler_auto_pause_no_match_hours", 12.0)
+            ),
             "next_upcoming_match_label": upcoming_state.next_upcoming_match_label if watching_upcoming else None,
             "next_upcoming_match_at": upcoming_state.next_upcoming_match_at if watching_upcoming else None,
             "current_stage": state.current_stage,

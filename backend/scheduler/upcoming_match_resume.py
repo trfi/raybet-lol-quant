@@ -59,7 +59,9 @@ def extract_qualifying_upcoming_matches(
     raw_items: list[Any],
     *,
     now_utc: datetime,
+    grace_past_minutes: int = 0,
 ) -> list[dict[str, Any]]:
+    min_start = now_utc - timedelta(minutes=max(0, int(grace_past_minutes)))
     qualifying: list[dict[str, Any]] = []
     for item in raw_items:
         if _is_outright_or_showmatch(item):
@@ -70,7 +72,10 @@ def extract_qualifying_upcoming_matches(
         start_dt = _to_utc_datetime(getattr(item, "start_time", None))
         if not match_id or not team_home or not team_away or start_dt is None:
             continue
-        if start_dt <= now_utc:
+        if grace_past_minutes > 0:
+            if start_dt < min_start:
+                continue
+        elif start_dt <= now_utc:
             continue
         qualifying.append({
             "match_id": match_id,
@@ -80,6 +85,27 @@ def extract_qualifying_upcoming_matches(
         })
     qualifying.sort(key=lambda m: (m["start_dt"], m["match_id"]))
     return qualifying
+
+
+def should_auto_pause_for_no_matches(
+    raw_matches: list[Any],
+    *,
+    pause_hours: float,
+    resume_before_enabled: bool = False,
+    resume_before_hours: float = 3.0,
+    now_utc: datetime | None = None,
+) -> tuple[bool, dict[str, Any] | None]:
+    """Return (should_pause, nearest_future_match) with anti-oscillation guard against auto-resume."""
+    now = now_utc or datetime.now(timezone.utc)
+    effective_hours = max(0.5, float(pause_hours))
+    if resume_before_enabled:
+        effective_hours = max(effective_hours, max(0.25, float(resume_before_hours)))
+
+    upcoming = extract_qualifying_upcoming_matches(raw_matches, now_utc=now, grace_past_minutes=30)
+    cutoff = now + timedelta(hours=effective_hours)
+    has_soon = any(m["start_dt"] <= cutoff for m in upcoming)
+    nearest_future = next((m for m in upcoming if m["start_dt"] > now), None)
+    return (not has_soon), nearest_future
 
 
 class UpcomingMatchResumeWatcher:
@@ -101,6 +127,16 @@ class UpcomingMatchResumeWatcher:
         self.state.next_upcoming_match_id = None
         self.state.next_upcoming_match_label = None
         self.state.next_upcoming_match_at = None
+
+    def set_next_upcoming_preview(self, match: dict[str, Any] | None) -> None:
+        if match is not None:
+            self.state.next_upcoming_match_id = match["match_id"]
+            self.state.next_upcoming_match_label = match["label"]
+            self.state.next_upcoming_match_at = match["start_iso"]
+        else:
+            self.state.next_upcoming_match_id = None
+            self.state.next_upcoming_match_label = None
+            self.state.next_upcoming_match_at = None
 
     async def snapshot_in_window_matches(self, session: Any, *, lead_hours: float) -> set[str]:
         """Record already-imminent DB matches when the operator manually pauses auto-scan."""

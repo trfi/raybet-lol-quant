@@ -13,6 +13,9 @@ export const MAX_CUSTOM_RESUME_HOURS = 720;
 export const MIN_BEFORE_MATCH_HOURS = 0.25;
 export const MAX_BEFORE_MATCH_HOURS = 48;
 export const DEFAULT_BEFORE_MATCH_HOURS = 3;
+export const MIN_NO_MATCH_PAUSE_HOURS = 0.5;
+export const MAX_NO_MATCH_PAUSE_HOURS = 168;
+export const DEFAULT_NO_MATCH_PAUSE_HOURS = 12;
 
 export function formatLeadHoursShort(hours: number): string {
   if (!Number.isFinite(hours) || hours <= 0) return '3g';

@@ -25,6 +25,8 @@ async def api_client(tmp_path: Path):
     old_resume = store.settings.scheduler_resume_at
     old_before_match_enabled = store.settings.scheduler_auto_resume_before_match_enabled
     old_before_match_hours = store.settings.scheduler_auto_resume_before_match_hours
+    old_no_match_pause_enabled = store.settings.scheduler_auto_pause_no_match_enabled
+    old_no_match_pause_hours = store.settings.scheduler_auto_pause_no_match_hours
     old_live = store.settings.allow_live_execution
     old_proxy_url = store.settings.proxy_url
     old_proxy_urls = list(store.settings.proxy_urls)
@@ -39,6 +41,8 @@ async def api_client(tmp_path: Path):
     store.settings.scheduler_resume_at = ""
     store.settings.scheduler_auto_resume_before_match_enabled = False
     store.settings.scheduler_auto_resume_before_match_hours = 3.0
+    store.settings.scheduler_auto_pause_no_match_enabled = False
+    store.settings.scheduler_auto_pause_no_match_hours = 12.0
     store.settings.allow_live_execution = False
     store.settings.proxy_url = ""
     store.settings.proxy_urls = []
@@ -59,6 +63,8 @@ async def api_client(tmp_path: Path):
     store.settings.scheduler_resume_at = old_resume
     store.settings.scheduler_auto_resume_before_match_enabled = old_before_match_enabled
     store.settings.scheduler_auto_resume_before_match_hours = old_before_match_hours
+    store.settings.scheduler_auto_pause_no_match_enabled = old_no_match_pause_enabled
+    store.settings.scheduler_auto_pause_no_match_hours = old_no_match_pause_hours
     store.settings.allow_live_execution = old_live
     store.settings.proxy_url = old_proxy_url
     store.settings.proxy_urls = old_proxy_urls
@@ -994,6 +1000,100 @@ async def test_shared_match_summaries_cache_and_new_match_handoff(api_client: As
         assert (await api_client.get("/api/config")).json()["scheduler_enabled"] is True
     finally:
         adapters_mod.clear_match_summaries_cache()
+        manager.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_auto_pause_no_upcoming_match_and_oscillation_guard(api_client: AsyncClient) -> None:
+    from types import SimpleNamespace
+
+    from backend.db.repository import load_runtime_settings
+    from backend.scheduler.pipeline import get_scheduler_manager
+    from backend.scheduler.upcoming_match_resume import (
+        get_upcoming_match_resume_watcher,
+        should_auto_pause_for_no_matches,
+    )
+
+    manager = get_scheduler_manager()
+    watcher = get_upcoming_match_resume_watcher()
+    watcher.reset_state()
+    manager.start()
+    try:
+        # 1. Validation bounds (0.5..168.0 hours)
+        assert (await api_client.patch("/api/config", json={"scheduler_auto_pause_no_match_hours": 0.2})).status_code == 422
+        assert (await api_client.patch("/api/config", json={"scheduler_auto_pause_no_match_hours": 200.0})).status_code == 422
+
+        now = datetime.now(timezone.utc)
+        showmatch = SimpleNamespace(
+            match_id="m_s", tournament_name="LOL Caster Cup", bo_type=3, bo_format="BO3",
+            team_home="A", team_away="B", start_time=now + timedelta(hours=1),
+        )
+        outright = SimpleNamespace(
+            match_id="m_o", tournament_name="Worlds", bo_type=0, bo_format="OUTRIGHT",
+            team_home="Winner", team_away="", start_time=now + timedelta(hours=1),
+        )
+        far_pro = SimpleNamespace(
+            match_id="m_far", tournament_name="LCK Spring", bo_type=3, bo_format="BO3",
+            team_home="T1", team_away="GEN", start_time=now + timedelta(hours=18),
+        )
+        delayed_pro = SimpleNamespace(
+            match_id="m_delay", tournament_name="LCK Spring", bo_type=3, bo_format="BO3",
+            team_home="HLE", team_away="DK", start_time=now - timedelta(minutes=10),
+        )
+        mid_pro = SimpleNamespace(
+            match_id="m_mid", tournament_name="LCK Spring", bo_type=3, bo_format="BO3",
+            team_home="KT", team_away="DRX", start_time=now + timedelta(hours=2, minutes=30),
+        )
+
+        # 2. Pure decision checks: showmatch/outright ignored, delayed match kept active, oscillation prevented
+        pause_far, nearest_far = should_auto_pause_for_no_matches([showmatch, outright, far_pro], pause_hours=12.0, now_utc=now)
+        assert pause_far is True
+        assert nearest_far is not None and nearest_far["label"] == "T1 vs GEN"
+
+        pause_delay, _ = should_auto_pause_for_no_matches([delayed_pro, far_pro], pause_hours=12.0, now_utc=now)
+        assert pause_delay is False
+
+        pause_osc, _ = should_auto_pause_for_no_matches(
+            [mid_pro], pause_hours=2.0, resume_before_enabled=True, resume_before_hours=3.0, now_utc=now
+        )
+        assert pause_osc is False
+
+        # 3. Pipeline auto-pause ignores manual trigger and unhealthy Raybet, pauses on healthy scheduled scan
+        cfg_resp = await api_client.patch(
+            "/api/config",
+            json={
+                "scheduler_enabled": True,
+                "scheduler_auto_pause_no_match_enabled": True,
+                "scheduler_auto_pause_no_match_hours": 12.0,
+                "scheduler_auto_resume_before_match_enabled": True,
+                "scheduler_auto_resume_before_match_hours": 3.0,
+            },
+        )
+        assert cfg_resp.status_code == 200
+        assert cfg_resp.json()["scheduler_auto_pause_no_match_enabled"] is True
+        assert cfg_resp.json()["scheduler_auto_pause_no_match_hours"] == 12.0
+
+        assert await manager.pipeline._maybe_auto_pause_no_match([far_pro], "healthy", "manual") is None
+        assert await manager.pipeline._maybe_auto_pause_no_match([far_pro], "offline", "scheduled") is None
+        assert (await api_client.get("/api/config")).json()["scheduler_enabled"] is True
+
+        note = await manager.pipeline._maybe_auto_pause_no_match([showmatch, outright, far_pro], "healthy", "scheduled")
+        assert note is not None and "12 giờ" in note
+
+        st = (await api_client.get("/api/system/status")).json()["scheduler"]
+        assert st["enabled"] is False
+        assert st["auto_pause_no_match_enabled"] is True
+        assert st["auto_pause_no_match_hours"] == 12.0
+        assert st["next_upcoming_match_label"] == "T1 vs GEN"
+        assert manager._scheduler is not None
+        assert manager._scheduler.get_job(manager._job_id) is None
+        assert manager._scheduler.get_job(manager._upcoming_resume_job_id) is not None
+
+        async with get_session() as session:
+            persisted = await load_runtime_settings(session)
+        assert persisted["scheduler_enabled"] is False
+        assert persisted["scheduler_auto_pause_no_match_enabled"] is True
+    finally:
         manager.shutdown()
 
 

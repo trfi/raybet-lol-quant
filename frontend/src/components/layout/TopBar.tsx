@@ -1,7 +1,12 @@
 import { useEffect, useState } from 'react';
 import type { BetMode, PipelineEvent, ProviderHealth, SystemStatusResponse } from '../../types/api';
 import { formatCountdown, formatK, formatShortTime, formatTimeVi, formatUsd } from '../../utils/format';
-import { DEFAULT_BEFORE_MATCH_HOURS, formatLeadHoursShort, formatLeadHoursVi } from '../../utils/schedule';
+import {
+  DEFAULT_BEFORE_MATCH_HOURS,
+  DEFAULT_NO_MATCH_PAUSE_HOURS,
+  formatLeadHoursShort,
+  formatLeadHoursVi,
+} from '../../utils/schedule';
 import { LogOutIcon, MenuIcon, RefreshIcon } from '../ui/icons';
 
 interface TopBarProps {
@@ -84,6 +89,8 @@ export function TopBar({
   const resumeAt = !schedulerEnabled ? (status?.scheduler.resume_at ?? null) : null;
   const beforeMatchEnabled = !schedulerEnabled && Boolean(status?.scheduler.auto_resume_before_match_enabled);
   const beforeMatchHours = status?.scheduler.auto_resume_before_match_hours ?? DEFAULT_BEFORE_MATCH_HOURS;
+  const noMatchPauseEnabled = schedulerEnabled && Boolean(status?.scheduler.auto_pause_no_match_enabled);
+  const noMatchPauseHours = status?.scheduler.auto_pause_no_match_hours ?? DEFAULT_NO_MATCH_PAUSE_HOURS;
   const nextUpcomingLabel = status?.scheduler.next_upcoming_match_label ?? null;
   const nextUpcomingAt = status?.scheduler.next_upcoming_match_at ?? null;
   const isRunning = scanning || status?.scheduler.running || false;
@@ -103,6 +110,7 @@ export function TopBar({
     ? [
         'Bấm để tạm dừng auto-scan',
         status?.scheduler.next_run_at ? `Lần tới ${formatShortTime(status.scheduler.next_run_at)}` : null,
+        noMatchPauseEnabled ? `Tự tắt nếu trống lịch ${formatLeadHoursVi(noMatchPauseHours)}` : null,
         status?.scheduler.last_run_at ? `Lần cuối ${formatShortTime(status.scheduler.last_run_at)}` : null,
       ]
         .filter(Boolean)

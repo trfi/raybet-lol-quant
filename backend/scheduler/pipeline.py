@@ -39,6 +39,7 @@ from backend.scheduler.new_match_watcher import get_new_match_watcher
 from backend.scheduler.upcoming_match_resume import (
     UPCOMING_MATCH_WATCH_INTERVAL_MINUTES,
     get_upcoming_match_resume_watcher,
+    should_auto_pause_for_no_matches,
 )
 from backend.scheduler.normalizer import (
     build_snapshots,
@@ -52,10 +53,15 @@ MAX_CONCURRENT_MATCH_ANALYSIS = 3
 
 
 class PreMatchPipeline:
-    def __init__(self, on_run_finished: Callable[[], Any] | None = None) -> None:
+    def __init__(
+        self,
+        on_run_finished: Callable[[], Any] | None = None,
+        on_auto_paused: Callable[[], Any] | None = None,
+    ) -> None:
         self._lock = asyncio.Lock()
         self.bus = get_event_bus()
         self._on_run_finished = on_run_finished
+        self._on_auto_paused = on_auto_paused
 
     async def run_once(
         self, trigger: str = "scheduled", force_refresh_stats: bool = False, include_props: bool = True
@@ -97,6 +103,50 @@ class PreMatchPipeline:
             cfg.bankroll_k = clamped
             async with get_session() as session:
                 await save_runtime_settings(session, store.persist_dict())
+
+    async def _maybe_auto_pause_no_match(
+        self,
+        raw_matches: list[Any],
+        rb_health_status: str,
+        trigger: str,
+    ) -> str | None:
+        if trigger == "manual" or rb_health_status != "healthy":
+            return None
+        store = get_config_store()
+        cfg = store.settings
+        if not cfg.scheduler_enabled or not bool(getattr(cfg, "scheduler_auto_pause_no_match_enabled", False)):
+            return None
+
+        pause_hours = max(0.5, float(getattr(cfg, "scheduler_auto_pause_no_match_hours", 12.0)))
+        resume_enabled = bool(getattr(cfg, "scheduler_auto_resume_before_match_enabled", False))
+        resume_hours = float(getattr(cfg, "scheduler_auto_resume_before_match_hours", 3.0))
+        should_pause, nearest = should_auto_pause_for_no_matches(
+            raw_matches,
+            pause_hours=pause_hours,
+            resume_before_enabled=resume_enabled,
+            resume_before_hours=resume_hours,
+        )
+        if not should_pause:
+            return None
+
+        cfg.scheduler_enabled = False
+        watcher = get_upcoming_match_resume_watcher()
+        watcher.reset_state()
+        watcher.set_next_upcoming_preview(nearest)
+        async with get_session() as session:
+            await save_runtime_settings(session, store.persist_dict())
+        if self._on_auto_paused is not None:
+            try:
+                self._on_auto_paused()
+            except Exception:
+                pass
+        elif _manager is not None:
+            try:
+                _manager.reschedule()
+            except Exception:
+                pass
+        hours_lbl = f"{pause_hours:g} giờ"
+        return f"Tự tạm dừng auto-scan (không có trận trong {hours_lbl} tới)"
 
     async def _execute(self, trigger: str, force_refresh_stats: bool, include_props: bool) -> dict[str, Any]:
         run_id = f"run_{datetime.now(timezone.utc).strftime('%Y%m%d_%H%M%S')}"
@@ -284,7 +334,10 @@ class PreMatchPipeline:
             if cfg.auto_bet_enabled:
                 await get_autobet_engine().evaluate_and_execute(manual_trigger=False)
 
+            pause_note = await self._maybe_auto_pause_no_match(raw_matches, rb_health.status, trigger)
             summary = f"Đã quét {matches_count} trận, {total_markets} kèo, {total_signals} tín hiệu"
+            if pause_note:
+                summary = f"{summary} · {pause_note}"
             self.bus.state.signals_generated = total_signals
             self.bus.state.last_run_at = iso_now()
             self.bus.state.last_run_summary = summary
@@ -403,7 +456,7 @@ async def run_daily_telegram_digest() -> bool:
 
 class SchedulerManager:
     def __init__(self) -> None:
-        self.pipeline = PreMatchPipeline(on_run_finished=self.sync_next_run_at)
+        self.pipeline = PreMatchPipeline(on_run_finished=self.sync_next_run_at, on_auto_paused=self.reschedule)
         self._scheduler: AsyncIOScheduler | None = None
         self._job_id = "prematch_lol_scan"
         self._resume_job_id = "prematch_lol_auto_resume"

@@ -4,12 +4,15 @@ import type { AppConfig } from '../../types/api';
 import { formatTimeVi, formatUntil } from '../../utils/format';
 import {
   DEFAULT_BEFORE_MATCH_HOURS,
+  DEFAULT_NO_MATCH_PAUSE_HOURS,
   formatLeadHoursVi,
   isoToLocalDateTimeInput,
   localDateTimeInputToIso,
   MAX_BEFORE_MATCH_HOURS,
   MAX_CUSTOM_RESUME_HOURS,
+  MAX_NO_MATCH_PAUSE_HOURS,
   MIN_BEFORE_MATCH_HOURS,
+  MIN_NO_MATCH_PAUSE_HOURS,
   minLocalDateTimeInput,
   offsetHoursToIso,
   RESUME_PRESETS,
@@ -32,6 +35,14 @@ export function SystemOpsPanel({ config, onConfigPatch }: SystemOpsPanelProps) {
   const autoSync = config.auto_sync_bankroll ?? false;
   const beforeMatchEnabled = config.scheduler_auto_resume_before_match_enabled ?? false;
   const beforeMatchHours = config.scheduler_auto_resume_before_match_hours ?? DEFAULT_BEFORE_MATCH_HOURS;
+  const noMatchPauseEnabled = config.scheduler_auto_pause_no_match_enabled ?? false;
+  const noMatchPauseHours = config.scheduler_auto_pause_no_match_hours ?? DEFAULT_NO_MATCH_PAUSE_HOURS;
+  const overlapWarning =
+    beforeMatchEnabled &&
+    noMatchPauseEnabled &&
+    Number.isFinite(beforeMatchHours) &&
+    Number.isFinite(noMatchPauseHours) &&
+    noMatchPauseHours <= beforeMatchHours;
   const resumeAt = config.scheduler_resume_at ?? null;
   const resumeInputValue = isoToLocalDateTimeInput(resumeAt);
   const resumeMs = resumeAt ? Date.parse(resumeAt) : Number.NaN;
@@ -236,17 +247,17 @@ export function SystemOpsPanel({ config, onConfigPatch }: SystemOpsPanelProps) {
               </p>
             )}
 
-            <div className="mt-4 border-t border-line pt-3">
-              <CheckRow
-                label="Tự bật lại khi phát hiện trận đấu sắp diễn ra"
-                hint="Khi auto-scan đang tạm dừng, kiểm tra danh sách trận LOL công khai mỗi 5 phút (không tốn AI) và tự bật lại kèm quét ngay khi có trận sắp đấu. Bỏ qua showmatch và kèo chung cuộc."
-                checked={beforeMatchEnabled}
-                onChange={(v) => onConfigPatch({ scheduler_auto_resume_before_match_enabled: v })}
-              />
-              <div className="mt-2 max-w-xs">
+            <div className="mt-4 grid grid-cols-1 gap-5 border-t border-line pt-3 md:grid-cols-2">
+              <div className="grid content-start gap-2">
+                <CheckRow
+                  label="Tự bật lại khi có trận sắp diễn ra"
+                  hint="Khi đang tạm dừng, kiểm tra danh sách trận LOL công khai mỗi 5 phút (không tốn AI) và tự bật lại kèm quét ngay. Bỏ qua showmatch và kèo chung cuộc."
+                  checked={beforeMatchEnabled}
+                  onChange={(v) => onConfigPatch({ scheduler_auto_resume_before_match_enabled: v })}
+                />
                 <NumberField
                   label="Bật trước giờ đấu (giờ)"
-                  hint="Mặc định 3 giờ (từ 0.25 đến 48 giờ). Dùng được cùng hẹn giờ cố định; điều kiện nào tới trước sẽ bật trước."
+                  hint="Mặc định 3 giờ (0.25 đến 48 giờ). Dùng chung được với hẹn giờ cố định."
                   min={MIN_BEFORE_MATCH_HOURS}
                   max={MAX_BEFORE_MATCH_HOURS}
                   step={0.5}
@@ -255,7 +266,33 @@ export function SystemOpsPanel({ config, onConfigPatch }: SystemOpsPanelProps) {
                   onChange={(v) => onConfigPatch({ scheduler_auto_resume_before_match_hours: v })}
                 />
               </div>
+
+              <div className="grid content-start gap-2">
+                <CheckRow
+                  label="Tự tắt khi không có trận sắp diễn ra"
+                  hint="Sau mỗi lượt quét định kỳ thành công, tự tạm dừng auto-scan nếu không có trận LOL chuyên nghiệp nào trong khoảng giờ tới."
+                  checked={noMatchPauseEnabled}
+                  onChange={(v) => onConfigPatch({ scheduler_auto_pause_no_match_enabled: v })}
+                />
+                <NumberField
+                  label="Tắt nếu trống lịch trong (giờ)"
+                  hint="Mặc định 12 giờ (0.5 đến 168 giờ). Không tự tắt khi Raybet lỗi hoặc khi bấm Quét ngay."
+                  min={MIN_NO_MATCH_PAUSE_HOURS}
+                  max={MAX_NO_MATCH_PAUSE_HOURS}
+                  step={1}
+                  disabled={!noMatchPauseEnabled}
+                  value={noMatchPauseHours}
+                  onChange={(v) => onConfigPatch({ scheduler_auto_pause_no_match_hours: v })}
+                />
+              </div>
             </div>
+
+            {overlapWarning && (
+              <p role="alert" className="m-0 mt-3 text-[13px] text-live-text">
+                Ngưỡng tự tắt ({formatLeadHoursVi(noMatchPauseHours)}) nên lớn hơn ngưỡng tự bật (
+                {formatLeadHoursVi(beforeMatchHours)}) để tránh bật tắt lặp lại. Hệ thống sẽ tự giữ ngưỡng tắt tối thiểu bằng ngưỡng bật.
+              </p>
+            )}
           </div>
         </div>
 

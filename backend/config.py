@@ -83,6 +83,12 @@ class Settings(BaseSettings):
     scheduler_auto_resume_before_match_hours: float = Field(
         default=3.0, alias="SCHEDULER_AUTO_RESUME_BEFORE_MATCH_HOURS"
     )
+    scheduler_auto_pause_no_match_enabled: bool = Field(
+        default=False, alias="SCHEDULER_AUTO_PAUSE_NO_MATCH_ENABLED"
+    )
+    scheduler_auto_pause_no_match_hours: float = Field(
+        default=12.0, alias="SCHEDULER_AUTO_PAUSE_NO_MATCH_HOURS"
+    )
     scan_interval_minutes: int = Field(default=5, alias="SCAN_INTERVAL_MINUTES")
 
     bankroll_k: float = Field(default=206.0, alias="BANKROLL_K")
@@ -236,6 +242,8 @@ PERSISTED_SETTING_KEYS: tuple[str, ...] = (
     "scheduler_resume_at",
     "scheduler_auto_resume_before_match_enabled",
     "scheduler_auto_resume_before_match_hours",
+    "scheduler_auto_pause_no_match_enabled",
+    "scheduler_auto_pause_no_match_hours",
     "bankroll_k",
     "kelly_fraction",
     "max_single_stake_k",
@@ -320,6 +328,8 @@ class RuntimeConfigStore:
             "scheduler_resume_at": s.scheduler_resume_at or None,
             "scheduler_auto_resume_before_match_enabled": s.scheduler_auto_resume_before_match_enabled,
             "scheduler_auto_resume_before_match_hours": s.scheduler_auto_resume_before_match_hours,
+            "scheduler_auto_pause_no_match_enabled": s.scheduler_auto_pause_no_match_enabled,
+            "scheduler_auto_pause_no_match_hours": s.scheduler_auto_pause_no_match_hours,
             "bankroll_k": s.bankroll_k,
             "kelly_fraction": s.kelly_fraction,
             "max_single_stake_k": s.max_single_stake_k,

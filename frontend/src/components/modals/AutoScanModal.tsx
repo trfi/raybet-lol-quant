@@ -3,12 +3,15 @@ import type { ConfigPatch, SchedulerStatus } from '../../types/api';
 import { formatShortTime, formatTimeVi, formatUntil } from '../../utils/format';
 import {
   DEFAULT_BEFORE_MATCH_HOURS,
+  DEFAULT_NO_MATCH_PAUSE_HOURS,
   formatLeadHoursVi,
   isoToLocalDateTimeInput,
   localDateTimeInputToIso,
   MAX_BEFORE_MATCH_HOURS,
   MAX_CUSTOM_RESUME_HOURS,
+  MAX_NO_MATCH_PAUSE_HOURS,
   MIN_BEFORE_MATCH_HOURS,
+  MIN_NO_MATCH_PAUSE_HOURS,
   minLocalDateTimeInput,
   offsetHoursToLocalInput,
   RESUME_PRESETS,
@@ -29,17 +32,22 @@ export function AutoScanModal({ open, scheduler, busy, onClose, onUpdate }: Auto
   const inputId = useId();
   const customHoursId = useId();
   const beforeMatchHoursId = useId();
+  const noMatchPauseHoursId = useId();
   const [dateTimeValue, setDateTimeValue] = useState('');
   const [activePreset, setActivePreset] = useState<number | null>(null);
   const [customHours, setCustomHours] = useState('');
   const [beforeMatchEnabled, setBeforeMatchEnabled] = useState(false);
   const [beforeMatchHoursInput, setBeforeMatchHoursInput] = useState(String(DEFAULT_BEFORE_MATCH_HOURS));
+  const [noMatchPauseEnabled, setNoMatchPauseEnabled] = useState(false);
+  const [noMatchPauseHoursInput, setNoMatchPauseHoursInput] = useState(String(DEFAULT_NO_MATCH_PAUSE_HOURS));
   const [error, setError] = useState<string | null>(null);
 
   const isEnabled = scheduler?.enabled ?? false;
   const activeResumeAt = scheduler?.resume_at ?? null;
   const savedBeforeMatchEnabled = Boolean(scheduler?.auto_resume_before_match_enabled);
   const savedBeforeMatchHours = scheduler?.auto_resume_before_match_hours ?? DEFAULT_BEFORE_MATCH_HOURS;
+  const savedNoMatchPauseEnabled = Boolean(scheduler?.auto_pause_no_match_enabled);
+  const savedNoMatchPauseHours = scheduler?.auto_pause_no_match_hours ?? DEFAULT_NO_MATCH_PAUSE_HOURS;
   const nextUpcomingLabel = scheduler?.next_upcoming_match_label ?? null;
   const nextUpcomingAt = scheduler?.next_upcoming_match_at ?? null;
 
@@ -50,20 +58,33 @@ export function AutoScanModal({ open, scheduler, busy, onClose, onUpdate }: Auto
     setCustomHours('');
     setBeforeMatchEnabled(savedBeforeMatchEnabled);
     setBeforeMatchHoursInput(String(savedBeforeMatchHours));
+    setNoMatchPauseEnabled(savedNoMatchPauseEnabled);
+    setNoMatchPauseHoursInput(String(savedNoMatchPauseHours));
     setError(null);
-  }, [open, activeResumeAt, savedBeforeMatchEnabled, savedBeforeMatchHours]);
+  }, [
+    open,
+    activeResumeAt,
+    savedBeforeMatchEnabled,
+    savedBeforeMatchHours,
+    savedNoMatchPauseEnabled,
+    savedNoMatchPauseHours,
+  ]);
 
   const parsedIso = localDateTimeInputToIso(dateTimeValue);
   const minInput = minLocalDateTimeInput();
   const customHoursNum = Number(customHours);
   const customActive = customHours.trim() !== '' && Number.isFinite(customHoursNum) && customHoursNum > 0;
   const parsedBeforeMatchHours = Number(beforeMatchHoursInput);
+  const parsedNoMatchPauseHours = Number(noMatchPauseHoursInput);
 
   const dateTimeDirty = dateTimeValue !== isoToLocalDateTimeInput(activeResumeAt);
   const beforeMatchDirty =
     beforeMatchEnabled !== savedBeforeMatchEnabled ||
     (beforeMatchEnabled && parsedBeforeMatchHours !== savedBeforeMatchHours);
-  const canSave = Boolean(dateTimeValue) || beforeMatchDirty;
+  const noMatchPauseDirty =
+    noMatchPauseEnabled !== savedNoMatchPauseEnabled ||
+    (noMatchPauseEnabled && parsedNoMatchPauseHours !== savedNoMatchPauseHours);
+  const canSave = Boolean(dateTimeValue) || beforeMatchDirty || noMatchPauseDirty;
 
   const applyPreset = (hours: number) => {
     setDateTimeValue(offsetHoursToLocalInput(hours));
@@ -113,7 +134,7 @@ export function AutoScanModal({ open, scheduler, busy, onClose, onUpdate }: Auto
     const patch: ConfigPatch = {};
     const notices: string[] = [];
 
-    if (dateTimeValue && (dateTimeDirty || !beforeMatchDirty)) {
+    if (dateTimeValue && (dateTimeDirty || (!beforeMatchDirty && !noMatchPauseDirty))) {
       if (!parsedIso) {
         setError('Vui lòng chọn thời điểm tự bật lại hợp lệ.');
         return;
@@ -146,6 +167,25 @@ export function AutoScanModal({ open, scheduler, busy, onClose, onUpdate }: Auto
       } else {
         patch.scheduler_auto_resume_before_match_enabled = false;
         notices.push('đã tắt tự bật trước trận');
+      }
+    }
+
+    if (noMatchPauseDirty) {
+      if (noMatchPauseEnabled) {
+        if (
+          !Number.isFinite(parsedNoMatchPauseHours) ||
+          parsedNoMatchPauseHours < MIN_NO_MATCH_PAUSE_HOURS ||
+          parsedNoMatchPauseHours > MAX_NO_MATCH_PAUSE_HOURS
+        ) {
+          setError(`Số giờ trống lịch để tự tắt phải từ ${MIN_NO_MATCH_PAUSE_HOURS} đến ${MAX_NO_MATCH_PAUSE_HOURS} giờ.`);
+          return;
+        }
+        patch.scheduler_auto_pause_no_match_enabled = true;
+        patch.scheduler_auto_pause_no_match_hours = parsedNoMatchPauseHours;
+        notices.push(`tự tắt nếu trống lịch ${formatLeadHoursVi(parsedNoMatchPauseHours)}`);
+      } else {
+        patch.scheduler_auto_pause_no_match_enabled = false;
+        notices.push('đã tắt tự dừng khi trống lịch');
       }
     }
 
@@ -323,7 +363,7 @@ export function AutoScanModal({ open, scheduler, busy, onClose, onUpdate }: Auto
         <div className="grid gap-2.5 border-t border-line pt-3.5">
           <CheckRow
             label="Tự bật khi có trận sắp diễn ra"
-            hint="Kiểm tra lịch trận LOL công khai mỗi 5 phút (không tốn AI). Bỏ qua showmatch và kèo chung cuộc."
+            hint="Kiểm tra lịch trận LOL công khai mỗi 5 phút. Bỏ qua showmatch và kèo chung cuộc."
             checked={beforeMatchEnabled}
             disabled={busy}
             onChange={(v) => {
@@ -346,6 +386,39 @@ export function AutoScanModal({ open, scheduler, busy, onClose, onUpdate }: Auto
               value={beforeMatchHoursInput}
               onChange={(e) => {
                 setBeforeMatchHoursInput(e.target.value);
+                setError(null);
+              }}
+              className={`num ${inputCls} !w-28`}
+            />
+          </div>
+        </div>
+
+        <div className="grid gap-2.5 border-t border-line pt-3.5">
+          <CheckRow
+            label="Tự tắt khi không có trận sắp diễn ra"
+            hint="Sau lượt quét định kỳ thành công, tự dừng auto-scan nếu trống lịch LOL chuyên nghiệp."
+            checked={noMatchPauseEnabled}
+            disabled={busy}
+            onChange={(v) => {
+              setNoMatchPauseEnabled(v);
+              setError(null);
+            }}
+          />
+          <div className="flex flex-wrap items-center justify-between gap-2 pl-8">
+            <label htmlFor={noMatchPauseHoursId} className="text-[13.5px] text-muted">
+              Tắt nếu trống lịch (giờ)
+            </label>
+            <input
+              id={noMatchPauseHoursId}
+              type="number"
+              inputMode="decimal"
+              min={MIN_NO_MATCH_PAUSE_HOURS}
+              max={MAX_NO_MATCH_PAUSE_HOURS}
+              step={1}
+              disabled={busy || !noMatchPauseEnabled}
+              value={noMatchPauseHoursInput}
+              onChange={(e) => {
+                setNoMatchPauseHoursInput(e.target.value);
                 setError(null);
               }}
               className={`num ${inputCls} !w-28`}

@@ -22,6 +22,8 @@ class ConfigPatchRequest(BaseModel):
     scheduler_resume_at: str | None = None
     scheduler_auto_resume_before_match_enabled: bool | None = None
     scheduler_auto_resume_before_match_hours: float | None = Field(default=None, ge=0.25, le=48.0)
+    scheduler_auto_pause_no_match_enabled: bool | None = None
+    scheduler_auto_pause_no_match_hours: float | None = Field(default=None, ge=0.5, le=168.0)
     bankroll_k: float | None = Field(default=None, gt=0)
     kelly_fraction: float | None = Field(default=None, ge=0.05, le=1.0)
     max_single_stake_k: float | None = Field(default=None, gt=0)

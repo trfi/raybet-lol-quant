@@ -118,15 +118,21 @@ export function SettingsTab({ section, status, autoBetStatus, refreshTick, onCon
   const liveSchedulerResumeAt = status?.scheduler.resume_at ?? null;
   const liveBeforeMatchEnabled = status?.scheduler.auto_resume_before_match_enabled;
   const liveBeforeMatchHours = status?.scheduler.auto_resume_before_match_hours;
+  const liveNoMatchPauseEnabled = status?.scheduler.auto_pause_no_match_enabled;
+  const liveNoMatchPauseHours = status?.scheduler.auto_pause_no_match_hours;
   useEffect(() => {
     if (liveSchedulerEnabled === undefined || !saved) return;
     const nextBeforeEnabled = liveBeforeMatchEnabled ?? saved.scheduler_auto_resume_before_match_enabled;
     const nextBeforeHours = liveBeforeMatchHours ?? saved.scheduler_auto_resume_before_match_hours;
+    const nextNoMatchEnabled = liveNoMatchPauseEnabled ?? saved.scheduler_auto_pause_no_match_enabled;
+    const nextNoMatchHours = liveNoMatchPauseHours ?? saved.scheduler_auto_pause_no_match_hours;
     if (
       saved.scheduler_enabled === liveSchedulerEnabled &&
       (saved.scheduler_resume_at ?? null) === liveSchedulerResumeAt &&
       saved.scheduler_auto_resume_before_match_enabled === nextBeforeEnabled &&
-      saved.scheduler_auto_resume_before_match_hours === nextBeforeHours
+      saved.scheduler_auto_resume_before_match_hours === nextBeforeHours &&
+      saved.scheduler_auto_pause_no_match_enabled === nextNoMatchEnabled &&
+      saved.scheduler_auto_pause_no_match_hours === nextNoMatchHours
     ) {
       return;
     }
@@ -134,12 +140,16 @@ export function SettingsTab({ section, status, autoBetStatus, refreshTick, onCon
     const prevResume = saved.scheduler_resume_at ?? null;
     const prevBeforeEnabled = saved.scheduler_auto_resume_before_match_enabled;
     const prevBeforeHours = saved.scheduler_auto_resume_before_match_hours;
+    const prevNoMatchEnabled = saved.scheduler_auto_pause_no_match_enabled;
+    const prevNoMatchHours = saved.scheduler_auto_pause_no_match_hours;
     setSaved({
       ...saved,
       scheduler_enabled: liveSchedulerEnabled,
       scheduler_resume_at: liveSchedulerResumeAt,
       scheduler_auto_resume_before_match_enabled: nextBeforeEnabled,
       scheduler_auto_resume_before_match_hours: nextBeforeHours,
+      scheduler_auto_pause_no_match_enabled: nextNoMatchEnabled,
+      scheduler_auto_pause_no_match_hours: nextNoMatchHours,
     });
     setConfig((prev) => {
       if (!prev) return prev;
@@ -156,9 +166,25 @@ export function SettingsTab({ section, status, autoBetStatus, refreshTick, onCon
           prev.scheduler_auto_resume_before_match_hours === prevBeforeHours
             ? nextBeforeHours
             : prev.scheduler_auto_resume_before_match_hours,
+        scheduler_auto_pause_no_match_enabled:
+          prev.scheduler_auto_pause_no_match_enabled === prevNoMatchEnabled
+            ? nextNoMatchEnabled
+            : prev.scheduler_auto_pause_no_match_enabled,
+        scheduler_auto_pause_no_match_hours:
+          prev.scheduler_auto_pause_no_match_hours === prevNoMatchHours
+            ? nextNoMatchHours
+            : prev.scheduler_auto_pause_no_match_hours,
       };
     });
-  }, [liveSchedulerEnabled, liveSchedulerResumeAt, liveBeforeMatchEnabled, liveBeforeMatchHours, saved]);
+  }, [
+    liveSchedulerEnabled,
+    liveSchedulerResumeAt,
+    liveBeforeMatchEnabled,
+    liveBeforeMatchHours,
+    liveNoMatchPauseEnabled,
+    liveNoMatchPauseHours,
+    saved,
+  ]);
 
   const dirtyKeys = useMemo(() => (config && saved ? changedKeys(config, saved) : []), [config, saved]);
   const dirtyCount = dirtyKeys.length;
