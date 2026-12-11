@@ -1,7 +1,6 @@
-"""Async Telegram Bot alert client, Daily Digest, and authorized 2-way command poller."""
+"""Async Telegram Bot alert client and Daily Digest (2-way poller lives in commands.py)."""
 from __future__ import annotations
 
-import asyncio
 from datetime import datetime, timedelta, timezone
 import html
 import time
@@ -394,224 +393,7 @@ class TelegramNotifier:
         return ok
 
 
-class TelegramCommandPoller:
-    """Authorized 2-way Telegram Bot command poller (/status, /pnl, /bets, /pause, /resume)."""
-
-    def __init__(self, notifier: TelegramNotifier | None = None) -> None:
-        self._notifier = notifier or get_telegram_notifier()
-        self._task: asyncio.Task[None] | None = None
-        self._stop_event = asyncio.Event()
-        self._offset: int = 0
-
-    @property
-    def is_running(self) -> bool:
-        return self._task is not None and not self._task.done()
-
-    def start(self) -> bool:
-        if self.is_running:
-            return True
-        cfg = get_config_store().settings
-        if not (
-            cfg.telegram_enabled
-            and bool(getattr(cfg, "telegram_commands_enabled", False))
-            and (cfg.telegram_bot_token or "").strip()
-            and (cfg.telegram_chat_id or "").strip()
-        ):
-            return False
-        self._stop_event = asyncio.Event()
-        self._task = asyncio.create_task(self._poll_loop(), name="telegram-command-poller")
-        return True
-
-    async def stop(self) -> None:
-        self._stop_event.set()
-        if self._task is not None:
-            self._task.cancel()
-            try:
-                await self._task
-            except (asyncio.CancelledError, Exception):
-                pass
-            self._task = None
-
-    async def _get_updates(self, token: str, params: dict[str, Any]) -> list[dict[str, Any]] | None:
-        store = get_config_store()
-        pool = get_proxy_pool()
-        proxies: list[str | None] = store.effective_proxies() or [None]
-        url = f"{TELEGRAM_API_BASE}/bot{token}/getUpdates"
-        for current_proxy in proxies:
-            try:
-                async with httpx.AsyncClient(proxy=current_proxy, timeout=30.0) as client:
-                    resp = await client.get(url, params=params)
-                if resp.status_code == 407:
-                    raise httpx.ProxyError("HTTP 407 Proxy Authentication Required")
-                if current_proxy:
-                    pool.report_success(current_proxy)
-                if resp.status_code == 200:
-                    data = resp.json()
-                    return list(data.get("result") or [])
-                return None
-            except asyncio.CancelledError:
-                raise
-            except Exception as exc:
-                if current_proxy and is_proxy_error(exc):
-                    pool.report_failure(current_proxy, type(exc).__name__)
-                    continue
-                return None
-        return None
-
-    async def _poll_loop(self) -> None:
-        while not self._stop_event.is_set():
-            store = get_config_store()
-            cfg = store.settings
-            token = (cfg.telegram_bot_token or "").strip()
-            chat_id = (cfg.telegram_chat_id or "").strip()
-            if not (cfg.telegram_enabled and bool(getattr(cfg, "telegram_commands_enabled", False)) and token and chat_id):
-                await self._sleep_cancelable(10.0)
-                continue
-
-            params: dict[str, Any] = {"timeout": 20, "allowed_updates": ["message"]}
-            if self._offset > 0:
-                params["offset"] = self._offset
-
-            try:
-                updates = await self._get_updates(token, params)
-                if updates is not None:
-                    for upd in updates:
-                        uid = int(upd.get("update_id") or 0)
-                        if uid >= self._offset:
-                            self._offset = uid + 1
-                        reply = await self.handle_command_update(upd)
-                        if reply:
-                            await self._notifier.send_message(reply, force=True, chat_id_override=chat_id)
-                else:
-                    await self._sleep_cancelable(5.0)
-            except asyncio.CancelledError:
-                raise
-            except Exception:
-                await self._sleep_cancelable(5.0)
-
-    async def _sleep_cancelable(self, seconds: float) -> None:
-        try:
-            await asyncio.wait_for(self._stop_event.wait(), timeout=seconds)
-        except asyncio.TimeoutError:
-            pass
-
-    async def handle_command_update(self, update: dict[str, Any]) -> str | None:
-        """Validate sender chat_id strictly against configured telegram_chat_id and execute command."""
-        cfg = get_config_store().settings
-        allowed_chat = (cfg.telegram_chat_id or "").strip()
-        if not allowed_chat:
-            return None
-
-        msg = update.get("message")
-        if not isinstance(msg, dict):
-            return None
-        chat = msg.get("chat") if isinstance(msg.get("chat"), dict) else {}
-        sender_chat_id = str(chat.get("id") if chat.get("id") is not None else "").strip()
-        if not sender_chat_id or sender_chat_id != allowed_chat:
-            return None
-
-        raw_text = str(msg.get("text") or "").strip()
-        if not raw_text.startswith("/"):
-            return None
-        cmd = raw_text.split()[0].split("@")[0].lower()
-
-        if cmd == "/status":
-            return await self._cmd_status()
-        if cmd == "/pnl":
-            return await self._cmd_pnl()
-        if cmd == "/bets":
-            return await self._cmd_bets()
-        if cmd == "/pause":
-            return await self._cmd_set_autobet(False)
-        if cmd == "/resume":
-            return await self._cmd_set_autobet(True)
-        return None
-
-    async def _cmd_status(self) -> str:
-        from backend.autobet.locks import compute_daily_risk_state
-        from backend.db.engine import get_session
-        from backend.db.repository import list_matches, list_predictions
-        from backend.scheduler.events import get_event_bus
-
-        cfg = get_config_store().settings
-        state = get_event_bus().state
-        async with get_session() as session:
-            risk = await compute_daily_risk_state(session, mode=cfg.auto_bet_mode)
-            matches = await list_matches(session, status="pre_match")
-            preds = await list_predictions(session, min_win_prob=0.0, min_ev_pct=-100.0, include_skip=False, limit=200)
-
-        bal = state.account_balance_k if state.account_balance_k is not None else cfg.bankroll_k
-        sess_lbl = "✅ Hợp lệ" if state.account_session_valid else ("⚠️ Chưa rõ" if state.account_session_valid is None else "🚨 Hết hạn")
-        return (
-            "📡 <b>[TRẠNG THÁI HỆ THỐNG]</b>\n"
-            f"• Auto-Bet: <b>{'BẬT' if cfg.auto_bet_enabled else 'TẮT'}</b> ({risk.mode.upper()})\n"
-            f"• Phiên Raybet: <b>{sess_lbl}</b> | Số dư: <b>{bal:.1f} K</b>\n"
-            f"• Trận sắp đấu: <b>{len(matches)}</b> | Tín hiệu hoạt động: <b>{len(preds)}</b>\n"
-            f"• Vốn hôm nay: <b>{risk.today_staked_k:g} / {risk.daily_max_stake_k:g} K</b> | Lãi/Lỗ: <b>{risk.today_realized_pnl_k:+.1f} K</b>"
-        )
-
-    async def _cmd_pnl(self) -> str:
-        from backend.app.services.usage_service import get_ai_usage_summary
-        from backend.autobet.locks import compute_daily_risk_state
-        from backend.db.engine import get_session
-        from backend.db.repository import list_bets
-
-        cfg = get_config_store().settings
-        mode = (cfg.auto_bet_mode or "dry_run").strip().lower()
-        async with get_session() as session:
-            risk = await compute_daily_risk_state(session, mode=mode)
-            rows = await list_bets(session, mode=mode, status="all", limit=500)
-            usage = await get_ai_usage_summary(session)
-
-        active = [r for r in rows if r.status != "cancelled"]
-        won = sum(1 for r in active if r.status == "won")
-        lost = sum(1 for r in active if r.status == "lost")
-        decided = won + lost
-        hit_rate = (won / decided * 100.0) if decided > 0 else 0.0
-        total_pnl = sum(float(r.profit_k or 0.0) for r in active)
-        clvs = [float(r.clv_pct) for r in active if getattr(r, "clv_pct", None) is not None]
-        clv_str = f"{sum(clvs) / len(clvs):+.2f}% ({len(clvs)} mẫu)" if clvs else "N/A"
-        return (
-            f"💰 <b>[BÁO CÁO P&amp;L — {mode.upper()}]</b>\n"
-            f"• Hôm nay ({risk.today_date_vn}): <b>{risk.today_realized_pnl_k:+.2f} K</b> ({risk.today_auto_bets_count} đơn)\n"
-            f"• Tổng tích lũy: <b>{total_pnl:+.2f} K</b> | Winrate: <b>{hit_rate:.1f}%</b> ({won}W-{lost}L)\n"
-            f"• CLV trung bình: <b>{clv_str}</b>\n"
-            f"• Chi phí AI (24h): <b>${float(usage.get('last_24h_cost_usd') or 0.0):.4f}</b>"
-        )
-
-    async def _cmd_bets(self) -> str:
-        from backend.db.engine import get_session
-        from backend.db.repository import list_bets
-
-        async with get_session() as session:
-            pending = await list_bets(session, mode="all", status="pending", limit=10)
-
-        if not pending:
-            return "📋 <b>[ĐƠN ĐANG CHỜ]</b>\n• Hiện không có đơn cược nào đang chờ kết quả."
-        lines = [f"📋 <b>[ĐƠN ĐANG CHỜ ({len(pending)})]</b>"]
-        for b in pending[:10]:
-            badge = "LIVE" if b.mode == "live" else "DRY"
-            lines.append(
-                f"• [{badge}] <b>{html.escape(b.match_label)}</b> — {html.escape(b.selection_name_vi)} "
-                f"@ <b>{b.executed_odds:.2f}</b> ({b.stake_k:g} K)"
-            )
-        return "\n".join(lines)
-
-    async def _cmd_set_autobet(self, enabled: bool) -> str:
-        from backend.db.engine import get_session
-        from backend.db.repository import save_runtime_settings
-
-        store = get_config_store()
-        store.settings.auto_bet_enabled = enabled
-        async with get_session() as session:
-            await save_runtime_settings(session, store.persist_dict())
-        if enabled:
-            return "▶️ <b>[AUTO-BET]</b> Đã <b>BẬT LẠI</b> Auto-Bet và lưu cấu hình."
-        return "⏸️ <b>[AUTO-BET]</b> Đã <b>TẠM DỪNG</b> Auto-Bet và lưu cấu hình."
-
-
 _notifier: TelegramNotifier | None = None
-_command_poller: TelegramCommandPoller | None = None
 
 
 def get_telegram_notifier() -> TelegramNotifier:
@@ -621,8 +403,19 @@ def get_telegram_notifier() -> TelegramNotifier:
     return _notifier
 
 
-def get_telegram_command_poller() -> TelegramCommandPoller:
-    global _command_poller
-    if _command_poller is None:
-        _command_poller = TelegramCommandPoller(get_telegram_notifier())
-    return _command_poller
+def __getattr__(name: str) -> Any:
+    if name in {"TELEGRAM_BOT_COMMANDS", "TelegramCommandPoller", "get_telegram_command_poller"}:
+        from backend.notifications import commands
+
+        return getattr(commands, name)
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
+
+__all__ = [
+    "TELEGRAM_API_BASE",
+    "TELEGRAM_BOT_COMMANDS",
+    "TelegramCommandPoller",
+    "TelegramNotifier",
+    "get_telegram_command_poller",
+    "get_telegram_notifier",
+]

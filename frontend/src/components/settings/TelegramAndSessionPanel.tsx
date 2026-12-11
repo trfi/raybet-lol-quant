@@ -111,12 +111,17 @@ export function TelegramAndSessionPanel({
     }
   };
 
-  const notify: { key: keyof AppConfig; label: string; fallback: boolean }[] = [
+  const notify: { key: keyof AppConfig; label: string; hint?: string; fallback: boolean }[] = [
     { key: 'telegram_notify_on_expiry', label: 'Khi phiên Raybet hết hạn hoặc dính CAPTCHA', fallback: false },
     { key: 'telegram_notify_on_bet', label: 'Mỗi khi Auto-Bet đặt đơn (Dry-Run hoặc LIVE)', fallback: false },
     { key: 'telegram_notify_on_risk', label: 'Khi chạm stop-loss hoặc trần vốn ngày', fallback: false },
     { key: 'telegram_daily_digest_enabled', label: 'Tổng kết ngày lúc 23:55 (P&L, hit rate, CLV, chi phí AI)', fallback: true },
-    { key: 'telegram_commands_enabled', label: 'Nhận lệnh /status, /pnl, /bets, /pause, /resume', fallback: false },
+    {
+      key: 'telegram_commands_enabled',
+      label: 'Bật điều khiển 2 chiều qua lệnh Telegram (tự đăng ký menu /)',
+      hint: 'Hỗ trợ /help, /status, /signals, /matches, /bets, /pnl, /health, /checknew, /watch, /scan, /autoscan, /pause, /resume.',
+      fallback: false,
+    },
   ];
 
   const watcherInterval = Number(config.new_match_scan_interval_minutes ?? 10);
@@ -165,6 +170,7 @@ export function TelegramAndSessionPanel({
             <CheckRow
               key={n.key}
               label={n.label}
+              hint={n.hint}
               checked={Boolean(config[n.key] ?? n.fallback)}
               onChange={(v) => onConfigPatch({ [n.key]: v })}
             />
