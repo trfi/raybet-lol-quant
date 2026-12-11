@@ -21,6 +21,8 @@ import type {
   LlmProviderTestResponse,
   MatchDetailResponse,
   MatchesResponse,
+  NewMatchWatcherCheckResponse,
+  NewMatchWatcherStatus,
   PipelineEvent,
   ProviderName,
   ProxyPoolResetResponse,
@@ -312,6 +314,11 @@ export const api = {
   runAutoBet: () => requestJson<AutoBetStatusResponse>('/api/autobet/run', { method: 'POST' }),
 
   testTelegram: () => requestJson<TelegramTestResponse>('/api/notifications/telegram/test', { method: 'POST' }),
+
+  getNewMatchWatcherStatus: () => requestJson<NewMatchWatcherStatus>('/api/notifications/new-matches/status'),
+
+  checkNewMatchesNow: () =>
+    requestJson<NewMatchWatcherCheckResponse>('/api/notifications/new-matches/check', { method: 'POST' }),
 
   getSignals: (params: {
     min_win_prob?: number;

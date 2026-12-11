@@ -228,3 +228,19 @@ class AutoBetDecisionRecord(Base):
     outcome: Mapped[str] = mapped_column(String(32), default="skipped")
     reason_vi: Mapped[str] = mapped_column(Text, default="")
     correlation_group: Mapped[str] = mapped_column(String(64), default="")
+
+
+class NewMatchWatcherRecord(Base):
+    __tablename__ = "new_match_watcher_seen"
+    __table_args__ = (
+        Index("ix_new_match_watcher_first_seen", "first_seen_at"),
+    )
+
+    match_id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    tournament_name: Mapped[str] = mapped_column(String(256), default="")
+    team_home: Mapped[str] = mapped_column(String(128), default="")
+    team_away: Mapped[str] = mapped_column(String(128), default="")
+    bo_format: Mapped[str] = mapped_column(String(16), default="BO3")
+    start_time: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    first_seen_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    notified_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)

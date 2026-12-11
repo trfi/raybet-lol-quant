@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+from datetime import datetime, timedelta, timezone
 import html
 import time
 from typing import Any
@@ -15,6 +16,27 @@ TELEGRAM_API_BASE = "https://api.telegram.org"
 SESSION_EXPIRY_COOLDOWN_SEC = 30 * 60
 RISK_ALERT_COOLDOWN_SEC = 60 * 60
 STEAM_ALERT_COOLDOWN_SEC = 30 * 60
+_VN_TZ = timezone(timedelta(hours=7))
+_MAX_TELEGRAM_TEXT_LEN = 3800
+
+
+def _format_vn_start_time(raw: datetime | str | None) -> str:
+    if raw is None:
+        return "Chưa rõ giờ"
+    dt: datetime | None
+    if isinstance(raw, datetime):
+        dt = raw
+    else:
+        text = str(raw).strip()
+        if not text:
+            return "Chưa rõ giờ"
+        try:
+            dt = datetime.fromisoformat(text.replace("Z", "+00:00"))
+        except ValueError:
+            return text
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=timezone.utc)
+    return dt.astimezone(_VN_TZ).strftime("%H:%M %d/%m")
 
 
 class TelegramNotifier:
@@ -275,6 +297,69 @@ class TelegramNotifier:
 
         ok, _ = await self.send_message("\n".join(lines))
         return ok
+
+    async def notify_new_matches(
+        self,
+        matches: list[dict[str, Any]],
+        *,
+        force: bool = False,
+    ) -> tuple[bool, str]:
+        cfg = get_config_store().settings
+        if not matches:
+            return False, "Không có trận mới để gửi"
+        if not force and not (cfg.telegram_enabled and bool(getattr(cfg, "telegram_notify_new_matches", False))):
+            return False, "Thông báo trận mới qua Telegram đang tắt"
+
+        entry_blocks: list[str] = []
+        for m in matches:
+            home = html.escape(str(m.get("team_home") or "TBD"))
+            away = html.escape(str(m.get("team_away") or "TBD"))
+            bo = html.escape(str(m.get("bo_format") or "BO3"))
+            tour = html.escape(str(m.get("tournament_name") or "Giải đấu LOL"))
+            time_vn = html.escape(_format_vn_start_time(m.get("start_time")))
+            home_odds = m.get("home_odds")
+            away_odds = m.get("away_odds")
+            odds_part = ""
+            if (
+                isinstance(home_odds, (int, float))
+                and isinstance(away_odds, (int, float))
+                and home_odds > 1.0
+                and away_odds > 1.0
+            ):
+                odds_part = f" · Odds: <b>{home_odds:.2f} / {away_odds:.2f}</b>"
+            entry_blocks.append(
+                f"• <b>{home} vs {away}</b> ({bo})\n"
+                f"  Giải: {tour} · Giờ: <b>{time_vn}</b> (UTC+7){odds_part}"
+            )
+
+        total = len(entry_blocks)
+        chunks: list[list[str]] = []
+        current: list[str] = []
+        current_len = 0
+        header_budget = 96
+        for block in entry_blocks:
+            add_len = len(block) + 1
+            if current and current_len + add_len + header_budget > _MAX_TELEGRAM_TEXT_LEN:
+                chunks.append(current)
+                current = [block]
+                current_len = len(block)
+            else:
+                current.append(block)
+                current_len += add_len
+        if current:
+            chunks.append(current)
+
+        chunk_count = len(chunks)
+        last_msg = "Đã gửi thông báo trận mới qua Telegram"
+        for idx, chunk in enumerate(chunks, start=1):
+            suffix = f" ({idx}/{chunk_count})" if chunk_count > 1 else ""
+            header = f"🆕 <b>[TRẬN LOL MỚI] Phát hiện {total} trận đấu mới{suffix}</b>"
+            text = "\n".join([header, *chunk])
+            ok, msg = await self.send_message(text, force=force)
+            last_msg = msg
+            if not ok:
+                return False, msg
+        return True, last_msg
 
     async def send_daily_digest(self, summary: dict[str, Any]) -> bool:
         cfg = get_config_store().settings

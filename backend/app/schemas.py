@@ -55,6 +55,8 @@ class ConfigPatchRequest(BaseModel):
     telegram_notify_on_bet: bool | None = None
     telegram_notify_on_expiry: bool | None = None
     telegram_notify_on_risk: bool | None = None
+    telegram_notify_new_matches: bool | None = None
+    new_match_scan_interval_minutes: int | None = Field(default=None, ge=1, le=120)
     telegram_daily_digest_enabled: bool | None = None
     telegram_commands_enabled: bool | None = None
     socketcluster_enabled: bool | None = None

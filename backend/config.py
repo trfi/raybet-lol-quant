@@ -117,6 +117,8 @@ class Settings(BaseSettings):
     telegram_notify_on_bet: bool = Field(default=True, alias="TELEGRAM_NOTIFY_ON_BET")
     telegram_notify_on_expiry: bool = Field(default=True, alias="TELEGRAM_NOTIFY_ON_EXPIRY")
     telegram_notify_on_risk: bool = Field(default=True, alias="TELEGRAM_NOTIFY_ON_RISK")
+    telegram_notify_new_matches: bool = Field(default=False, alias="TELEGRAM_NOTIFY_NEW_MATCHES")
+    new_match_scan_interval_minutes: int = Field(default=10, alias="NEW_MATCH_SCAN_INTERVAL_MINUTES")
     telegram_daily_digest_enabled: bool = Field(default=True, alias="TELEGRAM_DAILY_DIGEST_ENABLED")
     telegram_commands_enabled: bool = Field(default=False, alias="TELEGRAM_COMMANDS_ENABLED")
 
@@ -261,6 +263,8 @@ PERSISTED_SETTING_KEYS: tuple[str, ...] = (
     "telegram_notify_on_bet",
     "telegram_notify_on_expiry",
     "telegram_notify_on_risk",
+    "telegram_notify_new_matches",
+    "new_match_scan_interval_minutes",
     "telegram_daily_digest_enabled",
     "telegram_commands_enabled",
     "socketcluster_enabled",
@@ -343,6 +347,8 @@ class RuntimeConfigStore:
             "telegram_notify_on_bet": s.telegram_notify_on_bet,
             "telegram_notify_on_expiry": s.telegram_notify_on_expiry,
             "telegram_notify_on_risk": s.telegram_notify_on_risk,
+            "telegram_notify_new_matches": s.telegram_notify_new_matches,
+            "new_match_scan_interval_minutes": s.new_match_scan_interval_minutes,
             "telegram_daily_digest_enabled": s.telegram_daily_digest_enabled,
             "telegram_commands_enabled": s.telegram_commands_enabled,
             "socketcluster_enabled": s.socketcluster_enabled,

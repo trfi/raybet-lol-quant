@@ -12,6 +12,7 @@ from backend.autobet.engine import get_autobet_engine
 from backend.config import get_config_store
 from backend.notifications.telegram import get_telegram_notifier
 from backend.scheduler.events import ProviderHealth, get_event_bus, iso_now
+from backend.scheduler.new_match_watcher import get_new_match_watcher
 
 router = APIRouter(prefix="/api", tags=["autobet"])
 
@@ -29,6 +30,16 @@ async def post_autobet_run() -> dict[str, Any]:
 @router.post("/notifications/telegram/test")
 async def post_telegram_test() -> dict[str, Any]:
     return await get_telegram_notifier().send_test_message()
+
+
+@router.get("/notifications/new-matches/status")
+async def get_new_matches_watcher_status() -> dict[str, Any]:
+    return await get_new_match_watcher().get_status()
+
+
+@router.post("/notifications/new-matches/check")
+async def post_new_matches_watcher_check() -> dict[str, Any]:
+    return await get_new_match_watcher().check_once(trigger="manual")
 
 
 @router.post("/system/credentials/raybet")

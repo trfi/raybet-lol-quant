@@ -321,11 +321,7 @@ class RaybetClient:
         valid.sort(key=lambda x: x.start_time.timestamp() if x.start_time else float("inf"))
         return valid
 
-    async def get_prematch_lol_matches(
-        self,
-        include_props: bool = True,
-        include_outrights: bool = True,
-    ) -> list[RaybetMatchDetail]:
+    async def _collect_prematch_lol_raw_items(self) -> list[dict[str, Any]]:
         today_str = datetime.now(_VN_TZ).strftime("%Y-%m-%d")
         today_list, pending_live, upcoming_p1 = await asyncio.gather(
             self.get_matches(RaybetMatchListType.TODAY, date_str=today_str, game_id=LOL_GAME_ID),
@@ -340,15 +336,46 @@ class RaybetClient:
             upcoming_lol.extend(m for m in prev_batch if int(m.get("game_id") or 0) == LOL_GAME_ID)
             page += 1
 
-        dedup_ids: list[int] = []
+        items: list[dict[str, Any]] = []
         seen: set[int] = set()
         for m in [*today_list, *pending_live, *upcoming_lol]:
+            if not isinstance(m, dict):
+                continue
             mid = int(m.get("id") or 0)
             st = int(m.get("status") or 0)
             teams = m.get("team") or []
             if mid and mid not in seen and st == int(RaybetMatchStatus.PRE_MATCH) and len(teams) == 2:
                 seen.add(mid)
-                dedup_ids.append(mid)
+                items.append(m)
+        return items
+
+    async def get_prematch_lol_match_summaries(self) -> list[RaybetMatchDetail]:
+        """Lightweight discovery using only public /v2/match lists (no /v2/odds per-match calls)."""
+        raw_items = await self._collect_prematch_lol_raw_items()
+        details: list[RaybetMatchDetail] = []
+        for raw in raw_items:
+            try:
+                detail = normalize_match_detail(
+                    raw,
+                    i18n_vi=_LAST_I18N_VI,
+                    exrate=DEFAULT_VND_K_EXRATE,
+                    include_props=False,
+                    include_settled=False,
+                )
+            except Exception:
+                continue
+            if detail.match_id and detail.raw_status == int(RaybetMatchStatus.PRE_MATCH) and detail.bo_type != 0:
+                details.append(detail)
+        details.sort(key=lambda x: (x.start_time.timestamp() if x.start_time else float("inf"), x.match_id))
+        return details
+
+    async def get_prematch_lol_matches(
+        self,
+        include_props: bool = True,
+        include_outrights: bool = True,
+    ) -> list[RaybetMatchDetail]:
+        raw_items = await self._collect_prematch_lol_raw_items()
+        dedup_ids = [int(m.get("id") or 0) for m in raw_items if int(m.get("id") or 0)]
 
         await asyncio.gather(self.get_i18n(), self.get_vnd_exrate())
         sem = asyncio.Semaphore(6)
@@ -440,6 +467,14 @@ async def fetch_prematch_lol_matches(
             include_props=include_props,
             include_outrights=include_outrights,
         )
+
+
+async def fetch_prematch_lol_match_summaries(
+    proxy_url: str | None = None,
+    data_dir: Path = DEFAULT_DATA_DIR,
+) -> list[RaybetMatchDetail]:
+    async with RaybetClient(proxy_url=proxy_url, data_dir=data_dir) as client:
+        return await client.get_prematch_lol_match_summaries()
 
 
 async def fetch_outright_lol_matches(

@@ -46,6 +46,7 @@ Reads or updates SQLite runtime settings. Masked secret fields (`proxy_url`, `pr
   "steam_move_threshold_pct": 5.0, "steam_move_window_min": 30, "steam_block_adverse_autobet": true,
   "telegram_enabled": false, "telegram_bot_token": "****1234", "telegram_chat_id": "",
   "telegram_notify_on_bet": true, "telegram_notify_on_expiry": true, "telegram_notify_on_risk": true,
+  "telegram_notify_new_matches": false, "new_match_scan_interval_minutes": 10,
   "telegram_daily_digest_enabled": true, "telegram_commands_enabled": false,
   "socketcluster_enabled": false, "snapshot_retention_days": 21
 }
@@ -339,4 +340,6 @@ GET returns live lock metrics (per UTC+7 day for `auto_bet_mode`) and recent dec
 ## 8. Telegram Alerts & Hot Raybet Session Updater
 
 - POST /api/notifications/telegram/test: Sends Vietnamese test message to `telegram_chat_id`; returns `{ "ok": true, "message": string }`.
+- GET /api/notifications/new-matches/status: Returns independent new-match watcher state `{ enabled, telegram_enabled, watcher_enabled, running, interval_minutes, last_checked_at, next_run_at, known_matches_count, last_new_count, last_filtered_count, last_status, last_message, last_error }`.
+- POST /api/notifications/new-matches/check: Triggers an immediate lightweight Raybet `/v2/match` scan (decoupled from Auto-Scan and AI providers) to baseline or notify newly listed pre-match LOL matches; returns `{ ok, status, baseline_initialized, notified, new_matches_count, filtered_showmatch_count, new_matches, message, watcher }`.
 - POST /api/system/credentials/raybet: Request `{ local_storage_json?, user_token?, jwt?, device_id? }`. Validates live against GET /v2/user before persisting to data/localStorage.json without echoing secrets; returns `{ ok, username, balance_k, session_valid, message }`.

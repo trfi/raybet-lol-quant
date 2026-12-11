@@ -295,7 +295,16 @@ export function SettingsTab({ section, status, autoBetStatus, refreshTick, onCon
       )}
 
       {section === 'telegram' && (
-        <TelegramAndSessionPanel config={config} onConfigPatch={patchLocalConfig} onCredentialsUpdated={onConfigSaved} />
+        <TelegramAndSessionPanel
+          config={config}
+          watcherRefreshKey={
+            saved
+              ? `${saved.telegram_enabled}:${saved.telegram_notify_new_matches}:${saved.new_match_scan_interval_minutes}`
+              : ''
+          }
+          onConfigPatch={patchLocalConfig}
+          onCredentialsUpdated={onConfigSaved}
+        />
       )}
 
       {section === 'system' && (

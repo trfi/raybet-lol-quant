@@ -113,6 +113,30 @@ async def fetch_raybet_prematch_matches(include_props: bool = True) -> tuple[lis
         return [], ProviderHealth("offline", ms, f"Lỗi Raybet: {exc}", iso_now())
 
 
+async def fetch_raybet_prematch_match_summaries() -> tuple[list[Any], ProviderHealth]:
+    """Lightweight public /v2/match discovery for the independent new-match watcher."""
+    t0 = time.perf_counter()
+    mod = _try_import("backend.providers.raybet")
+    if mod is None:
+        return [], ProviderHealth("unconfigured", 0, "Module backend.providers.raybet chưa sẵn sàng", iso_now())
+
+    proxy = get_config_store().effective_proxy()
+    try:
+        fn = getattr(mod, "fetch_prematch_lol_match_summaries", None)
+        if fn is not None:
+            sig = inspect.signature(fn)
+            kwargs: dict[str, Any] = {}
+            if "proxy_url" in sig.parameters:
+                kwargs["proxy_url"] = proxy
+            matches = await _maybe_await(fn(**kwargs))
+            ms = int((time.perf_counter() - t0) * 1000)
+            return list(matches), ProviderHealth("healthy", ms, f"Đã tải {len(matches)} trận LOL sắp đấu từ rbvn6.com", iso_now())
+        return [], ProviderHealth("offline", 0, "Không tìm thấy fetch_prematch_lol_match_summaries", iso_now())
+    except Exception as exc:
+        ms = int((time.perf_counter() - t0) * 1000)
+        return [], ProviderHealth("offline", ms, f"Lỗi Raybet: {exc}", iso_now())
+
+
 async def enrich_match_historical_stats(
     team_a: str,
     team_b: str,

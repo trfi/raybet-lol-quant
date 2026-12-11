@@ -80,7 +80,7 @@ export function LlmProvidersPanel({
 
   const testBtn = (slot: LlmProviderSlot, disabled = false) => (
     <Button variant="outline" size="sm" disabled={disabled || testingSlot !== null} onClick={() => void test(slot)}>
-      {testingSlot === slot ? 'Đang test...' : 'Test (tốn phí)'}
+      {testingSlot === slot ? 'Đang test...' : 'Test'}
     </Button>
   );
 

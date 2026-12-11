@@ -16,6 +16,7 @@ from backend.db.models import (
     BetLedgerRecord,
     MarketSnapshotRecord,
     MatchRecord,
+    NewMatchWatcherRecord,
     PipelineRunRecord,
     PredictionRecord,
 )
@@ -425,3 +426,67 @@ async def list_auto_bet_decisions(session: AsyncSession, limit: int = 50) -> lis
         .limit(limit)
     )
     return list((await session.execute(stmt)).scalars().all())
+
+
+async def count_seen_new_matches(session: AsyncSession) -> int:
+    val = (await session.execute(select(func.count(NewMatchWatcherRecord.match_id)))).scalar_one_or_none()
+    return int(val or 0)
+
+
+async def get_seen_new_match_ids(
+    session: AsyncSession,
+    match_ids: list[str] | None = None,
+) -> set[str]:
+    stmt = select(NewMatchWatcherRecord.match_id)
+    if match_ids is not None:
+        clean_ids = [str(mid) for mid in match_ids if mid]
+        if not clean_ids:
+            return set()
+        stmt = stmt.where(NewMatchWatcherRecord.match_id.in_(clean_ids))
+    rows = (await session.execute(stmt)).scalars().all()
+    return {str(mid) for mid in rows if mid}
+
+
+async def record_seen_new_matches(
+    session: AsyncSession,
+    items: list[dict[str, Any]],
+    *,
+    notified_at: datetime | None = None,
+) -> int:
+    clean_items = [it for it in items if str(it.get("match_id") or "").strip()]
+    if not clean_items:
+        return 0
+    ids = [str(it["match_id"]).strip() for it in clean_items]
+    existing = await get_seen_new_match_ids(session, ids)
+    now = datetime.now(timezone.utc)
+    inserted = 0
+    seen_batch: set[str] = set()
+    for it in clean_items:
+        mid = str(it["match_id"]).strip()
+        if mid in existing or mid in seen_batch:
+            continue
+        seen_batch.add(mid)
+        session.add(
+            NewMatchWatcherRecord(
+                match_id=mid,
+                tournament_name=str(it.get("tournament_name") or ""),
+                team_home=str(it.get("team_home") or ""),
+                team_away=str(it.get("team_away") or ""),
+                bo_format=str(it.get("bo_format") or "BO3"),
+                start_time=_as_utc(it.get("start_time")),
+                first_seen_at=now,
+                notified_at=notified_at,
+            )
+        )
+        inserted += 1
+    if inserted:
+        await session.flush()
+    return inserted
+
+
+async def prune_seen_new_matches(session: AsyncSession, retention_days: int = 30) -> int:
+    cutoff = datetime.now(timezone.utc) - timedelta(days=max(1, int(retention_days)))
+    res = await session.execute(
+        delete(NewMatchWatcherRecord).where(NewMatchWatcherRecord.first_seen_at < cutoff)
+    )
+    return int(res.rowcount or 0)

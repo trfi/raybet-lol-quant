@@ -21,6 +21,7 @@ from backend.db.repository import (
     archive_stale_matches,
     list_bets,
     prune_old_snapshots,
+    prune_seen_new_matches,
     replace_match_predictions,
     save_runtime_settings,
     upsert_match,
@@ -34,6 +35,7 @@ from backend.scheduler.adapters import (
     run_engine_predictions,
 )
 from backend.scheduler.events import get_event_bus, iso_now
+from backend.scheduler.new_match_watcher import get_new_match_watcher
 from backend.scheduler.normalizer import (
     build_snapshots,
     extract_historical_api_payload,
@@ -325,12 +327,13 @@ async def run_daily_db_maintenance() -> dict[str, Any]:
     retention_days = int(getattr(cfg, "snapshot_retention_days", 21))
     async with get_session() as session:
         pruned = await prune_old_snapshots(session, retention_days=retention_days)
+        pruned_seen = await prune_seen_new_matches(session, retention_days=30)
     backup_info: dict[str, Any] = {}
     try:
         backup_info = await asyncio.to_thread(backup_sqlite_db, cfg.db_path, None, 7)
     except Exception as exc:
         backup_info = {"ok": False, "error": str(exc)}
-    return {"pruned_snapshots": pruned, "backup": backup_info}
+    return {"pruned_snapshots": pruned, "pruned_seen_new_matches": pruned_seen, "backup": backup_info}
 
 
 async def build_daily_digest_summary() -> dict[str, Any]:
@@ -400,12 +403,36 @@ class SchedulerManager:
         self._scheduler: AsyncIOScheduler | None = None
         self._job_id = "prematch_lol_scan"
         self._resume_job_id = "prematch_lol_auto_resume"
+        self._new_match_job_id = "new_match_watch"
         self._maintenance_job_id = "daily_db_maintenance"
         self._digest_job_id = "daily_telegram_digest"
+        get_new_match_watcher().set_on_check_finished(self.sync_new_match_next_run_at)
 
     def _on_job_event(self, event: Any) -> None:
-        if getattr(event, "job_id", None) == self._job_id:
+        jid = getattr(event, "job_id", None)
+        if jid == self._job_id:
             self.sync_next_run_at()
+        elif jid == self._new_match_job_id:
+            self.sync_new_match_next_run_at()
+
+    def sync_new_match_next_run_at(self) -> str | None:
+        watcher = get_new_match_watcher()
+        if self._scheduler is None:
+            watcher.state.next_run_at = None
+            return None
+        cfg = get_config_store().settings
+        if not (cfg.telegram_enabled and bool(getattr(cfg, "telegram_notify_new_matches", False))):
+            watcher.state.next_run_at = None
+            return None
+        job = self._scheduler.get_job(self._new_match_job_id)
+        nxt = getattr(job, "next_run_time", None) if job is not None else None
+        if nxt is not None:
+            nxt_utc = nxt.replace(tzinfo=timezone.utc) if nxt.tzinfo is None else nxt.astimezone(timezone.utc)
+            iso_val = nxt_utc.isoformat().replace("+00:00", "Z")
+        else:
+            iso_val = None
+        watcher.state.next_run_at = iso_val
+        return iso_val
 
     def sync_next_run_at(self) -> str | None:
         if self._scheduler is None:
@@ -521,6 +548,23 @@ class SchedulerManager:
                 )
         self.sync_next_run_at()
 
+        if self._scheduler.get_job(self._new_match_job_id):
+            self._scheduler.remove_job(self._new_match_job_id)
+        if cfg.telegram_enabled and bool(getattr(cfg, "telegram_notify_new_matches", False)):
+            watcher = get_new_match_watcher()
+            watcher.set_on_check_finished(self.sync_new_match_next_run_at)
+            self._scheduler.add_job(
+                watcher.check_once,
+                "interval",
+                minutes=max(1, int(getattr(cfg, "new_match_scan_interval_minutes", 10))),
+                id=self._new_match_job_id,
+                kwargs={"trigger": "scheduled"},
+                max_instances=1,
+                coalesce=True,
+                replace_existing=True,
+            )
+        self.sync_new_match_next_run_at()
+
         self._ensure_daily_jobs()
         self._reconcile_opt_in_services()
 
@@ -540,6 +584,7 @@ class SchedulerManager:
             self._scheduler.shutdown(wait=False)
         self._scheduler = None
         self.pipeline.bus.state.next_run_at = None
+        get_new_match_watcher().state.next_run_at = None
 
 
 _manager: SchedulerManager | None = None

@@ -57,9 +57,14 @@ SHOWMATCH_KEYWORDS = (
     "host",
     "streamer",
     "showmatch",
+    "show match",
     "creator",
     "all-star",
     "influencer",
+    "amateur",
+    "giao hữu",
+    "解说",
+    "主播",
 )
 
 

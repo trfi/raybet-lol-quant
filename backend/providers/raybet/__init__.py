@@ -20,6 +20,7 @@ from backend.providers.raybet.bettor import (
 from backend.providers.raybet.client import (
     RaybetClient,
     fetch_outright_lol_matches,
+    fetch_prematch_lol_match_summaries,
     fetch_prematch_lol_matches,
     get_cached_i18n_vi,
 )
@@ -83,6 +84,7 @@ __all__ = [
     "estimate_token_ttl_sec",
     "fetch_bet_settlements",
     "fetch_outright_lol_matches",
+    "fetch_prematch_lol_match_summaries",
     "fetch_prematch_lol_matches",
     "get_cached_i18n_vi",
     "get_selection_preview",

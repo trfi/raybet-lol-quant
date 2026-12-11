@@ -171,6 +171,8 @@ export interface AppConfig {
   telegram_notify_on_bet: boolean;
   telegram_notify_on_expiry: boolean;
   telegram_notify_on_risk: boolean;
+  telegram_notify_new_matches: boolean;
+  new_match_scan_interval_minutes: number;
   telegram_daily_digest_enabled: boolean;
   telegram_commands_enabled: boolean;
   correlation_haircut_enabled: boolean;
@@ -283,6 +285,45 @@ export interface AutoBetStatusResponse {
 export interface TelegramTestResponse {
   ok: boolean;
   message: string;
+}
+
+export interface NewMatchWatcherStatus {
+  enabled: boolean;
+  telegram_enabled: boolean;
+  watcher_enabled: boolean;
+  running: boolean;
+  interval_minutes: number;
+  last_checked_at: string | null;
+  next_run_at: string | null;
+  known_matches_count: number;
+  last_new_count: number;
+  last_filtered_count: number;
+  last_status: string;
+  last_message: string;
+  last_error: string;
+}
+
+export interface NewMatchWatcherMatchItem {
+  match_id: string;
+  tournament_name: string;
+  bo_format: string;
+  team_home: string;
+  team_away: string;
+  start_time: string | null;
+  home_odds: number | null;
+  away_odds: number | null;
+}
+
+export interface NewMatchWatcherCheckResponse {
+  ok: boolean;
+  status: string;
+  baseline_initialized: boolean;
+  notified: boolean;
+  new_matches_count: number;
+  filtered_showmatch_count: number;
+  new_matches: NewMatchWatcherMatchItem[];
+  message: string;
+  watcher: NewMatchWatcherStatus;
 }
 
 export interface RaybetCredentialsRequest {
