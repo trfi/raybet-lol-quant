@@ -11,6 +11,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.db.engine import get_session
 from backend.db.repository import insert_ai_usage_log, list_ai_usage_logs
+from backend.scheduler.events import format_iso_utc
 
 _sink_registered = False
 _pending_tasks: set[asyncio.Task[Any]] = set()
@@ -131,7 +132,7 @@ async def get_ai_usage_summary(session: AsyncSession) -> dict[str, Any]:
     recent_logs = [
         {
             "id": r.id,
-            "created_at": r.created_at.isoformat().replace("+00:00", "Z"),
+            "created_at": format_iso_utc(r.created_at),
             "provider": r.provider,
             "model": r.model,
             "call_type": r.call_type,

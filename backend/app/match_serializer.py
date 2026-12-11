@@ -3,14 +3,10 @@ from __future__ import annotations
 
 import json
 from collections import defaultdict
-from datetime import datetime
 from typing import Any
 
 from backend.db.models import MarketSnapshotRecord, MatchRecord, PredictionRecord
-
-
-def _iso(dt: datetime | None) -> str | None:
-    return dt.isoformat().replace("+00:00", "Z") if dt is not None else None
+from backend.scheduler.events import format_iso_utc as _iso
 
 
 def _parse_json(raw: str, default: Any) -> Any:

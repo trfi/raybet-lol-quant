@@ -733,3 +733,93 @@ async def test_scheduler_auto_resume_config_and_execution(api_client: AsyncClien
         assert imp.json()["config"]["scheduler_resume_at"] is None
     finally:
         manager.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_sqlite_timestamps_emit_explicit_utc_z_suffix(api_client: AsyncClient) -> None:
+    from backend.db.repository import (
+        add_market_snapshots,
+        insert_ai_usage_log,
+        insert_auto_bet_decision,
+    )
+
+    await _seed_sample_match()
+    async with get_session() as session:
+        await insert_auto_bet_decision(
+            session,
+            {
+                "timestamp": datetime(2026, 12, 10, 12, 48, 0, tzinfo=timezone.utc),
+                "match_id": "m_test_1",
+                "match_name": "T1 vs GEN",
+                "selection_label": "R1 • Giết địch tổng số: <27.5",
+                "tier": "S",
+                "odds": 1.72,
+                "stake_k": 34.0,
+                "mode": "dry_run",
+                "outcome": "skipped",
+                "reason_vi": "Kiểm tra múi giờ UTC",
+            },
+        )
+        await add_market_snapshots(
+            session,
+            [
+                {
+                    "match_id": "m_test_1",
+                    "market_id": "mkt_1",
+                    "selection_id": "sel_u275",
+                    "round_label": "R1",
+                    "market_name": "Giết địch tổng số",
+                    "market_category": "prop",
+                    "selection_name": "<27.5",
+                    "line": "27.5",
+                    "decimal_odds": 1.72,
+                    "overround": 6.1,
+                }
+            ],
+        )
+        await insert_ai_usage_log(
+            session,
+            {
+                "provider": "llm",
+                "model": "gpt-6.2-astra",
+                "call_type": "match_eval",
+                "match_id": "m_test_1",
+                "input_tokens": 100,
+                "output_tokens": 50,
+                "total_tokens": 150,
+                "cost_usd": 0.001,
+            },
+        )
+
+    ab = (await api_client.get("/api/autobet/status")).json()
+    assert ab["recent_decisions"][0]["timestamp"] == "2026-12-10T12:48:00Z"
+
+    sigs = (await api_client.get("/api/signals", params={"min_win_prob": 0.5, "tiers": "S,A,B"})).json()
+    assert sigs["items"][0]["start_time"].endswith("Z")
+    assert sigs["items"][0]["odds_updated_at"].endswith("Z")
+
+    detail = (await api_client.get("/api/matches/m_test_1")).json()
+    assert detail["match"]["start_time"].endswith("Z")
+    if detail["odds_movement"]:
+        assert detail["odds_movement"][0]["timestamp"].endswith("Z")
+
+    dry = await api_client.post(
+        "/api/bets/place",
+        json={
+            "match_id": "m_test_1",
+            "market_id": "mkt_1",
+            "selection_id": "sel_u275",
+            "signal_id": "sig_m_test_1_sel_u275",
+            "stake_k": 34.0,
+            "expected_odds": 1.72,
+            "mode": "dry_run",
+            "dry_run": True,
+            "confirm_live": False,
+        },
+    )
+    assert dry.status_code == 200
+    bets = (await api_client.get("/api/bets", params={"mode": "dry_run"})).json()
+    assert bets["items"][0]["placed_at"].endswith("Z")
+
+    usage = (await api_client.get("/api/usage/ai")).json()
+    assert usage["recent_logs"][0]["created_at"].endswith("Z")

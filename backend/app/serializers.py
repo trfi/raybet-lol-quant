@@ -2,11 +2,11 @@
 from __future__ import annotations
 
 import json
-from datetime import datetime
 from typing import Any
 
 from backend.app.match_serializer import serialize_match_detail, serialize_match_summary
 from backend.db.models import BacktestRunRecord, BetLedgerRecord, PredictionRecord
+from backend.scheduler.events import format_iso_utc as _iso
 
 __all__ = [
     "serialize_signal",
@@ -15,10 +15,6 @@ __all__ = [
     "serialize_match_summary",
     "serialize_match_detail",
 ]
-
-
-def _iso(dt: datetime | None) -> str | None:
-    return dt.isoformat().replace("+00:00", "Z") if dt is not None else None
 
 
 def _parse_json(raw: str, default: Any) -> Any:

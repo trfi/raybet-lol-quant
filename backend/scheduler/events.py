@@ -12,6 +12,13 @@ def iso_now() -> str:
     return datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
 
 
+def format_iso_utc(dt: datetime | None) -> str | None:
+    if dt is None:
+        return None
+    aware = dt.replace(tzinfo=timezone.utc) if dt.tzinfo is None else dt.astimezone(timezone.utc)
+    return aware.isoformat().replace("+00:00", "Z")
+
+
 @dataclass
 class ProviderHealth:
     status: str = "unconfigured"

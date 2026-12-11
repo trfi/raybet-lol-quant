@@ -28,7 +28,7 @@ from backend.db.engine import get_session
 from backend.db.models import AutoBetDecisionRecord, BetLedgerRecord, MatchRecord, PredictionRecord
 from backend.db.repository import insert_auto_bet_decision, list_auto_bet_decisions, list_predictions
 from backend.notifications.telegram import get_telegram_notifier
-from backend.scheduler.events import iso_now
+from backend.scheduler.events import format_iso_utc, iso_now
 
 
 def _apply_haircut(
@@ -56,7 +56,7 @@ def _apply_haircut(
 
 
 def _serialize_decision_record(rec: AutoBetDecisionRecord) -> dict[str, Any]:
-    ts = rec.timestamp.isoformat().replace("+00:00", "Z") if rec.timestamp else iso_now()
+    ts = format_iso_utc(rec.timestamp) or iso_now()
     return {
         "timestamp": ts,
         "match_id": rec.match_id,
