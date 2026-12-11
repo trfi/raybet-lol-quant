@@ -461,6 +461,7 @@ class SchedulerManager:
         self._job_id = "prematch_lol_scan"
         self._resume_job_id = "prematch_lol_auto_resume"
         self._upcoming_resume_job_id = "prematch_lol_upcoming_match_watch"
+        self._settlement_job_id = "pending_bet_settlement"
         self._new_match_job_id = "new_match_watch"
         self._maintenance_job_id = "daily_db_maintenance"
         self._digest_job_id = "daily_telegram_digest"
@@ -537,6 +538,20 @@ class SchedulerManager:
             run_daily_telegram_digest,
             CronTrigger(hour=23, minute=55, timezone=VN_TIMEZONE_NAME),
             id=self._digest_job_id,
+            max_instances=1,
+            coalesce=True,
+            replace_existing=True,
+        )
+        from backend.autobet.settlement import (
+            PENDING_SETTLEMENT_INTERVAL_MINUTES,
+            run_pending_settlement_pass,
+        )
+
+        self._scheduler.add_job(
+            run_pending_settlement_pass,
+            "interval",
+            minutes=PENDING_SETTLEMENT_INTERVAL_MINUTES,
+            id=self._settlement_job_id,
             max_instances=1,
             coalesce=True,
             replace_existing=True,
@@ -664,9 +679,12 @@ class SchedulerManager:
         if self._scheduler is not None and self._scheduler.running:
             self._scheduler.shutdown(wait=False)
         self._scheduler = None
+        from backend.autobet.settlement import reset_settlement_watcher_state
+
         self.pipeline.bus.state.next_run_at = None
         get_new_match_watcher().state.next_run_at = None
         get_upcoming_match_resume_watcher().reset_state()
+        reset_settlement_watcher_state()
 
 
 _manager: SchedulerManager | None = None

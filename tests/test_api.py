@@ -1098,6 +1098,199 @@ async def test_auto_pause_no_upcoming_match_and_oscillation_guard(api_client: As
 
 
 @pytest.mark.asyncio
+async def test_independent_pending_settlement_job_and_outright_throttle(api_client: AsyncClient, monkeypatch) -> None:
+    from backend.autobet import settlement as settle_mod
+    from backend.db.models import BetLedgerRecord
+    from backend.scheduler.pipeline import get_scheduler_manager
+
+    settle_mod.reset_settlement_watcher_state()
+    manager = get_scheduler_manager()
+    store = get_config_store()
+    old_auto_sync = store.settings.auto_sync_bankroll
+    old_bankroll = store.settings.bankroll_k
+    store.settings.scheduler_enabled = False
+    manager.start()
+    try:
+        # 1. Settlement job is always registered even when auto-scan is paused
+        assert manager._scheduler is not None
+        assert manager._scheduler.get_job(manager._job_id) is None
+        assert manager._scheduler.get_job(manager._settlement_job_id) is not None
+
+        fetch_calls = 0
+        queried_bet_ids: list[list[str]] = []
+        verdicts: dict[str, dict[str, object]] = {}
+
+        async def fake_fetch_settlements(bets):
+            nonlocal fetch_calls
+            fetch_calls += 1
+            queried_bet_ids.append([b.bet_id for b in bets])
+            return {b.bet_id: verdicts[b.bet_id] for b in bets if b.bet_id in verdicts}
+
+        monkeypatch.setattr(settle_mod, "_fetch_upstream_settlements", fake_fetch_settlements)
+
+        # 2. Zero pending bets -> zero upstream calls
+        empty_res = await settle_mod.run_pending_settlement_pass(now_mono=1000.0)
+        assert empty_res["checked"] is False
+        assert empty_res["reason"] == "no_pending"
+        assert fetch_calls == 0
+
+        # 3. Only an outright bet pending -> checked once, then throttled for 60 minutes
+        async with get_session() as session:
+            session.add(
+                BetLedgerRecord(
+                    bet_id="bet_outright_1",
+                    match_id="m_outright_1",
+                    market_id="mk_o1",
+                    selection_id="sel_o1",
+                    match_label="Worlds 2026",
+                    round_label="Chung cuộc",
+                    market_type="outright_winner",
+                    market_category="prop",
+                    mode="dry_run",
+                    stake_k=34.0,
+                    executed_odds=3.5,
+                    potential_payout_k=119.0,
+                    status="pending",
+                )
+            )
+
+        out1 = await settle_mod.run_pending_settlement_pass(now_mono=1000.0)
+        assert out1["checked"] is True
+        assert fetch_calls == 1
+
+        out2 = await settle_mod.run_pending_settlement_pass(now_mono=1300.0)
+        assert out2["checked"] is False
+        assert out2["reason"] == "outright_throttled"
+        assert fetch_calls == 1
+
+        out3 = await settle_mod.run_pending_settlement_pass(now_mono=4660.0)
+        assert out3["checked"] is True
+        assert fetch_calls == 2
+
+        # 4. Pre-start bet (match starts in 3 hours) -> checked once, then throttled for 30 minutes
+        base_now = datetime(2026, 12, 12, 6, 0, 0, tzinfo=timezone.utc)
+        async with get_session() as session:
+            await upsert_match(
+                session,
+                {
+                    "match_id": "m_future_1",
+                    "tournament_name": "LCK Spring",
+                    "bo_type": 3,
+                    "status": "pre_match",
+                    "start_time": base_now + timedelta(hours=3),
+                    "team_home": "KT",
+                    "team_away": "HLE",
+                    "market_count": 1,
+                },
+            )
+            session.add(
+                BetLedgerRecord(
+                    bet_id="bet_prestart_1",
+                    match_id="m_future_1",
+                    market_id="mk_f1",
+                    selection_id="sel_f1",
+                    match_label="KT vs HLE",
+                    round_label="Toàn trận",
+                    market_type="match_winner",
+                    market_category="main",
+                    mode="live",
+                    raybet_order_id="ord_pre_1",
+                    stake_k=40.0,
+                    executed_odds=1.9,
+                    potential_payout_k=76.0,
+                    status="pending",
+                )
+            )
+
+        pre1 = await settle_mod.run_pending_settlement_pass(now_mono=4700.0, now_utc=base_now)
+        assert pre1["checked"] is True
+        assert queried_bet_ids[-1] == ["bet_prestart_1"]
+
+        pre2 = await settle_mod.run_pending_settlement_pass(now_mono=5000.0, now_utc=base_now + timedelta(minutes=5))
+        assert pre2["checked"] is False
+        assert pre2["reason"] == "pre_start_throttled"
+        assert fetch_calls == 3
+
+        # 31 minutes later -> pre-start check runs again
+        pre3 = await settle_mod.run_pending_settlement_pass(now_mono=6560.0, now_utc=base_now + timedelta(minutes=31))
+        assert pre3["checked"] is True
+        assert queried_bet_ids[-1] == ["bet_prestart_1"]
+
+        # Once match has started -> checked on 5-minute cadence without waiting 30 minutes
+        started_res = await settle_mod.run_pending_settlement_pass(
+            now_mono=6860.0, now_utc=base_now + timedelta(hours=3, minutes=5)
+        )
+        assert started_res["checked"] is True
+        assert queried_bet_ids[-1] == ["bet_prestart_1"]
+
+        # 5. Active regular pending bet settles immediately (without re-polling throttled pre-start/outright bets)
+        async with get_session() as session:
+            await upsert_match(
+                session,
+                {
+                    "match_id": "m_reg_1",
+                    "tournament_name": "LCK Spring",
+                    "bo_type": 3,
+                    "status": "started",
+                    "start_time": base_now - timedelta(minutes=45),
+                    "team_home": "T1",
+                    "team_away": "GEN",
+                    "market_count": 1,
+                },
+            )
+            session.add(
+                BetLedgerRecord(
+                    bet_id="bet_reg_live_1",
+                    match_id="m_reg_1",
+                    market_id="mk_r1",
+                    selection_id="sel_r1",
+                    match_label="T1 vs GEN",
+                    round_label="Toàn trận",
+                    market_type="match_winner",
+                    market_category="main",
+                    mode="live",
+                    raybet_order_id="ord_999",
+                    stake_k=50.0,
+                    executed_odds=1.8,
+                    potential_payout_k=90.0,
+                    status="pending",
+                )
+            )
+
+        verdicts["bet_reg_live_1"] = {"status": "won", "settled_odds": 1.8}
+        store.settings.auto_sync_bankroll = True
+        store.settings.bankroll_k = 200.0
+        balance_refreshed = False
+
+        async def fake_check_session_health(*, proxy_url=None, data_dir=None):
+            nonlocal balance_refreshed
+            balance_refreshed = True
+            return {"session_valid": True, "balance_k": 340.0, "token_expires_in_sec": 3600}
+
+        import backend.providers.raybet as raybet_mod
+
+        monkeypatch.setattr(raybet_mod, "check_session_health", fake_check_session_health)
+
+        reg_res = await settle_mod.run_pending_settlement_pass(now_mono=6900.0, now_utc=base_now)
+        assert reg_res["checked"] is True
+        assert reg_res["settled_count"] == 1
+        assert queried_bet_ids[-1] == ["bet_reg_live_1"]
+        assert balance_refreshed is True
+        assert store.settings.bankroll_k == 340.0
+        assert store.settings.scheduler_enabled is False
+
+        async with get_session() as session:
+            settled_row = await session.get(BetLedgerRecord, "bet_reg_live_1")
+        assert settled_row is not None
+        assert settled_row.status == "won"
+        assert settled_row.profit_k == pytest.approx(40.0, abs=0.01)
+    finally:
+        store.settings.auto_sync_bankroll = old_auto_sync
+        store.settings.bankroll_k = old_bankroll
+        manager.shutdown()
+
+
+@pytest.mark.asyncio
 async def test_sqlite_timestamps_emit_explicit_utc_z_suffix(api_client: AsyncClient) -> None:
     from backend.db.repository import (
         add_market_snapshots,
