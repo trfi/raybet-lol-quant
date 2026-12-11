@@ -114,6 +114,20 @@ class AutoBetEngine:
             "reason_vi": reason_vi,
             "correlation_group": correlation_group,
         }
+        if outcome == "skipped" and match_id and selection_label:
+            self._recent_decisions = deque(
+                (
+                    d
+                    for d in self._recent_decisions
+                    if not (
+                        d.get("outcome") == "skipped"
+                        and d.get("match_id") == match_id
+                        and d.get("selection_label") == selection_label
+                        and d.get("mode") == mode
+                    )
+                ),
+                maxlen=RECENT_DECISIONS_LIMIT,
+            )
         self._recent_decisions.appendleft(entry)
         if session is not None:
             try:

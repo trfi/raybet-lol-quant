@@ -400,23 +400,82 @@ async def list_ai_usage_logs(session: AsyncSession, limit: int = 5000) -> list[A
     return list((await session.execute(stmt)).scalars().all())
 
 
-async def insert_auto_bet_decision(session: AsyncSession, data: dict[str, Any]) -> AutoBetDecisionRecord:
+MAX_AUTO_BET_DECISIONS = 500
+
+
+async def insert_auto_bet_decision(
+    session: AsyncSession,
+    data: dict[str, Any],
+    *,
+    max_rows: int = MAX_AUTO_BET_DECISIONS,
+) -> AutoBetDecisionRecord:
     ts = _as_utc(data.get("timestamp")) or datetime.now(timezone.utc)
+    match_id = str(data.get("match_id", ""))
+    match_name = str(data.get("match_name", ""))
+    selection_label = str(data.get("selection_label", ""))
+    tier = str(data.get("tier", ""))
+    odds = round(float(data.get("odds") or 1.0), 3)
+    stake_k = round(float(data.get("stake_k") or 0.0), 1)
+    mode = str(data.get("mode", "dry_run"))
+    outcome = str(data.get("outcome", "skipped"))
+    reason_vi = str(data.get("reason_vi", ""))
+    correlation_group = str(data.get("correlation_group", ""))
+
+    if outcome == "skipped" and match_id and selection_label:
+        existing_stmt = (
+            select(AutoBetDecisionRecord)
+            .where(
+                AutoBetDecisionRecord.match_id == match_id,
+                AutoBetDecisionRecord.selection_label == selection_label,
+                AutoBetDecisionRecord.mode == mode,
+                AutoBetDecisionRecord.outcome == "skipped",
+            )
+            .order_by(desc(AutoBetDecisionRecord.timestamp), desc(AutoBetDecisionRecord.id))
+        )
+        existing = list((await session.execute(existing_stmt)).scalars().all())
+        if existing:
+            keep = existing[0]
+            keep.timestamp = ts
+            keep.match_name = match_name
+            keep.tier = tier
+            keep.odds = odds
+            keep.stake_k = stake_k
+            keep.reason_vi = reason_vi
+            keep.correlation_group = correlation_group
+            if len(existing) > 1:
+                dup_ids = [r.id for r in existing[1:]]
+                await session.execute(
+                    delete(AutoBetDecisionRecord).where(AutoBetDecisionRecord.id.in_(dup_ids))
+                )
+            await session.flush()
+            return keep
+
     rec = AutoBetDecisionRecord(
         timestamp=ts,
-        match_id=str(data.get("match_id", "")),
-        match_name=str(data.get("match_name", "")),
-        selection_label=str(data.get("selection_label", "")),
-        tier=str(data.get("tier", "")),
-        odds=round(float(data.get("odds") or 1.0), 3),
-        stake_k=round(float(data.get("stake_k") or 0.0), 1),
-        mode=str(data.get("mode", "dry_run")),
-        outcome=str(data.get("outcome", "skipped")),
-        reason_vi=str(data.get("reason_vi", "")),
-        correlation_group=str(data.get("correlation_group", "")),
+        match_id=match_id,
+        match_name=match_name,
+        selection_label=selection_label,
+        tier=tier,
+        odds=odds,
+        stake_k=stake_k,
+        mode=mode,
+        outcome=outcome,
+        reason_vi=reason_vi,
+        correlation_group=correlation_group,
     )
     session.add(rec)
     await session.flush()
+
+    if max_rows > 0:
+        keep_ids = (
+            select(AutoBetDecisionRecord.id)
+            .order_by(desc(AutoBetDecisionRecord.timestamp), desc(AutoBetDecisionRecord.id))
+            .limit(max_rows)
+        )
+        await session.execute(
+            delete(AutoBetDecisionRecord).where(AutoBetDecisionRecord.id.notin_(keep_ids))
+        )
+
     return rec
 
 
@@ -429,9 +488,12 @@ async def list_auto_bet_decisions(session: AsyncSession, limit: int = 200) -> li
     return list((await session.execute(stmt)).scalars().all())
 
 
-async def count_auto_bet_decisions(session: AsyncSession) -> int:
+async def count_auto_bet_decisions(
+    session: AsyncSession, *, max_rows: int = MAX_AUTO_BET_DECISIONS
+) -> int:
     val = (await session.execute(select(func.count(AutoBetDecisionRecord.id)))).scalar_one_or_none()
-    return int(val or 0)
+    total = int(val or 0)
+    return min(total, max_rows) if max_rows > 0 else total
 
 
 async def list_auto_bet_decisions_page(
@@ -440,12 +502,17 @@ async def list_auto_bet_decisions_page(
     page: int = 1,
     page_size: int = 25,
     outcome: str | None = None,
+    max_rows: int = MAX_AUTO_BET_DECISIONS,
 ) -> dict[str, Any]:
+    recent_subq = (
+        select(AutoBetDecisionRecord.id, AutoBetDecisionRecord.outcome)
+        .order_by(desc(AutoBetDecisionRecord.timestamp), desc(AutoBetDecisionRecord.id))
+        .limit(max(1, int(max_rows)))
+        .subquery()
+    )
     count_rows = (
         await session.execute(
-            select(AutoBetDecisionRecord.outcome, func.count(AutoBetDecisionRecord.id)).group_by(
-                AutoBetDecisionRecord.outcome
-            )
+            select(recent_subq.c.outcome, func.count(recent_subq.c.id)).group_by(recent_subq.c.outcome)
         )
     ).all()
     outcome_counts = {"placed": 0, "skipped": 0, "blocked": 0}
@@ -468,7 +535,9 @@ async def list_auto_bet_decisions_page(
     total_pages = max(1, math.ceil(total / safe_page_size))
     safe_page = max(1, min(int(page), total_pages))
 
-    stmt = select(AutoBetDecisionRecord)
+    stmt = select(AutoBetDecisionRecord).where(
+        AutoBetDecisionRecord.id.in_(select(recent_subq.c.id))
+    )
     if filtered_outcome:
         stmt = stmt.where(AutoBetDecisionRecord.outcome == filtered_outcome)
     stmt = (

@@ -308,7 +308,7 @@ POST accepts `{ "mode": "walk_forward" | "replay", "max_matches": 200 }`. Return
 ## 7. 24/7 Auto-Bet Engine & Bankroll Safety Locks
 
 ### GET /api/autobet/status & POST /api/autobet/run
-GET returns live lock metrics (per UTC+7 day for `auto_bet_mode`), total persisted decision count (`decisions_total`), and up to 200 newest recent decisions (`recent_decisions`); POST triggers an immediate Auto-Bet pass under the global lock and returns the updated status.
+GET returns live lock metrics (per UTC+7 day for `auto_bet_mode`), capped recent decision total (`decisions_total`, up to 500), and up to 200 newest recent decisions (`recent_decisions`); POST triggers an immediate Auto-Bet pass under the global lock and returns the updated status. Repeated `skipped` decisions for the same `(match_id, selection_label, mode)` update in place (latest timestamp, odds, stake, and reason) instead of appending duplicate rows, while `placed` and `blocked` decisions are always recorded. Stored and displayed decisions are capped at the 500 newest rows.
 
 ```json
 {
@@ -339,7 +339,7 @@ GET returns live lock metrics (per UTC+7 day for `auto_bet_mode`), total persist
 ```
 
 ### GET /api/autobet/decisions
-Returns paginated Auto-Bet decisions from SQLite ordered newest-first (`timestamp DESC, id DESC`). Query parameters: `page` (int, default `1`, `>= 1`), `page_size` (int, default `25`, `10`-`100`), `outcome` (`"all" | "placed" | "skipped" | "blocked"`, default `"all"`). Out-of-range `page` clamps to `[1, total_pages]`, and `counts` always reports totals across all outcomes.
+Returns paginated Auto-Bet decisions from the 500 newest rows in SQLite ordered newest-first (`timestamp DESC, id DESC`). Query parameters: `page` (int, default `1`, `>= 1`), `page_size` (int, default `25`, `10`-`100`), `outcome` (`"all" | "placed" | "skipped" | "blocked"`, default `"all"`). Out-of-range `page` clamps to `[1, total_pages]`, and `counts` always reports totals across all outcomes within the 500-row window.
 
 ```json
 {

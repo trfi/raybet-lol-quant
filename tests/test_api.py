@@ -1333,3 +1333,184 @@ async def test_autobet_decisions_pagination_and_expanded_status_limit(api_client
     ):
         bad_resp = await api_client.get("/api/autobet/decisions", params=bad_params)
         assert bad_resp.status_code == 422
+
+
+@pytest.mark.asyncio
+async def test_autobet_decisions_dedup_skipped_and_cap_500(api_client: AsyncClient) -> None:
+    from sqlalchemy import delete, func, select
+    from backend.db.models import AutoBetDecisionRecord
+    from backend.db.repository import insert_auto_bet_decision
+
+    t0 = datetime(2026, 12, 11, 12, 0, 0, tzinfo=timezone.utc)
+    async with get_session() as session:
+        # Simulate two legacy duplicate skipped rows already in DB for the same key
+        session.add_all(
+            [
+                AutoBetDecisionRecord(
+                    timestamp=t0,
+                    match_id="m_dup",
+                    match_name="T1 vs GEN",
+                    selection_label="R1 • Kèo X",
+                    tier="B",
+                    odds=1.80,
+                    stake_k=50.0,
+                    mode="dry_run",
+                    outcome="skipped",
+                    reason_vi="Lý do cũ 1",
+                ),
+                AutoBetDecisionRecord(
+                    timestamp=t0 + timedelta(minutes=5),
+                    match_id="m_dup",
+                    match_name="T1 vs GEN",
+                    selection_label="R1 • Kèo X",
+                    tier="B",
+                    odds=1.82,
+                    stake_k=52.0,
+                    mode="dry_run",
+                    outcome="skipped",
+                    reason_vi="Lý do cũ 2",
+                ),
+            ]
+        )
+        await session.flush()
+
+        # New skipped decision on same (match_id, selection_label, mode) collapses duplicates and updates in place
+        await insert_auto_bet_decision(
+            session,
+            {
+                "timestamp": t0 + timedelta(minutes=10),
+                "match_id": "m_dup",
+                "match_name": "T1 vs GEN",
+                "selection_label": "R1 • Kèo X",
+                "tier": "A",
+                "odds": 1.91,
+                "stake_k": 60.0,
+                "mode": "dry_run",
+                "outcome": "skipped",
+                "reason_vi": "Lý do mới nhất",
+            },
+        )
+        # placed & blocked on the same selection remain separate rows; different mode/selection stays separate
+        await insert_auto_bet_decision(
+            session,
+            {
+                "timestamp": t0 + timedelta(minutes=11),
+                "match_id": "m_dup",
+                "match_name": "T1 vs GEN",
+                "selection_label": "R1 • Kèo X",
+                "tier": "A",
+                "odds": 1.91,
+                "stake_k": 60.0,
+                "mode": "dry_run",
+                "outcome": "placed",
+                "reason_vi": "Đã đặt thành công",
+            },
+        )
+        await insert_auto_bet_decision(
+            session,
+            {
+                "timestamp": t0 + timedelta(minutes=12),
+                "match_id": "m_dup",
+                "match_name": "T1 vs GEN",
+                "selection_label": "R1 • Kèo X",
+                "tier": "A",
+                "odds": 1.91,
+                "stake_k": 60.0,
+                "mode": "dry_run",
+                "outcome": "blocked",
+                "reason_vi": "Chạm trần ngày",
+            },
+        )
+        await insert_auto_bet_decision(
+            session,
+            {
+                "timestamp": t0 + timedelta(minutes=13),
+                "match_id": "m_dup",
+                "match_name": "T1 vs GEN",
+                "selection_label": "R1 • Kèo X",
+                "tier": "B",
+                "odds": 1.88,
+                "stake_k": 45.0,
+                "mode": "live",
+                "outcome": "skipped",
+                "reason_vi": "Khác mode",
+            },
+        )
+
+        rows = list(
+            (
+                await session.execute(
+                    select(AutoBetDecisionRecord).order_by(AutoBetDecisionRecord.timestamp.asc())
+                )
+            )
+            .scalars()
+            .all()
+        )
+        assert len(rows) == 4
+        skipped_dry = [r for r in rows if r.outcome == "skipped" and r.mode == "dry_run"]
+        assert len(skipped_dry) == 1
+        assert skipped_dry[0].reason_vi == "Lý do mới nhất"
+        assert skipped_dry[0].odds == 1.91
+        assert skipped_dry[0].stake_k == 60.0
+
+        # Clear and verify read-cap when >500 legacy rows exist before any trim
+        await session.execute(delete(AutoBetDecisionRecord))
+        session.add_all(
+            [
+                AutoBetDecisionRecord(
+                    timestamp=t0 + timedelta(minutes=i),
+                    match_id=f"m_raw_{i}",
+                    match_name="A vs B",
+                    selection_label=f"R1 • Raw #{i}",
+                    tier="A",
+                    odds=1.80,
+                    stake_k=40.0,
+                    mode="dry_run",
+                    outcome="skipped",
+                    reason_vi="Raw row",
+                )
+                for i in range(510)
+            ]
+        )
+
+    raw_status = (await api_client.get("/api/autobet/status")).json()
+    assert raw_status["decisions_total"] == 500
+    raw_page = (await api_client.get("/api/autobet/decisions", params={"page": 1, "page_size": 25})).json()
+    assert raw_page["total"] == 500
+    assert raw_page["counts"]["all"] == 500
+    assert raw_page["items"][0]["selection_label"] == "R1 • Raw #509"
+
+    # Insert 520 distinct decisions via insert_auto_bet_decision -> SQLite table trimmed to 500
+    async with get_session() as session:
+        await session.execute(delete(AutoBetDecisionRecord))
+        for i in range(520):
+            await insert_auto_bet_decision(
+                session,
+                {
+                    "timestamp": t0 + timedelta(minutes=i),
+                    "match_id": f"m_cap_{i}",
+                    "match_name": "A vs B",
+                    "selection_label": f"R1 • Cap #{i}",
+                    "tier": "A",
+                    "odds": 1.85,
+                    "stake_k": 50.0,
+                    "mode": "dry_run",
+                    "outcome": "skipped",
+                    "reason_vi": "Cap test",
+                },
+            )
+        db_count = (await session.execute(select(func.count(AutoBetDecisionRecord.id)))).scalar_one()
+        assert db_count == 500
+
+    cap_status = (await api_client.get("/api/autobet/status")).json()
+    assert cap_status["decisions_total"] == 500
+    assert len(cap_status["recent_decisions"]) == 200
+
+    cap_first = (await api_client.get("/api/autobet/decisions", params={"page": 1, "page_size": 50})).json()
+    assert cap_first["total"] == 500
+    assert cap_first["total_pages"] == 10
+    assert cap_first["counts"] == {"all": 500, "placed": 0, "skipped": 500, "blocked": 0}
+    assert cap_first["items"][0]["selection_label"] == "R1 • Cap #519"
+
+    cap_last = (await api_client.get("/api/autobet/decisions", params={"page": 10, "page_size": 50})).json()
+    assert cap_last["items"][-1]["selection_label"] == "R1 • Cap #20"
