@@ -294,5 +294,11 @@ def format_selection_label(
     if tag == "oe":
         return val or raw_name, None, ("odd" if val.lower() == "odd" else "even")
     if tag in {"ab", "abn", "select", "mselect", "o.select", "o.mselect"}:
-        return (t_obj.name if t_obj else (val or raw_name)), None, ""
+        lbl = t_obj.name if t_obj else (val or raw_name)
+        low_v = val.lower()
+        ab_side = (
+            "blue" if (raw_name == "蓝方" or low_v in {"blue", "blue side"})
+            else ("red" if (raw_name == "红方" or low_v in {"red", "red side"}) else "")
+        )
+        return lbl, None, ab_side
     return (t_obj.name if t_obj else (val or raw_name)), None, t_side

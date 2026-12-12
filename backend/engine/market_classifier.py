@@ -67,6 +67,12 @@ def classify_market(
         return ParsedMarketSpec(r_key, r_lbl, r_idx, "baron_form_rng", "prop", False)
     if any(k in f or k in rt for k in _BARON_BUFF_TOKS):
         return ParsedMarketSpec(r_key, r_lbl, r_idx, "baron_buff_prop", "prop", False)
+    if rt == "first_blood_role_prop" or (("which role" in f or "vi tri nao" in f) and ("first blood" in f or "mang dau tien" in f or "killed first" in f or "bi giet" in f)):
+        return ParsedMarketSpec(r_key, r_lbl, r_idx, "first_blood_role_prop", "prop", False)
+    if rt == "first_blood_assists_prop" or (("first blood" in f or "mang dau tien" in f) and ("assist" in f or "tro cong" in f)):
+        return ParsedMarketSpec(r_key, r_lbl, r_idx, "first_blood_assists_prop", "prop", False)
+    if rt == "triple_kill_occur" or "triple kill" in f or "giet 3 mang lien tiep" in f:
+        return ParsedMarketSpec(r_key, r_lbl, r_idx, "triple_kill_occur", "prop", False)
 
     if rt == "most_picked_champion" or (("tuong" in f or "champion" in f) and ("chon nhieu nhat" in f or "most picked" in f)):
         return ParsedMarketSpec(r_key, r_lbl, r_idx, "most_picked_champion", champ_cat, True)

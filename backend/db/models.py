@@ -162,6 +162,7 @@ class BetLedgerRecord(Base):
     win_prob_at_bet: Mapped[float] = mapped_column(Float, default=0.0)
     ev_pct_at_bet: Mapped[float] = mapped_column(Float, default=0.0)
     implied_prob_devig_at_bet: Mapped[float | None] = mapped_column(Float, nullable=True)
+    overround_pct_at_bet: Mapped[float | None] = mapped_column(Float, nullable=True)
     closing_odds: Mapped[float | None] = mapped_column(Float, nullable=True)
     closing_devig_prob: Mapped[float | None] = mapped_column(Float, nullable=True)
     clv_pct: Mapped[float | None] = mapped_column(Float, nullable=True)

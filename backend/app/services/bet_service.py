@@ -72,6 +72,7 @@ async def _find_context(
                             "selection_name_vi": s.get("name_vi") or s.get("name") or "",
                             "decimal_odds": float(s.get("decimal_odds") or s.get("odds") or 1.0),
                             "implied_prob_devig": float(s["implied_prob_devig"]) if s.get("implied_prob_devig") is not None else None,
+                            "overround_pct": float(m["overround_pct"]) if m.get("overround_pct") is not None else None,
                             "is_suspended": bool(m.get("is_suspended", False) or s.get("is_suspended", False)),
                             "min_stake_k": float(s.get("min_stake_k", 10.0)),
                             "max_stake_k": float(s.get("max_stake_k", 1000.0)),
@@ -191,6 +192,15 @@ async def place_bet(
         if pred is not None
         else (round(float(sel_info["implied_prob_devig"]), 4) if sel_info.get("implied_prob_devig") is not None else None)
     )
+    overround_at_bet = (
+        round(float(pred.overround_pct), 2)
+        if pred is not None and pred.overround_pct is not None and float(pred.overround_pct) > 0.0
+        else (
+            round(float(sel_info["overround_pct"]), 2)
+            if sel_info.get("overround_pct") is not None and float(sel_info["overround_pct"]) > 0.0
+            else None
+        )
+    )
     rec = BetLedgerRecord(
         bet_id=bet_id, signal_id=req.signal_id or "", match_id=req.match_id, market_id=req.market_id,
         selection_id=req.selection_id, match_label=match_label,
@@ -201,6 +211,7 @@ async def place_bet(
         stake_k=effective_stake_k, expected_odds=req.expected_odds, executed_odds=exec_odds,
         potential_payout_k=payout_k, win_prob_at_bet=pred.win_prob if pred else round(1.0 / exec_odds, 4),
         ev_pct_at_bet=prev["updated_ev_pct"], implied_prob_devig_at_bet=devig_at_bet,
+        overround_pct_at_bet=overround_at_bet,
         tier=pred.tier if pred else "B", status="pending",
         profit_k=0.0, raybet_order_id=raybet_order_id,
         raw_response_json=json.dumps(raw_resp, ensure_ascii=False, default=str), placed_at=now,

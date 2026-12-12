@@ -97,7 +97,7 @@ Auth-protected (`401` when `DASHBOARD_PASSWORD` is active). Query param: `days` 
   },
   "settlement_health": {
     "total_pending_count": 1, "outright_pending_count": 1, "stale_regular_pending_count": 0,
-    "stale_regular_pending_items": [{ "bet_id": "bet_1", "match_label": "A vs B", "market_name_vi": "Đội thắng", "mode": "dry_run", "placed_at": "2026-12-08T10:00:00Z", "hours_pending": 19.5 }]
+    "stale_regular_pending_items": [{ "bet_id": "bet_1", "match_label": "A vs B", "market_name_vi": "Đội thắng", "mode": "dry_run", "placed_at": "2026-12-08T10:00:00Z", "start_time": "2026-12-08T12:00:00Z", "hours_pending": 19.5 }]
   },
   "quant_family_clv": {
     "by_family": { "main_series": {}, "kill_player_props": {}, "duration_objectives": {}, "champion_outright": {} },
@@ -114,10 +114,10 @@ Auth-protected (`401` when `DASHBOARD_PASSWORD` is active). Query param: `days` 
 ```
 
 Additive diagnostics field notes:
-- `actionable_unmodeled_markets`: Top 20 unmodeled market pairs (`stat_prob IS NULL`), excluding intentional `kills_odd_even`.
+- `actionable_unmodeled_markets`: Top 20 unmodeled market pairs (`stat_prob IS NULL`), excluding intentional non-modelable RNG/exotic props (`kills_odd_even`, `dragon_attribute_rng`, `baron_form_rng`, `baron_buff_prop`, `first_blood_role_prop`, `first_blood_assists_prop`, `triple_kill_occur`) and side-gated Blue/Red first-objective selections pending side confirmation.
 - `active_meta_radar`: Summarizes active `pre_match` patch lock coverage, stage distribution, mean `main_reliability` vs `prop_reliability`, up to 10 `unknown_patch_tournaments`, and up to 10 `cold_start_matches` (`main_rel >= 0.50` while `prop_rel < 0.45`).
-- `settlement_health`: Separates pending `outright` futures from stale regular bets (`> 12h` post-`start_time` or `> 18h` post-`placed_at`), listing up to 10 `stale_regular_pending_items`.
-- `quant_family_clv`: Unbounded window aggregation over non-cancelled bets; each bucket contains `{ decided, won, lost, hit_rate, staked_k, profit_k, roi_pct, avg_clv_pct, clv_samples, brier_score }`.
+- `settlement_health`: Separates pending `outright` futures from stale regular bets (`> 12h` post-`start_time`, falling back to `> 18h` post-`placed_at` only when `start_time` is unknown), listing up to 10 `stale_regular_pending_items` with `start_time`.
+- `quant_family_clv`: Unbounded window aggregation over non-cancelled bets; each bucket contains `{ decided, won, lost, hit_rate, staked_k, profit_k, roi_pct, avg_clv_pct, clv_samples, brier_score }`. Vig-band classification reads `BetLedgerRecord.overround_pct_at_bet`, falling back to `PredictionRecord.overround_pct` and persisted `MarketSnapshotRecord.overround` nearest `placed_at` so archived matches do not collapse into `unknown_vig`.
 - `raybet_schema_discovery`: Captures up to 15 unique exotic/outright wire templates (`exotic_and_outright_wire_samples`, up to 5 `sample_selections` each), up to 20 `unresolved_champion_selections`, and up to 30 `unmapped_i18n_lol_templates` from `get_cached_i18n_vi()`.
 
 ---

@@ -186,3 +186,49 @@ async def test_session_health_ttl_never_zero_when_live_auth_valid(tmp_path: Path
         (tmp_path / "localStorage.json").write_text(json.dumps({"rb.deviceId": "d1", "socketCluster.authToken": expired_jwt, "userToken": json.dumps({"token": "m_tok", "JWT": expired_jwt})}), encoding="utf-8")
         h_refreshed = await check_session_health(data_dir=tmp_path, http_client=http)
         assert h_refreshed["session_valid"] is True and (h_refreshed["token_expires_in_sec"] or 0) > 3000
+
+
+def test_real_wire_exotic_props_and_blue_red_side_fixture() -> None:
+    from backend.engine.market_classifier import classify_market
+
+    raw_match: dict[str, Any] = {
+        "id": 38484878, "game_id": 70, "status": 1, "round": "bo5", "tournament_id": 100,
+        "tournament_short_name": "LOL Caster and Host Championship", "start_time": "2026-12-12 18:00:00",
+        "team": [
+            {"team_id": 101, "team_short_name": "WEG", "pos": 1},
+            {"team_id": 102, "team_short_name": "OIG", "pos": 2},
+        ],
+        "odds": [
+            {"id": 1, "odds_group_id": 38131497, "match_stage": "r1", "group_short_name": "Slain the First Dragon", "tag": "ab", "team_id": 0, "name": "蓝方", "value": "Blue Side", "odds": "2.68", "status": 1, "bet_limit": [10, 500]},
+            {"id": 2, "odds_group_id": 38131497, "match_stage": "r1", "group_short_name": "Slain the First Dragon", "tag": "ab", "team_id": 0, "name": "红方", "value": "Red Side", "odds": "1.45", "status": 1, "bet_limit": [10, 500]},
+            {"id": 3, "odds_group_id": 37904878, "match_stage": "r1", "group_short_name": "First Baron's Form", "tag": "select", "team_id": 0, "name": "狩猎男爵", "value": "Hunting Baron", "odds": "2.60", "status": 1, "bet_limit": [10, 500]},
+            {"id": 4, "odds_group_id": 37904878, "match_stage": "r1", "group_short_name": "First Baron's Form", "tag": "select", "team_id": 0, "name": "盘踞男爵", "value": "Territorial Baron", "odds": "2.60", "status": 1, "bet_limit": [10, 500]},
+            {"id": 5, "odds_group_id": 37904878, "match_stage": "r1", "group_short_name": "First Baron's Form", "tag": "select", "team_id": 0, "name": "全知男爵", "value": "All-Seeing Baron", "odds": "2.60", "status": 1, "bet_limit": [10, 500]},
+            {"id": 6, "odds_group_id": 197800, "match_stage": "r1", "group_short_name": "First Elemental Dragon Attribute", "tag": "ab", "team_id": 0, "name": "水 / 土 / 海克斯", "value": "Ocean / Mountain / Hextech", "odds": "1.87", "status": 1, "bet_limit": [10, 500]},
+            {"id": 7, "odds_group_id": 2066718, "match_stage": "r1", "group_short_name": "Total Members to Gain Hand of Baron Buff upon Slaying the First Baron", "tag": "ou", "team_id": 0, "name": "大于>4.5", "value": ">4.5", "odds": "1.25", "status": 1, "bet_limit": [10, 500]},
+            {"id": 8, "odds_group_id": 37939386, "match_stage": "r1", "group_short_name": "Nexus Destroyed within Baron Buff Duration", "tag": "ab", "team_id": 0, "name": "是", "value": "Yes", "odds": "2.28", "status": 1, "bet_limit": [10, 500]},
+            {"id": 9, "odds_group_id": 1033366, "match_stage": "r1", "group_short_name": "Which Role to Draw First Blood", "tag": "ab", "team_id": 0, "name": "中路/打野", "value": "Mid /Jungle", "odds": "1.80", "status": 1, "bet_limit": [10, 500]},
+            {"id": 10, "odds_group_id": 1033214, "match_stage": "r1", "group_short_name": "Which Role Will be Killed First", "tag": "ab", "team_id": 0, "name": "其他", "value": "Others", "odds": "1.55", "status": 1, "bet_limit": [10, 500]},
+            {"id": 11, "odds_group_id": 37607871, "match_stage": "r1", "group_short_name": "First Blood Total Assists", "tag": "ou", "team_id": 0, "name": "大于>1.5", "value": ">1.5", "odds": "1.87", "status": 1, "bet_limit": [10, 500]},
+            {"id": 12, "odds_group_id": 37268081, "match_stage": "r1", "group_short_name": "TRIPLE KILL! Occur", "tag": "ab", "team_id": 0, "name": "是", "value": "Yes", "odds": "1.65", "status": 1, "bet_limit": [10, 500]},
+        ],
+    }
+    detail = normalize_match_detail(raw_match, exrate=0.30)
+    by_ogid = {m.odds_group_id: m for m in detail.markets}
+    assert by_ogid[38131497].market_type == "first_dragon"
+    assert [(s.name_vi, s.side) for s in by_ogid[38131497].selections] == [("Blue Side", "blue"), ("Red Side", "red")]
+    expected_non_modelable = {
+        37904878: "baron_form_rng",
+        197800: "dragon_attribute_rng",
+        2066718: "baron_buff_prop",
+        37939386: "baron_buff_prop",
+        1033366: "first_blood_role_prop",
+        1033214: "first_blood_role_prop",
+        37607871: "first_blood_assists_prop",
+        37268081: "triple_kill_occur",
+    }
+    for ogid, expected_type in expected_non_modelable.items():
+        mkt = by_ogid[ogid]
+        assert mkt.market_type == expected_type
+        spec = classify_market(mkt.market_name_vi, mkt.round_label, "WEG", "OIG", mkt.market_type)
+        assert spec.market_type == expected_type and spec.is_modelable is False

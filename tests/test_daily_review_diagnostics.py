@@ -12,7 +12,7 @@ from httpx import ASGITransport, AsyncClient
 from backend.app.main import create_app
 from backend.config import get_config_store
 from backend.db.engine import close_db, get_session, init_db
-from backend.db.models import BetLedgerRecord, MatchRecord, PredictionRecord
+from backend.db.models import BetLedgerRecord, MarketSnapshotRecord, MatchRecord, PredictionRecord
 from backend.providers.raybet.client import _LAST_I18N_VI, RaybetClient, get_cached_i18n_vi
 
 
@@ -106,17 +106,23 @@ async def test_daily_review_meta_radar_settlement_clv_and_discovery(review_clien
                 match_id="m_old_bo1", tournament_name="LEC", bo_type=1, status="finished",
                 start_time=now - timedelta(hours=15), team_home="G2", team_away="FNC", data_reliability=0.80,
             ),
+            MatchRecord(
+                match_id="m_no_start", tournament_name="ERL", bo_type=3, status="started",
+                start_time=None, team_home="A1", team_away="B1", data_reliability=0.50,
+            ),
             PredictionRecord(signal_id="sig_oe", match_id="m_cold", market_id="mk_oe", selection_id="s_oe", market_type="kills_odd_even", market_name_vi="Chẵn lẻ", stat_prob=None),
+            PredictionRecord(signal_id="sig_rng", match_id="m_cold", market_id="mk_rng", selection_id="s_rng", market_type="baron_form_rng", market_name_vi="Hình thái Baron", stat_prob=None),
+            PredictionRecord(signal_id="sig_fd_side", match_id="m_cold", market_id="mk_fd", selection_id="s_fd", market_type="first_dragon", market_name_vi="Giết rồng đầu tiên", selection_name_vi="Blue Side", stat_prob=None),
             PredictionRecord(signal_id="sig_unk", match_id="m_cold", market_id="mk_unk", selection_id="s_unk", market_type="unknown_prop", market_name_vi="Rồng Ngàn Tuổi", stat_prob=None),
             PredictionRecord(signal_id="sig_ch", match_id="m_out", market_id="mk_ch", selection_id="s_ch", market_type="most_picked_champion", market_name_vi="Tướng chọn nhiều nhất", stat_prob=None),
-            PredictionRecord(signal_id="sig_b1", match_id="m_old_bo1", market_id="mk_1", selection_id="s_1", bo_format="BO1", market_type="match_winner", overround_pct=5.2, stat_prob=0.65),
             PredictionRecord(signal_id="sig_dr", match_id="m_cold", market_id="mk_2", selection_id="s_2", bo_format="BO3", market_type="total_dragons_ou", overround_pct=9.1, stat_prob=0.62),
-            BetLedgerRecord(bet_id="b_win_bo1", signal_id="sig_b1", match_id="m_old_bo1", match_label="G2 vs FNC", round_label="Toàn trận", market_type="match_winner", market_category="main", mode="dry_run", status="won", stake_k=50.0, profit_k=40.0, win_prob_at_bet=0.70, clv_pct=3.5, placed_at=now - timedelta(days=1)),
-            BetLedgerRecord(bet_id="b_loss_obj", signal_id="sig_dr", match_id="m_cold", match_label="T1 vs BLG", round_label="R3", market_type="total_dragons_ou", market_category="prop", mode="dry_run", status="lost", stake_k=40.0, profit_k=-40.0, win_prob_at_bet=0.60, clv_pct=-1.5, placed_at=now - timedelta(days=1)),
+            MarketSnapshotRecord(match_id="m_old_bo1", market_id="mk_1", selection_id="s_1", decimal_odds=1.80, implied_prob_devig=0.53, overround=5.2, captured_at=now - timedelta(days=1, minutes=5)),
+            BetLedgerRecord(bet_id="b_win_bo1", signal_id="sig_deleted_after_archive", match_id="m_old_bo1", selection_id="s_1", match_label="G2 vs FNC", round_label="Toàn trận", market_type="match_winner", market_category="main", mode="dry_run", status="won", stake_k=50.0, profit_k=40.0, win_prob_at_bet=0.70, clv_pct=3.5, placed_at=now - timedelta(days=1)),
+            BetLedgerRecord(bet_id="b_loss_obj", signal_id="sig_dr", match_id="m_cold", selection_id="s_2", match_label="T1 vs BLG", round_label="R3", market_type="total_dragons_ou", market_category="prop", mode="dry_run", status="lost", stake_k=40.0, profit_k=-40.0, win_prob_at_bet=0.60, clv_pct=-1.5, overround_pct_at_bet=9.1, placed_at=now - timedelta(days=1)),
             BetLedgerRecord(bet_id="b_pend_out", match_id="m_out", match_label="MSI 2026", round_label="Chung cuộc", market_type="outright_winner", market_category="prop", mode="dry_run", status="pending", stake_k=34.0, placed_at=now - timedelta(hours=30)),
             BetLedgerRecord(bet_id="b_stale_start", match_id="m_old_bo1", match_label="G2 vs FNC", market_name_vi="Đội thắng", round_label="Toàn trận", market_type="match_winner", market_category="main", mode="live", status="pending", stake_k=50.0, placed_at=now - timedelta(hours=10)),
-            BetLedgerRecord(bet_id="b_stale_age", match_id="m_cold", match_label="T1 vs BLG", market_name_vi="Tổng mạng", round_label="R1", market_type="total_kills_ou", market_category="prop", mode="dry_run", status="pending", stake_k=34.0, placed_at=now - timedelta(hours=20)),
-            BetLedgerRecord(bet_id="b_fresh_pend", match_id="m_cold", match_label="T1 vs BLG", market_name_vi="Đội thắng", round_label="Toàn trận", market_type="match_winner", market_category="main", mode="dry_run", status="pending", stake_k=34.0, placed_at=now - timedelta(hours=2)),
+            BetLedgerRecord(bet_id="b_stale_no_start", match_id="m_no_start", match_label="A1 vs B1", market_name_vi="Tổng mạng", round_label="R1", market_type="total_kills_ou", market_category="prop", mode="dry_run", status="pending", stake_k=34.0, placed_at=now - timedelta(hours=20)),
+            BetLedgerRecord(bet_id="b_early_future_pend", match_id="m_cold", match_label="T1 vs BLG", market_name_vi="Đội thắng", round_label="Toàn trận", market_type="match_winner", market_category="main", mode="dry_run", status="pending", stake_k=34.0, placed_at=now - timedelta(hours=24)),
         ])
 
     res = await review_client.get("/api/diagnostics/daily-review?days=30")
@@ -124,7 +130,7 @@ async def test_daily_review_meta_radar_settlement_clv_and_discovery(review_clien
     assert "secret_i18n_tok" not in res.text and "tok_wire_secret" not in res.text
     body = res.json()
 
-    assert {x["market_type"] for x in body["unmodelable_markets_sample"]} == {"kills_odd_even", "unknown_prop", "most_picked_champion"}
+    assert {x["market_type"] for x in body["unmodelable_markets_sample"]} == {"kills_odd_even", "baron_form_rng", "first_dragon", "unknown_prop", "most_picked_champion"}
     assert {x["market_type"] for x in body["actionable_unmodeled_markets"]} == {"unknown_prop", "most_picked_champion"}
 
     radar = body["active_meta_radar"]
@@ -135,13 +141,15 @@ async def test_daily_review_meta_radar_settlement_clv_and_discovery(review_clien
 
     sh = body["settlement_health"]
     assert (sh["total_pending_count"], sh["outright_pending_count"], sh["stale_regular_pending_count"]) == (4, 1, 2)
-    assert {x["bet_id"] for x in sh["stale_regular_pending_items"]} == {"b_stale_start", "b_stale_age"}
+    assert {x["bet_id"] for x in sh["stale_regular_pending_items"]} == {"b_stale_start", "b_stale_no_start"}
+    stale_by_id = {x["bet_id"]: x for x in sh["stale_regular_pending_items"]}
+    assert stale_by_id["b_stale_start"]["start_time"] is not None and stale_by_id["b_stale_no_start"]["start_time"] is None
 
     clv = body["quant_family_clv"]
     assert clv["by_family"]["main_series"]["won"] == 1 and clv["by_family"]["main_series"]["brier_score"] == pytest.approx(0.09)
     assert clv["by_family"]["duration_objectives"]["lost"] == 1 and clv["by_family"]["duration_objectives"]["avg_clv_pct"] == pytest.approx(-1.5)
     assert clv["by_round_band"]["fearless_late_r3_r5"]["decided"] == 1
-    assert clv["by_vig_band"]["normal_vig_le_7_5"]["decided"] == 1 and clv["by_vig_band"]["high_vig_gt_7_5"]["decided"] == 1
+    assert clv["by_vig_band"]["normal_vig_le_7_5"]["decided"] == 1 and clv["by_vig_band"]["high_vig_gt_7_5"]["decided"] == 1 and clv["by_vig_band"]["unknown_vig"]["decided"] == 0
     assert clv["by_bo_format"]["bo1"]["won"] == 1 and clv["by_bo_format"]["bo3_bo5"]["lost"] == 1
 
     disc = body["raybet_schema_discovery"]

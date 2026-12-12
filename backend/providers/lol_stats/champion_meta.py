@@ -49,19 +49,22 @@ def _extract_draft(game: GameRecord) -> tuple[list[tuple[str, bool]], list[str]]
 def _prior_rates(games: list[GameRecord]) -> tuple[dict[str, float], dict[str, float]]:
     pick_cnt: Counter[str] = Counter()
     ban_cnt: Counter[str] = Counter()
-    total = 0
+    total_picks = 0
+    total_bans = 0
     for g in games:
         picks, bans = _extract_draft(g)
-        if not picks and not bans:
-            continue
-        total += 1
-        for ch, _ in picks:
-            pick_cnt[_champ_key(ch)] += 1
-        for ch in bans:
-            ban_cnt[_champ_key(ch)] += 1
-    if total == 0:
-        return {}, {}
-    return {k: v / total for k, v in pick_cnt.items()}, {k: v / total for k, v in ban_cnt.items()}
+        if picks:
+            total_picks += 1
+            for ch, _ in picks:
+                pick_cnt[_champ_key(ch)] += 1
+        if bans:
+            total_bans += 1
+            for ch in bans:
+                ban_cnt[_champ_key(ch)] += 1
+    return (
+        {k: v / total_picks for k, v in pick_cnt.items()} if total_picks else {},
+        {k: v / total_bans for k, v in ban_cnt.items()} if total_bans else {},
+    )
 
 
 def build_champion_meta(
@@ -76,7 +79,7 @@ def build_champion_meta(
     labels: dict[str, str] = {}
     raw_p, raw_b, raw_w = Counter(), Counter(), Counter()
     wp, wb, ww = defaultdict(float), defaultdict(float), defaultdict(float)
-    sample_games, n_eff = 0, 0.0
+    sample_games, n_eff_pick, n_eff_ban = 0, 0.0, 0.0
 
     for g in tournament_games:
         picks, bans = _extract_draft(g)
@@ -84,7 +87,10 @@ def build_champion_meta(
             continue
         w = stage_game_weight(g.tournament, current_stage)
         sample_games += 1
-        n_eff += w
+        if picks:
+            n_eff_pick += w
+        if bans:
+            n_eff_ban += w
         for ch, won in picks:
             if k := _champ_key(ch):
                 labels.setdefault(k, ch)
@@ -99,7 +105,7 @@ def build_champion_meta(
                 raw_b[k] += 1
                 wb[k] += w
 
-    if sample_games == 0 or n_eff <= 0.0:
+    if sample_games == 0 or (n_eff_pick <= 0.0 and n_eff_ban <= 0.0):
         return ChampionMetaSummary()
 
     entries = [
@@ -108,12 +114,19 @@ def build_champion_meta(
             picks=raw_p[k],
             bans=raw_b[k],
             wins=raw_w[k],
-            pick_rate=round(min(1.0, wp[k] / n_eff), 3),
-            ban_rate=round(min(1.0, wb[k] / n_eff), 3),
-            presence_rate=round(min(1.0, (wp[k] + wb[k]) / n_eff), 3),
+            pick_rate=round(min(1.0, wp[k] / n_eff_pick), 3) if n_eff_pick > 0.0 else 0.0,
+            ban_rate=round(min(1.0, wb[k] / n_eff_ban), 3) if n_eff_ban > 0.0 else 0.0,
+            presence_rate=round(
+                min(
+                    1.0,
+                    (wp[k] / n_eff_pick if n_eff_pick > 0.0 else 0.0)
+                    + (wb[k] / n_eff_ban if n_eff_ban > 0.0 else 0.0),
+                ),
+                3,
+            ),
             win_rate=round((ww[k] + 1.0) / (wp[k] + 2.0) if wp[k] > 0.0 else 0.5, 3),
-            posterior_pick_prob=round(min(1.0, (wp[k] + prior_alpha * prior_pick_map.get(k, 0.06)) / (n_eff + prior_alpha)), 3),
-            posterior_ban_prob=round(min(1.0, (wb[k] + prior_alpha * prior_ban_map.get(k, 0.06)) / (n_eff + prior_alpha)), 3),
+            posterior_pick_prob=round(min(1.0, (wp[k] + prior_alpha * prior_pick_map.get(k, 0.06)) / (n_eff_pick + prior_alpha)), 3),
+            posterior_ban_prob=round(min(1.0, (wb[k] + prior_alpha * prior_ban_map.get(k, 0.06)) / (n_eff_ban + prior_alpha)), 3),
         )
         for k, label in labels.items()
     ]

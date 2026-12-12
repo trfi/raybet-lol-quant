@@ -37,6 +37,7 @@ _SQLITE_COLUMN_MIGRATIONS: dict[str, tuple[tuple[str, str], ...]] = {
         ("closing_devig_prob", "FLOAT"),
         ("clv_pct", "FLOAT"),
         ("implied_prob_devig_at_bet", "FLOAT"),
+        ("overround_pct_at_bet", "FLOAT"),
     ),
 }
 

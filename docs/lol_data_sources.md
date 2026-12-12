@@ -49,7 +49,7 @@ Teams with < 5 games, unresolved entity status, or showmatch/caster keywords (is
 
 ## Champion Meta & Fearless Pool Depth (backend/providers/lol_stats/champion_meta.py)
 
-- Pick Rate vs Presence: High-ban OP champions carry high presence_rate (pick_rate + ban_rate) yet low pick_rate because they are rarely left open. ChampionMeta tracks picks, bans, wins, pick_rate, ban_rate, presence_rate, and Beta-Binomial posteriors (posterior_pick_prob, posterior_ban_prob) with 0.35x Play-In discounting in Main Event.
+- Pick Rate vs Presence: High-ban OP champions carry high presence_rate (pick_rate + ban_rate) yet low pick_rate because they are rarely left open. ChampionMeta tracks picks, bans, wins, pick_rate, ban_rate, presence_rate, and Beta-Binomial posteriors (posterior_pick_prob, posterior_ban_prob) with 0.35x Play-In discounting in Main Event. Pick and ban effective denominators (n_eff_pick vs n_eff_ban, and prior total_picks vs total_bans) are tracked separately so leagues whose ScoreboardGames omit ban columns fall back cleanly to patch ban priors instead of diluting posterior_ban_prob toward zero.
 - Team Champion Metrics: Computed from PlayerGameStat.champion over 45 days:
   - champion_pool_depth in [0.20, 0.98]: weighted toward high-leverage Fearless Draft roles (TOP 0.30, BOT 0.25, MID 0.20, JUNGLE 0.15, SUPPORT 0.10) using a smooth exponential saturation curve (1 - exp(-eff_champs / 6.5)) rather than a linear / 5.0 cap so rosters with 5 vs 12+ champions per role remain clearly separated in Fearless R3-R5 adjustments.
   - support_kill_aggression in [0.5, 1.8]: reflects engage/damage-heavy support tendencies for Support Kills props.

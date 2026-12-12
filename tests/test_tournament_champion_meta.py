@@ -89,6 +89,13 @@ def test_champion_meta_and_region_priors() -> None:
     assert bans_map["Aurora"].posterior_ban_prob > bans_map["Aurora"].posterior_pick_prob * 4
     assert picks_map["Orianna"].pick_rate > 0.85 and picks_map["Orianna"].ban_rate == 0.0
 
+    # ERL tournaments omitting ban columns must not dilute posterior_ban_prob toward zero
+    no_ban_games = [_g(f"NB{i}", blue_picks=["Skarner", "Nautilus", "Orianna", "Kai'Sa", "Rell"]) for i in range(50)]
+    prior_games = [_g(f"PR{i}", blue_picks=["Orianna"], blue_bans=["Skarner"]) for i in range(10)]
+    cm_nb = build_champion_meta(no_ban_games, current_stage="knockout_playoffs", patch_prior_games=prior_games)
+    nb_bans = {e.champion: e for e in cm_nb.top_bans}
+    assert nb_bans["Skarner"].ban_rate == 0.0 and nb_bans["Skarner"].posterior_ban_prob == pytest.approx(1.0, abs=0.01)
+
     deep = ([PlayerGameStat(game_id=f"G{i}", player_name="T", team="T1", role="TOP", champion=c, won=True) for i, c in enumerate(["KSante", "Rumble", "Jax", "Renekton", "Gnar"])]
             + [PlayerGameStat(game_id=f"G{i}", player_name="B", team="T1", role="BOT", champion=c, won=True) for i, c in enumerate(["Kai'Sa", "Xayah", "Ashe", "Jhin", "Varus"])]
             + [PlayerGameStat(game_id="G0", player_name="S", team="T1", role="SUPPORT", champion="Pyke", kills=4, won=True)])

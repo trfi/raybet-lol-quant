@@ -5,10 +5,10 @@ from collections.abc import Callable
 from datetime import datetime, timedelta
 from typing import Any
 
-from sqlalchemy import desc, func, select
+from sqlalchemy import and_, desc, func, not_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from backend.db.models import BetLedgerRecord, MatchRecord, PredictionRecord
+from backend.db.models import BetLedgerRecord, MarketSnapshotRecord, MatchRecord, PredictionRecord
 from backend.db.repository import _as_utc
 from backend.providers.raybet.client import get_cached_i18n_vi
 from backend.providers.raybet.i18n_catalog import _PROP_MARKET_TYPES
@@ -18,6 +18,17 @@ _MAIN_TYPES = {"match_winner", "map_winner", "map_handicap", "exact_map_score", 
 _OBJ_TYPES = {"game_duration_ou", "first_dragon", "total_dragons_ou", "dragon_soul", "first_baron", "total_barons_ou", "tower_handicap", "total_towers_ou", "total_inhibitors_ou"}
 _CHAMP_PREFIXES = ("champion_", "most_picked", "most_banned", "unique_champions")
 _EXOTIC_TAGS = {"o.select", "o.mselect", "select", "mselect", "ab", "abn"}
+_NON_ACTIONABLE_UNMODELED_TYPES = (
+    "kills_odd_even",
+    "dragon_attribute_rng",
+    "baron_form_rng",
+    "baron_buff_prop",
+    "first_blood_role_prop",
+    "first_blood_assists_prop",
+    "triple_kill_occur",
+)
+_SIDE_GATED_FIRST_OBJ_TYPES = ("first_dragon", "first_blood", "first_baron")
+_BLUE_RED_SIDE_LABELS = ("Blue Side", "Red Side", "Bên xanh", "Bên đỏ", "Đội xanh", "Đội đỏ", "蓝方", "红方")
 _LOL_KWS = ("champion", "hero", "pick", "ban", "dragon", "drake", "soul", "baron", "herald", "grub", "void", "elder", "tower", "turret", "inhibitor", "nexus", "penta", "outright", "tướng", "rồng", "trụ", "cấm", "chọn", "vô địch")
 
 
@@ -37,7 +48,16 @@ def _loads_json(raw: str | None, default: Any) -> Any:
 async def aggregate_actionable_unmodeled_markets(session: AsyncSession) -> list[dict[str, Any]]:
     stmt = (
         select(PredictionRecord.market_type, PredictionRecord.market_name_vi, func.count(PredictionRecord.signal_id).label("cnt"))
-        .where(PredictionRecord.stat_prob.is_(None), PredictionRecord.market_type != "kills_odd_even")
+        .where(
+            PredictionRecord.stat_prob.is_(None),
+            PredictionRecord.market_type.notin_(_NON_ACTIONABLE_UNMODELED_TYPES),
+            not_(
+                and_(
+                    PredictionRecord.market_type.in_(_SIDE_GATED_FIRST_OBJ_TYPES),
+                    PredictionRecord.selection_name_vi.in_(_BLUE_RED_SIDE_LABELS),
+                )
+            ),
+        )
         .group_by(PredictionRecord.market_type, PredictionRecord.market_name_vi)
         .order_by(desc(func.count(PredictionRecord.signal_id)), PredictionRecord.market_type.asc(), PredictionRecord.market_name_vi.asc())
         .limit(20)
@@ -91,8 +111,16 @@ async def aggregate_settlement_health(session: AsyncSession, now: datetime) -> d
             continue
         placed_utc, start_utc = _as_utc(b.placed_at), _as_utc(st_dt)
         hours = round(max(0.0, (now - placed_utc).total_seconds() / 3600.0), 2) if placed_utc else 0.0
-        if (start_utc and (now - start_utc) > timedelta(hours=12)) or (placed_utc and (now - placed_utc) > timedelta(hours=18)):
-            stale_items.append({"bet_id": b.bet_id, "match_label": b.match_label, "market_name_vi": b.market_name_vi, "mode": b.mode, "placed_at": _iso_utc(b.placed_at), "hours_pending": hours})
+        is_stale = (
+            (now - start_utc) > timedelta(hours=12)
+            if start_utc is not None
+            else (placed_utc is not None and (now - placed_utc) > timedelta(hours=18))
+        )
+        if is_stale:
+            stale_items.append({
+                "bet_id": b.bet_id, "match_label": b.match_label, "market_name_vi": b.market_name_vi,
+                "mode": b.mode, "placed_at": _iso_utc(b.placed_at), "start_time": _iso_utc(st_dt), "hours_pending": hours,
+            })
     stale_items.sort(key=lambda x: -x["hours_pending"])
     return {"total_pending_count": len(pending), "outright_pending_count": outright_cnt, "stale_regular_pending_count": len(stale_items), "stale_regular_pending_items": stale_items[:10]}
 
@@ -113,6 +141,33 @@ async def aggregate_quant_family_clv(session: AsyncSession, cutoff_bets: datetim
     sids, mids = {b.signal_id for b in bets if b.signal_id}, {b.match_id for b in bets if b.match_id}
     pred_map = {str(sid): (ovr, bof) for sid, ovr, bof in ((await session.execute(select(PredictionRecord.signal_id, PredictionRecord.overround_pct, PredictionRecord.bo_format).where(PredictionRecord.signal_id.in_(sids)))).all() if sids else [])}
     match_bo = {str(mid): int(bo if bo is not None else 3) for mid, bo in ((await session.execute(select(MatchRecord.match_id, MatchRecord.bo_type).where(MatchRecord.match_id.in_(mids)))).all() if mids else [])}
+    missing_snap_keys = {
+        (b.match_id, b.selection_id)
+        for b in bets
+        if b.overround_pct_at_bet is None and pred_map.get(b.signal_id, (None, None))[0] is None and b.match_id and b.selection_id
+    }
+    snap_overrounds: dict[tuple[str, str], list[tuple[datetime | None, float]]] = {}
+    if missing_snap_keys:
+        snap_mids = {k[0] for k in missing_snap_keys}
+        snap_sels = {k[1] for k in missing_snap_keys}
+        snap_rows = (
+            await session.execute(
+                select(
+                    MarketSnapshotRecord.match_id,
+                    MarketSnapshotRecord.selection_id,
+                    MarketSnapshotRecord.overround,
+                    MarketSnapshotRecord.captured_at,
+                ).where(
+                    MarketSnapshotRecord.match_id.in_(snap_mids),
+                    MarketSnapshotRecord.selection_id.in_(snap_sels),
+                    MarketSnapshotRecord.overround > 0.0,
+                )
+            )
+        ).all()
+        for mid, sel_id, snap_ovr, cap_at in snap_rows:
+            k = (str(mid), str(sel_id))
+            if k in missing_snap_keys and snap_ovr is not None:
+                snap_overrounds.setdefault(k, []).append((_as_utc(cap_at), float(snap_ovr)))
     mk = lambda keys: {k: {"won": 0, "lost": 0, "staked": 0.0, "profit": 0.0, "clvs": [], "briers": []} for k in keys}
     groups = {
         "by_family": mk(("main_series", "kill_player_props", "duration_objectives", "champion_outright")),
@@ -122,7 +177,14 @@ async def aggregate_quant_family_clv(session: AsyncSession, cutoff_bets: datetim
     }
     for b in bets:
         mt, rl = (b.market_type or "").strip().lower(), (b.round_label or "").strip()
-        ovr, bof = pred_map.get(b.signal_id, (None, None))
+        pred_ovr, bof = pred_map.get(b.signal_id, (None, None))
+        ovr = b.overround_pct_at_bet if b.overround_pct_at_bet is not None else pred_ovr
+        if ovr is None and (cand := snap_overrounds.get((b.match_id, b.selection_id))):
+            placed_utc = _as_utc(b.placed_at)
+            if placed_utc is not None:
+                _, ovr = min(cand, key=lambda item: abs((item[0] - placed_utc).total_seconds()) if item[0] is not None else float("inf"))
+            else:
+                _, ovr = max(cand, key=lambda item: item[0].timestamp() if item[0] is not None else 0.0)
         bo_type = match_bo.get(b.match_id)
         is_out = rl == "Chung cuộc" or mt.startswith("outright") or (bof or "").upper() == "OUTRIGHT" or bo_type == 0
         fam = "champion_outright" if (is_out or mt.startswith(_CHAMP_PREFIXES)) else ("duration_objectives" if mt in _OBJ_TYPES else ("main_series" if (mt in _MAIN_TYPES or b.market_category == "main") else "kill_player_props"))
