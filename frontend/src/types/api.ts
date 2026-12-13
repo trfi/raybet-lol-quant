@@ -256,6 +256,7 @@ export interface AuthLoginResponse {
 
 export interface AutoBetDecision {
   timestamp: string;
+  match_id?: string;
   match_name: string;
   selection_label: string;
   tier: string;
@@ -507,6 +508,25 @@ export interface MatchTeamSummary {
   match_odds: number | null;
 }
 
+export type SelectionOutcome = 'won' | 'lost' | 'void';
+
+export interface MatchPredictionTierStats {
+  total: number;
+  won: number;
+  lost: number;
+  void: number;
+}
+
+export interface MatchPredictionSummary {
+  total_signals: number;
+  decided: number;
+  won: number;
+  lost: number;
+  void: number;
+  hit_rate: number | null;
+  by_tier?: Record<string, MatchPredictionTierStats>;
+}
+
 export interface MatchSummary {
   match_id: string;
   tournament: string;
@@ -523,10 +543,19 @@ export interface MatchSummary {
   is_low_data_warning: boolean;
   tournament_patch?: string;
   tournament_stage?: string;
+  home_score?: number | null;
+  away_score?: number | null;
+  round_scores?: Record<string, [number, number]>;
+  result_synced_at?: string | null;
+  bet_count?: number;
+  bet_profit_k?: number | null;
+  prediction_summary?: MatchPredictionSummary | null;
 }
 
 export interface MatchesResponse {
   updated_at: string;
+  total?: number;
+  has_more?: boolean;
   items: MatchSummary[];
 }
 
@@ -547,6 +576,7 @@ export interface MarketSelectionDetail {
   llm_prob: number | null;
   reasoning_vi: string | null;
   warnings: string[];
+  outcome?: SelectionOutcome | null;
 }
 
 export interface MarketDetail {
@@ -694,6 +724,17 @@ export interface MatchDetailResponse {
   rounds: MatchRoundMarkets[];
   odds_movement: OddsMovementPoint[];
   historical_stats: HistoricalStats;
+  placed_bets?: BetLedgerItem[];
+}
+
+export interface MatchResultSyncResponse {
+  ok: boolean;
+  updated: boolean;
+  status: string;
+  home_score?: number | null;
+  away_score?: number | null;
+  message: string;
+  detail: MatchDetailResponse;
 }
 
 export interface BetTarget {
@@ -785,6 +826,8 @@ export interface BetLedgerItem {
   mode: BetMode;
   status: 'pending' | 'won' | 'lost' | 'void' | 'cancelled' | 'placed_dry_run';
   match_id: string;
+  market_id?: string;
+  selection_id?: string;
   match_label: string;
   tournament: string;
   round_label: string;

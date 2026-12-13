@@ -55,6 +55,12 @@ class MatchRecord(Base):
     historical_context_json: Mapped[str] = mapped_column(Text, default="{}")
     data_reliability: Mapped[float] = mapped_column(Float, default=0.0)
     is_showmatch_or_thin: Mapped[bool] = mapped_column(Boolean, default=False)
+    home_score: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    away_score: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    round_scores_json: Mapped[str] = mapped_column(Text, default="{}")
+    archived_predictions_json: Mapped[str] = mapped_column(Text, default="[]")
+    settlement_results_json: Mapped[str] = mapped_column(Text, default="{}")
+    result_synced_at: Mapped[datetime | None] = mapped_column(UTCDateTime(), nullable=True)
     updated_at: Mapped[datetime] = mapped_column(UTCDateTime(), default=utcnow, onupdate=utcnow)
 
 

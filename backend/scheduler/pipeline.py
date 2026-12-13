@@ -462,6 +462,7 @@ class SchedulerManager:
         self._resume_job_id = "prematch_lol_auto_resume"
         self._upcoming_resume_job_id = "prematch_lol_upcoming_match_watch"
         self._settlement_job_id = "pending_bet_settlement"
+        self._result_sync_job_id = "match_result_sync"
         self._new_match_job_id = "new_match_watch"
         self._maintenance_job_id = "daily_db_maintenance"
         self._digest_job_id = "daily_telegram_digest"
@@ -552,6 +553,20 @@ class SchedulerManager:
             "interval",
             minutes=PENDING_SETTLEMENT_INTERVAL_MINUTES,
             id=self._settlement_job_id,
+            max_instances=1,
+            coalesce=True,
+            replace_existing=True,
+        )
+        from backend.app.services.match_result_service import (
+            MATCH_RESULT_SYNC_INTERVAL_MINUTES,
+            sync_recent_started_matches,
+        )
+
+        self._scheduler.add_job(
+            sync_recent_started_matches,
+            "interval",
+            minutes=MATCH_RESULT_SYNC_INTERVAL_MINUTES,
+            id=self._result_sync_job_id,
             max_instances=1,
             coalesce=True,
             replace_existing=True,

@@ -164,10 +164,12 @@ Field enums:
 
 ---
 
-## 3. Pre-Match LOL Matches & Full Market Explorer
+## 3. Pre-Match & Completed LOL Matches + Full Market Explorer
 
 ### GET /api/matches
-Returns `{ "updated_at": string, "items": MatchSummary[] }`:
+Query parameters: `status` (default `"pre_match"`; supports `"pre_match"`, `"completed"` for `started`/`live`/`finished`/`cancelled`, specific status, or `"all"`), `search` (case-insensitive team/tournament filter), `has_bets` (`false`; when `true` returns only matches with non-cancelled bets), `limit` (`1`-`200`), `offset` (`>= 0`). Pre-match lists sort soonest-first; completed lists sort newest-first.
+
+Returns `{ "updated_at": string, "total": number, "has_more": boolean, "items": MatchSummary[] }`:
 
 ```json
 {
@@ -181,14 +183,17 @@ Returns `{ "updated_at": string, "items": MatchSummary[] }`:
   "team_a": { "name": "T1", "logo_url": null, "resolved_name": "T1", "elo": 1680, "recent_win_rate": 0.70, "match_odds": 1.65 },
   "team_b": { "name": "BLG", "logo_url": null, "resolved_name": "Bilibili Gaming", "elo": 1665, "recent_win_rate": 0.65, "match_odds": 2.20 },
   "market_count": 121, "signal_count": 3, "best_tier": "S", "best_win_prob": 0.684,
-  "data_reliability": 0.82, "is_low_data_warning": false
+  "data_reliability": 0.82, "is_low_data_warning": false,
+  "home_score": null, "away_score": null, "round_scores": {}, "result_synced_at": null,
+  "bet_count": 0, "bet_profit_k": null,
+  "prediction_summary": { "total_signals": 3, "decided": 0, "won": 0, "lost": 0, "void": 0, "hit_rate": null, "by_tier": { "S": { "total": 1, "won": 0, "lost": 0, "void": 0 } } }
 }
 ```
 
-Notes: `bo_format` supports `"OUTRIGHT"` (`bo_type == 0`); `tournament_patch` and `tournament_stage` are optional backward-compatible fields.
+Notes: `bo_format` supports `"OUTRIGHT"` (`bo_type == 0`); `tournament_patch` and `tournament_stage` are optional backward-compatible fields. For archived matches, `signal_count`, `best_tier`, `best_win_prob`, and `prediction_summary` are derived from `MatchRecord.archived_predictions_json` crossed against synced selection outcomes while the active `predictions` table remains pre-match only.
 
 ### GET /api/matches/{match_id}
-Returns full match detail across rounds (`Toàn trận` / `full`, `Chung cuộc` / `outright`, `R1`..`R5`), all markets with model overlays, odds movement points, and historical analytics (with backward-compatible optional `prop_reliability`, `tournament_meta`, `champion_meta`, and expanded `team_comparison` fields):
+Returns full match detail across rounds (`Toàn trận` / `full`, `Chung cuộc` / `outright`, `R1`..`R5`), all markets with model overlays (falling back to archived pre-match predictions for completed matches) and synced per-selection `outcome` (`"won" | "lost" | "void" | null`), `placed_bets` (`BetLedgerItem[]`), odds movement points, and historical analytics (with backward-compatible optional `prop_reliability`, `tournament_meta`, `champion_meta`, and expanded `team_comparison` fields):
 
 ```json
 {
@@ -206,7 +211,7 @@ Returns full match detail across rounds (`Toàn trận` / `full`, `Chung cuộc`
               "selection_id": "sel_880001", "name_vi": "T1", "line": null, "decimal_odds": 1.65,
               "implied_prob_devig": 0.5712, "win_prob": 0.590, "ev_pct": -2.65, "edge_pct": 1.88,
               "tier": "SKIP", "kelly_stake_k": 0.0, "signal_id": null,
-              "stat_prob": 0.595, "jev_prob": 0.585, "llm_prob": 0.590, "reasoning_vi": null, "warnings": []
+              "stat_prob": 0.595, "jev_prob": 0.585, "llm_prob": 0.590, "reasoning_vi": null, "warnings": [], "outcome": null
             }
           ]
         }
@@ -267,9 +272,13 @@ Returns full match detail across rounds (`Toàn trận` / `full`, `Chung cuộc`
     },
     "kill_distribution": [{ "bucket": "<20", "prob_pct": 18.2 }, { "bucket": "20-24", "prob_pct": 29.5 }, { "bucket": "25-27", "prob_pct": 20.7 }, { "bucket": "28-32", "prob_pct": 19.4 }, { "bucket": ">32", "prob_pct": 12.2 }],
     "player_props": [{ "team": "T1", "player_name": "Faker", "role": "MID", "avg_kills": 4.8, "avg_deaths": 2.6, "kill_share_pct": 28.4 }]
-  }
+  },
+  "placed_bets": []
 }
 ```
+
+### POST /api/matches/{match_id}/sync-result
+Fetches latest score, per-map scores, match status (`finished` / `cancelled` / `started`), and per-selection settlement outcomes from public Raybet `GET /v2/odds` (with `match_type=4` fallback; zero AI calls), persists them on `matches`, and returns `{ "ok": boolean, "updated": boolean, "status": string, "home_score": number | null, "away_score": number | null, "message": string, "detail": MatchDetailResponse }` (`404` if unknown `match_id`).
 
 ---
 
@@ -289,7 +298,7 @@ Returns full match detail across rounds (`Toàn trận` / `full`, `Chung cuộc`
   - `summary`: `{ total_bets, pending_bets, won_bets, lost_bets, void_bets, hit_rate, total_staked_k, net_profit_k, roi_pct, avg_odds, avg_clv_pct, clv_sample_count }`.
   - `breakdowns`: `{ by_tier, by_category, by_market_type, by_tournament, by_source }`, each row `{ key, label, bets, won, lost, hit_rate, staked_k, profit_k, roi_pct, avg_clv_pct }`.
   - `equity_curve` (grouped in `Asia/Ho_Chi_Minh` UTC+7): `[{ date, cumulative_profit_k, cumulative_roi_pct, bets_count }]`.
-  - `items`: `[{ bet_id, raybet_order_id, mode, status, match_id, match_label, tournament, round_label, market_type, market_category, source, market_name_vi, selection_name_vi, stake_k, executed_odds, closing_odds, closing_devig_prob, clv_pct, potential_payout_k, profit_k, win_prob_at_bet, ev_pct_at_bet, tier, placed_at, settled_at }]`.
+  - `items`: `[{ bet_id, raybet_order_id, mode, status, match_id, market_id, selection_id, match_label, tournament, round_label, market_type, market_category, source, market_name_vi, selection_name_vi, stake_k, executed_odds, closing_odds, closing_devig_prob, clv_pct, potential_payout_k, profit_k, win_prob_at_bet, ev_pct_at_bet, tier, placed_at, settled_at }]`.
 - GET /api/bets/export.csv: UTF-8-BOM `text/csv` attachment (`raybet_bets.csv`) with UTC+7 timestamps, CLV%, source, and P&L.
 
 ### GET /api/backtest/latest & POST /api/backtest/run

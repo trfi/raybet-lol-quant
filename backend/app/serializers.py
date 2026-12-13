@@ -73,6 +73,8 @@ def serialize_bet(rec: BetLedgerRecord) -> dict[str, Any]:
         "mode": rec.mode,
         "status": rec.status,
         "match_id": rec.match_id,
+        "market_id": rec.market_id,
+        "selection_id": rec.selection_id,
         "match_label": rec.match_label,
         "tournament": rec.tournament,
         "round_label": rec.round_label,

@@ -1,4 +1,5 @@
 import type { BetLedgerItem } from '../../types/api';
+import { routeHref } from '../../routing';
 import { formatClv, formatK, formatOdds, formatPct, formatSignedK, formatSignedPct, formatTimeVi, signedTextClass } from '../../utils/format';
 import { Button } from '../ui/Button';
 
@@ -42,7 +43,16 @@ export function BetHistoryTable({ items, busyBetId, onCancelBet, onSettleBet }: 
                 {bet.source === 'auto_bet' ? 'Auto-Bet' : '1-click'} · {formatTimeVi(bet.placed_at)} · Tier {bet.tier}
               </p>
               <b className="block truncate font-display text-[17px] font-bold">
-                {bet.match_label}
+                {bet.match_id ? (
+                  <a
+                    href={routeHref({ page: 'matches', matchId: bet.match_id })}
+                    className="text-fg no-underline hover:underline hover:decoration-cobalt-text hover:decoration-2 hover:underline-offset-4"
+                  >
+                    {bet.match_label}
+                  </a>
+                ) : (
+                  bet.match_label
+                )}
                 {bet.round_label && <span className="ml-1.5 font-normal text-muted">{bet.round_label}</span>}
               </b>
               <span className="text-[13.5px] text-muted">

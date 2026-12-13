@@ -1,19 +1,112 @@
-"""Match detail and odds-movement serializers."""
+"""Match detail, summary, post-match accuracy, and odds-movement serializers."""
 from __future__ import annotations
 
 import json
 from collections import defaultdict
 from typing import Any
 
-from backend.db.models import MarketSnapshotRecord, MatchRecord, PredictionRecord
+from backend.db.models import BetLedgerRecord, MarketSnapshotRecord, MatchRecord, PredictionRecord
+from backend.providers.raybet.results import clean_selection_id
 from backend.scheduler.events import format_iso_utc as _iso
 
 
-def _parse_json(raw: str, default: Any) -> Any:
+def _parse_json(raw: str | None, default: Any) -> Any:
+    if not raw:
+        return default
     try:
         return json.loads(raw)
     except Exception:
         return default
+
+
+def _pred_attr(p: Any, key: str, default: Any = None) -> Any:
+    if isinstance(p, dict):
+        return p.get(key, default)
+    return getattr(p, key, default)
+
+
+def _pred_warnings(p: Any) -> list[str]:
+    if isinstance(p, dict):
+        w = p.get("warnings")
+        return list(w) if isinstance(w, list) else []
+    return list(_parse_json(getattr(p, "warnings_json", "[]"), []))
+
+
+def _resolve_predictions(rec: MatchRecord, preds: list[PredictionRecord]) -> list[Any]:
+    if preds:
+        return list(preds)
+    archived = _parse_json(getattr(rec, "archived_predictions_json", "[]"), [])
+    return archived if isinstance(archived, list) else []
+
+
+def _parse_outcomes(rec: MatchRecord) -> dict[str, str]:
+    raw = _parse_json(getattr(rec, "settlement_results_json", "{}"), {})
+    if not isinstance(raw, dict):
+        return {}
+    out: dict[str, str] = {}
+    for k, v in raw.items():
+        if v in {"won", "lost", "void"}:
+            s_key = str(k)
+            out[s_key] = v
+            clean = clean_selection_id(s_key)
+            if clean:
+                out[clean] = v
+    return out
+
+
+def _lookup_outcome(outcomes: dict[str, str], selection_id: str) -> str | None:
+    if not outcomes or not selection_id:
+        return None
+    if selection_id in outcomes:
+        return outcomes[selection_id]
+    clean = clean_selection_id(selection_id)
+    return outcomes.get(clean) if clean else None
+
+
+def _compute_prediction_summary(
+    effective_preds: list[Any], outcomes: dict[str, str]
+) -> dict[str, Any] | None:
+    active = [p for p in effective_preds if _pred_attr(p, "tier") in {"S", "A", "B"}]
+    if not active:
+        return None
+    won = lost = void = 0
+    by_tier: dict[str, dict[str, int]] = {}
+    for p in active:
+        tier = str(_pred_attr(p, "tier") or "B")
+        bucket = by_tier.setdefault(tier, {"total": 0, "won": 0, "lost": 0, "void": 0})
+        bucket["total"] += 1
+        sid = str(_pred_attr(p, "selection_id") or "")
+        verdict = _lookup_outcome(outcomes, sid)
+        if verdict == "won":
+            won += 1
+            bucket["won"] += 1
+        elif verdict == "lost":
+            lost += 1
+            bucket["lost"] += 1
+        elif verdict == "void":
+            void += 1
+            bucket["void"] += 1
+    decided = won + lost
+    return {
+        "total_signals": len(active),
+        "decided": decided,
+        "won": won,
+        "lost": lost,
+        "void": void,
+        "hit_rate": round(won / decided, 4) if decided > 0 else None,
+        "by_tier": by_tier,
+    }
+
+
+def _compute_bet_stats(bets: list[BetLedgerRecord] | None) -> tuple[int, float | None]:
+    if not bets:
+        return 0, None
+    non_cancelled = [b for b in bets if b.status != "cancelled"]
+    if not non_cancelled:
+        return 0, None
+    settled = [b for b in non_cancelled if b.status in {"won", "lost", "void"}]
+    profit = round(sum(float(b.profit_k or 0.0) for b in settled), 2) if settled else None
+    return len(non_cancelled), profit
 
 
 def extract_winner_odds(raw_markets: list[dict[str, Any]]) -> tuple[float | None, float | None]:
@@ -30,19 +123,31 @@ def extract_winner_odds(raw_markets: list[dict[str, Any]]) -> tuple[float | None
     return None, None
 
 
-def serialize_match_summary(rec: MatchRecord, preds: list[PredictionRecord]) -> dict[str, Any]:
+def serialize_match_summary(
+    rec: MatchRecord,
+    preds: list[PredictionRecord],
+    bets: list[BetLedgerRecord] | None = None,
+) -> dict[str, Any]:
     hist = _parse_json(rec.historical_context_json, {})
     raw_markets = _parse_json(rec.raw_markets_json, [])
     team_a_odds, team_b_odds = extract_winner_odds(raw_markets)
 
-    active = [p for p in preds if p.tier in {"S", "A", "B"}]
+    effective_preds = _resolve_predictions(rec, preds)
+    outcomes = _parse_outcomes(rec)
+    active = [p for p in effective_preds if _pred_attr(p, "tier") in {"S", "A", "B"}]
     tier_rank = {"S": 0, "A": 1, "B": 2, "SKIP": 3}
-    best_tier = min((p.tier for p in active), key=lambda t: tier_rank.get(t, 9), default=None)
-    best_win_prob = max((p.win_prob for p in active), default=None)
+    best_tier = min((str(_pred_attr(p, "tier")) for p in active), key=lambda t: tier_rank.get(t, 9), default=None)
+    best_win_prob = max((float(_pred_attr(p, "win_prob") or 0.0) for p in active), default=None)
 
     team_a_info = hist.get("team_a", {}) if isinstance(hist, dict) else {}
     team_b_info = hist.get("team_b", {}) if isinstance(hist, dict) else {}
     tourn_meta = hist.get("tournament_meta") if isinstance(hist, dict) and isinstance(hist.get("tournament_meta"), dict) else {}
+    round_scores = _parse_json(getattr(rec, "round_scores_json", "{}"), {})
+    if not isinstance(round_scores, dict):
+        round_scores = {}
+    bet_count, bet_profit_k = _compute_bet_stats(bets)
+    prediction_summary = _compute_prediction_summary(effective_preds, outcomes)
+
     summary: dict[str, Any] = {
         "match_id": rec.match_id,
         "tournament": rec.tournament_name,
@@ -71,6 +176,13 @@ def serialize_match_summary(rec: MatchRecord, preds: list[PredictionRecord]) -> 
         "best_win_prob": round(best_win_prob, 4) if best_win_prob is not None else None,
         "data_reliability": round(rec.data_reliability, 3),
         "is_low_data_warning": bool(rec.is_showmatch_or_thin or rec.data_reliability < 0.4),
+        "home_score": getattr(rec, "home_score", None),
+        "away_score": getattr(rec, "away_score", None),
+        "round_scores": round_scores,
+        "result_synced_at": _iso(getattr(rec, "result_synced_at", None)),
+        "bet_count": bet_count,
+        "bet_profit_k": bet_profit_k,
+        "prediction_summary": prediction_summary,
     }
     if tourn_meta.get("patch_version"):
         summary["tournament_patch"] = str(tourn_meta["patch_version"])
@@ -80,9 +192,24 @@ def serialize_match_summary(rec: MatchRecord, preds: list[PredictionRecord]) -> 
 
 
 def serialize_match_detail(
-    rec: MatchRecord, preds: list[PredictionRecord], snapshots: list[MarketSnapshotRecord]
+    rec: MatchRecord,
+    preds: list[PredictionRecord],
+    snapshots: list[MarketSnapshotRecord],
+    bets: list[BetLedgerRecord] | None = None,
 ) -> dict[str, Any]:
-    pred_by_sel = {p.selection_id: p for p in preds if p.selection_id}
+    from backend.app.serializers import serialize_bet
+
+    effective_preds = _resolve_predictions(rec, preds)
+    pred_by_sel: dict[str, Any] = {}
+    for p in effective_preds:
+        sid = str(_pred_attr(p, "selection_id") or "")
+        if sid:
+            pred_by_sel[sid] = p
+            clean = clean_selection_id(sid)
+            if clean:
+                pred_by_sel.setdefault(clean, p)
+
+    outcomes = _parse_outcomes(rec)
     raw_markets = _parse_json(rec.raw_markets_json, [])
     grouped: dict[str, list[dict[str, Any]]] = defaultdict(list)
 
@@ -91,25 +218,37 @@ def serialize_match_detail(
         sels_out = []
         for s in m.get("selections") or m.get("odds") or []:
             sid = str(s.get("selection_id") or s.get("id") or "")
-            p = pred_by_sel.get(sid)
+            p = pred_by_sel.get(sid) or pred_by_sel.get(clean_selection_id(sid))
             odds_val = float(s.get("decimal_odds") or s.get("odds") or 1.0)
+            p_tier = str(_pred_attr(p, "tier") or "SKIP") if p else "SKIP"
+            p_stat = _pred_attr(p, "stat_prob") if p else None
+            p_jev = _pred_attr(p, "jev_prob") if p else None
+            p_llm = _pred_attr(p, "llm_prob") if p else None
+            p_devig = _pred_attr(p, "implied_prob_devig") if p else None
+            p_win = _pred_attr(p, "win_prob") if p else None
+            p_ev = _pred_attr(p, "ev_pct") if p else None
+            p_edge = _pred_attr(p, "edge_pct") if p else None
+            p_kelly = _pred_attr(p, "kelly_stake_k") if p else None
+            p_sig = _pred_attr(p, "signal_id") if p else None
+            p_reason = _pred_attr(p, "reasoning_vi") if p else None
             sels_out.append({
                 "selection_id": sid,
                 "name_vi": str(s.get("name_vi") or s.get("name") or ""),
                 "line": s.get("line"),
                 "decimal_odds": round(odds_val, 4),
-                "implied_prob_devig": round(p.implied_prob_devig, 4) if p else round(1.0 / max(odds_val, 1.01), 4),
-                "win_prob": round(p.win_prob, 4) if p else None,
-                "ev_pct": round(p.ev_pct, 2) if p else None,
-                "edge_pct": round(p.edge_pct, 2) if p else None,
-                "tier": p.tier if p else "SKIP",
-                "kelly_stake_k": round(p.kelly_stake_k, 1) if p else 0.0,
-                "signal_id": p.signal_id if p and p.tier != "SKIP" else None,
-                "stat_prob": round(p.stat_prob, 4) if p and p.stat_prob is not None else None,
-                "jev_prob": round(p.jev_prob, 4) if p and p.jev_prob is not None else None,
-                "llm_prob": round(p.llm_prob, 4) if p and p.llm_prob is not None else None,
-                "reasoning_vi": p.reasoning_vi if p and p.reasoning_vi else None,
-                "warnings": _parse_json(p.warnings_json, []) if p else [],
+                "implied_prob_devig": round(float(p_devig), 4) if p_devig is not None else round(1.0 / max(odds_val, 1.01), 4),
+                "win_prob": round(float(p_win), 4) if p_win is not None else None,
+                "ev_pct": round(float(p_ev), 2) if p_ev is not None else None,
+                "edge_pct": round(float(p_edge), 2) if p_edge is not None else None,
+                "tier": p_tier,
+                "kelly_stake_k": round(float(p_kelly), 1) if p_kelly is not None else 0.0,
+                "signal_id": str(p_sig) if p_sig and p_tier != "SKIP" else None,
+                "stat_prob": round(float(p_stat), 4) if p_stat is not None else None,
+                "jev_prob": round(float(p_jev), 4) if p_jev is not None else None,
+                "llm_prob": round(float(p_llm), 4) if p_llm is not None else None,
+                "reasoning_vi": str(p_reason) if p_reason else None,
+                "warnings": _pred_warnings(p) if p else [],
+                "outcome": _lookup_outcome(outcomes, sid),
             })
         grouped[rlbl].append({
             "market_id": str(m.get("market_id") or m.get("id") or ""),
@@ -129,10 +268,11 @@ def serialize_match_detail(
         for r in ordered_keys
     ]
     return {
-        "match": serialize_match_summary(rec, preds),
+        "match": serialize_match_summary(rec, preds, bets=bets),
         "rounds": rounds,
         "odds_movement": _build_odds_movement(snapshots, rec.team_home, rec.team_away),
         "historical_stats": _normalize_historical_stats(_parse_json(rec.historical_context_json, {}), rec.data_reliability),
+        "placed_bets": [serialize_bet(b) for b in (bets or [])],
     }
 
 

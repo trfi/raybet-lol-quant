@@ -1,0 +1,252 @@
+"""Match result synchronization service for started/completed matches (zero AI calls)."""
+from __future__ import annotations
+
+import asyncio
+import importlib
+import inspect
+import json
+from datetime import datetime, timedelta, timezone
+from typing import Any
+
+from sqlalchemy import desc, select
+
+from backend.config import get_config_store
+from backend.db.engine import get_session
+from backend.db.models import MatchRecord
+from backend.providers.raybet.results import clean_selection_id
+
+MATCH_RESULT_SYNC_INTERVAL_MINUTES = 10
+MATCH_RESULT_LOOKBACK_DAYS = 7
+MATCH_RESULT_PER_MATCH_COOLDOWN_MINUTES = 10
+MATCH_RESULT_BATCH_LIMIT = 20
+
+_VN_TZ = timezone(timedelta(hours=7))
+_SYNC_LOCK: asyncio.Lock | None = None
+
+
+def _get_sync_lock() -> asyncio.Lock:
+    global _SYNC_LOCK
+    if _SYNC_LOCK is None:
+        _SYNC_LOCK = asyncio.Lock()
+    return _SYNC_LOCK
+
+
+def _as_utc(dt: datetime | None) -> datetime | None:
+    if dt is None:
+        return None
+    return dt.replace(tzinfo=timezone.utc) if dt.tzinfo is None else dt.astimezone(timezone.utc)
+
+
+def _parse_json_dict(raw: str | None) -> dict[str, Any]:
+    if not raw:
+        return {}
+    try:
+        parsed = json.loads(raw)
+        return parsed if isinstance(parsed, dict) else {}
+    except Exception:
+        return {}
+
+
+def apply_match_result(
+    rec: MatchRecord,
+    payload: dict[str, Any],
+    *,
+    now: datetime | None = None,
+) -> bool:
+    """Persist score, round scores, status, and selection outcomes onto MatchRecord."""
+    ts = _as_utc(now) or datetime.now(timezone.utc)
+    changed = False
+
+    upstream_status = str(payload.get("status") or "").lower()
+    if upstream_status in {"finished", "cancelled"} and rec.status != upstream_status:
+        rec.status = upstream_status
+        changed = True
+    elif upstream_status == "started" and rec.status == "pre_match":
+        rec.status = "started"
+        changed = True
+
+    if payload.get("home_score") is not None:
+        new_home = int(payload["home_score"])
+        if rec.home_score != new_home:
+            rec.home_score = new_home
+            changed = True
+    if payload.get("away_score") is not None:
+        new_away = int(payload["away_score"])
+        if rec.away_score != new_away:
+            rec.away_score = new_away
+            changed = True
+
+    raw_round_scores = payload.get("round_scores")
+    if isinstance(raw_round_scores, dict) and raw_round_scores:
+        existing_rounds = _parse_json_dict(rec.round_scores_json)
+        merged_rounds = {**existing_rounds, **raw_round_scores}
+        serialized_rounds = json.dumps(merged_rounds, ensure_ascii=False)
+        if serialized_rounds != rec.round_scores_json:
+            rec.round_scores_json = serialized_rounds
+            changed = True
+
+    incoming_outcomes = payload.get("selection_outcomes")
+    if isinstance(incoming_outcomes, dict) and incoming_outcomes:
+        existing_outcomes = _parse_json_dict(rec.settlement_results_json)
+        for raw_sid, verdict in incoming_outcomes.items():
+            sid = clean_selection_id(raw_sid)
+            if sid and verdict in {"won", "lost", "void"}:
+                if existing_outcomes.get(sid) != verdict:
+                    existing_outcomes[sid] = verdict
+                    changed = True
+        if existing_outcomes:
+            rec.settlement_results_json = json.dumps(existing_outcomes, ensure_ascii=False)
+
+    if rec.status == "cancelled":
+        existing_outcomes = _parse_json_dict(rec.settlement_results_json)
+        try:
+            raw_markets = json.loads(rec.raw_markets_json or "[]")
+        except Exception:
+            raw_markets = []
+        for m in raw_markets if isinstance(raw_markets, list) else []:
+            for s in m.get("selections") or m.get("odds") or []:
+                sid = clean_selection_id(s.get("selection_id") or s.get("id"))
+                if sid and sid not in existing_outcomes:
+                    existing_outcomes[sid] = "void"
+                    changed = True
+        if existing_outcomes:
+            rec.settlement_results_json = json.dumps(existing_outcomes, ensure_ascii=False)
+
+    rec.result_synced_at = ts
+    if changed:
+        rec.updated_at = ts
+    return changed
+
+
+async def _fetch_upstream_results(
+    match_ids: list[str], date_hints: dict[str, str]
+) -> dict[str, dict[str, Any]]:
+    try:
+        mod = importlib.import_module("backend.providers.raybet")
+        fn = getattr(mod, "fetch_match_results", None)
+    except Exception:
+        fn = None
+    if fn is None:
+        return {}
+
+    proxy = get_config_store().effective_proxy()
+    try:
+        res = fn(match_ids, date_hints=date_hints, proxy_url=proxy)
+        data = await res if inspect.isawaitable(res) else (res or {})
+        return data if isinstance(data, dict) else {}
+    except Exception:
+        return {}
+
+
+def _date_hint(rec: MatchRecord) -> str | None:
+    dt = _as_utc(rec.start_time) or _as_utc(rec.updated_at)
+    return dt.astimezone(_VN_TZ).strftime("%Y-%m-%d") if dt else None
+
+
+async def sync_single_match_result(match_id: str) -> dict[str, Any] | None:
+    """Sync a single match's score and selection outcomes from Raybet on demand."""
+    async with _get_sync_lock():
+        async with get_session() as session:
+            rec = await session.get(MatchRecord, match_id)
+            if rec is None:
+                return None
+            hints = {rec.match_id: h} if (h := _date_hint(rec)) else {}
+
+        fetched = await _fetch_upstream_results([match_id], hints)
+        payload = fetched.get(match_id)
+
+        async with get_session() as session:
+            rec = await session.get(MatchRecord, match_id)
+            if rec is None:
+                return None
+            if payload is None:
+                return {
+                    "ok": False,
+                    "updated": False,
+                    "status": rec.status,
+                    "message": "Chưa lấy được kết quả mới từ Raybet cho trận này.",
+                }
+            updated = apply_match_result(rec, payload)
+            await session.flush()
+            status_labels = {
+                "finished": "Đã chốt kết quả trận",
+                "cancelled": "Trận đã bị hủy trên Raybet",
+                "started": "Trận đang diễn ra / chưa chốt đầy đủ kết quả",
+                "pre_match": "Trận vẫn đang ở trạng thái sắp đấu",
+            }
+            return {
+                "ok": True,
+                "updated": updated,
+                "status": rec.status,
+                "home_score": rec.home_score,
+                "away_score": rec.away_score,
+                "message": status_labels.get(rec.status, "Đã đồng bộ dữ liệu trận"),
+            }
+
+
+async def sync_recent_started_matches(
+    *,
+    now_utc: datetime | None = None,
+    lookback_days: int = MATCH_RESULT_LOOKBACK_DAYS,
+    cooldown_minutes: int = MATCH_RESULT_PER_MATCH_COOLDOWN_MINUTES,
+    max_matches: int = MATCH_RESULT_BATCH_LIMIT,
+) -> dict[str, Any]:
+    """Background pass that syncs Raybet scores/outcomes for recent started matches."""
+    now = _as_utc(now_utc) or datetime.now(timezone.utc)
+    cutoff = now - timedelta(days=max(1, int(lookback_days)))
+    cooldown_cutoff = now - timedelta(minutes=max(0, int(cooldown_minutes)))
+
+    async with _get_sync_lock():
+        async with get_session() as session:
+            stmt = (
+                select(MatchRecord)
+                .where(MatchRecord.status == "started")
+                .order_by(desc(MatchRecord.start_time).nullslast(), desc(MatchRecord.updated_at))
+                .limit(max_matches * 3)
+            )
+            candidates = list((await session.execute(stmt)).scalars().all())
+
+            due: list[MatchRecord] = []
+            date_hints: dict[str, str] = {}
+            for rec in candidates:
+                ref_dt = _as_utc(rec.start_time) or _as_utc(rec.updated_at)
+                if ref_dt is not None and ref_dt < cutoff:
+                    continue
+                if rec.start_time is not None and _as_utc(rec.start_time) > now:
+                    continue
+                synced = _as_utc(rec.result_synced_at)
+                if synced is not None and synced > cooldown_cutoff:
+                    continue
+                due.append(rec)
+                if hint := _date_hint(rec):
+                    date_hints[rec.match_id] = hint
+                if len(due) >= max_matches:
+                    break
+
+        if not due:
+            return {"checked": 0, "updated": 0, "finished": 0}
+
+        due_ids = [r.match_id for r in due]
+        fetched = await _fetch_upstream_results(due_ids, date_hints)
+        if not fetched:
+            return {"checked": len(due_ids), "updated": 0, "finished": 0}
+
+        updated_count = 0
+        finished_count = 0
+        async with get_session() as session:
+            rows = list(
+                (await session.execute(select(MatchRecord).where(MatchRecord.match_id.in_(due_ids))))
+                .scalars()
+                .all()
+            )
+            for rec in rows:
+                payload = fetched.get(rec.match_id)
+                if not payload:
+                    continue
+                if apply_match_result(rec, payload, now=now):
+                    updated_count += 1
+                if rec.status in {"finished", "cancelled"}:
+                    finished_count += 1
+            await session.flush()
+
+        return {"checked": len(due_ids), "updated": updated_count, "finished": finished_count}

@@ -22,6 +22,7 @@ import type {
   LlmProviderSlot,
   LlmProviderTestResponse,
   MatchDetailResponse,
+  MatchResultSyncResponse,
   MatchesResponse,
   NewMatchWatcherCheckResponse,
   NewMatchWatcherStatus,
@@ -353,10 +354,30 @@ export const api = {
     return requestJson<SignalsResponse>(`/api/signals?${q.toString()}`);
   },
 
-  getMatches: () => requestJson<MatchesResponse>('/api/matches'),
+  getMatches: (params?: {
+    status?: 'pre_match' | 'completed' | 'all' | string;
+    search?: string;
+    has_bets?: boolean;
+    limit?: number;
+    offset?: number;
+  }) => {
+    const q = new URLSearchParams();
+    if (params?.status) q.set('status', params.status);
+    if (params?.search && params.search.trim()) q.set('search', params.search.trim());
+    if (params?.has_bets) q.set('has_bets', 'true');
+    if (params?.limit !== undefined) q.set('limit', String(params.limit));
+    if (params?.offset !== undefined && params.offset > 0) q.set('offset', String(params.offset));
+    const qs = q.toString();
+    return requestJson<MatchesResponse>(qs ? `/api/matches?${qs}` : '/api/matches');
+  },
 
   getMatchDetail: (matchId: string) =>
     requestJson<MatchDetailResponse>(`/api/matches/${encodeURIComponent(matchId)}`),
+
+  syncMatchResult: (matchId: string) =>
+    requestJson<MatchResultSyncResponse>(`/api/matches/${encodeURIComponent(matchId)}/sync-result`, {
+      method: 'POST',
+    }),
 
   previewBet: (body: BetPreviewRequest) =>
     requestJson<BetPreviewResponse>('/api/bets/preview', {

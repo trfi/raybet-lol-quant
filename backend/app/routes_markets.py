@@ -12,9 +12,15 @@ from backend.app.serializers import (
     serialize_match_summary,
     serialize_signal,
 )
+from backend.app.services.match_result_service import sync_single_match_result
 from backend.db.engine import get_session
 from backend.db.models import BetLedgerRecord, MatchRecord
-from backend.db.repository import list_matches, list_odds_history, list_predictions
+from backend.db.repository import (
+    list_bets_for_matches,
+    list_matches_filtered,
+    list_odds_history,
+    list_predictions,
+)
 from backend.scheduler.events import iso_now
 
 router = APIRouter(prefix="/api", tags=["markets"])
@@ -101,19 +107,42 @@ async def get_signals(
 
 
 @router.get("/matches")
-async def get_matches(status: str | None = Query(default="pre_match")) -> dict[str, Any]:
+async def get_matches(
+    status: str | None = Query(default="pre_match"),
+    search: str | None = Query(default=None),
+    has_bets: bool = Query(default=False),
+    limit: int | None = Query(default=None, ge=1, le=200),
+    offset: int = Query(default=0, ge=0),
+) -> dict[str, Any]:
     filter_status = None if status in (None, "", "all") else status
     async with get_session() as session:
-        matches = await list_matches(session, status=filter_status)
+        matches, total = await list_matches_filtered(
+            session,
+            status=filter_status,
+            search=search,
+            has_bets=has_bets,
+            limit=limit,
+            offset=offset,
+        )
+        match_ids = [m.match_id for m in matches]
         preds = await list_predictions(session, min_win_prob=0.0, min_ev_pct=-100.0, include_skip=True, limit=1000)
+        bets = await list_bets_for_matches(session, match_ids)
 
     preds_by_match: dict[str, list[Any]] = defaultdict(list)
     for p in preds:
         preds_by_match[p.match_id].append(p)
+    bets_by_match: dict[str, list[BetLedgerRecord]] = defaultdict(list)
+    for b in bets:
+        bets_by_match[b.match_id].append(b)
 
-    items = [serialize_match_summary(m, preds_by_match.get(m.match_id, [])) for m in matches]
+    items = [
+        serialize_match_summary(m, preds_by_match.get(m.match_id, []), bets=bets_by_match.get(m.match_id, []))
+        for m in matches
+    ]
     return {
         "updated_at": iso_now(),
+        "total": total,
+        "has_more": (offset + len(items)) < total,
         "items": items,
     }
 
@@ -128,4 +157,25 @@ async def get_match_detail(match_id: str) -> dict[str, Any]:
             session, match_id=match_id, min_win_prob=0.0, min_ev_pct=-100.0, include_skip=True, limit=500
         )
         snapshots = await list_odds_history(session, match_id=match_id, limit=300)
-    return serialize_match_detail(rec, preds, snapshots)
+        bets = await list_bets_for_matches(session, [match_id])
+    return serialize_match_detail(rec, preds, snapshots, bets=bets)
+
+
+@router.post("/matches/{match_id}/sync-result")
+async def post_sync_match_result(match_id: str) -> dict[str, Any]:
+    sync_res = await sync_single_match_result(match_id)
+    if sync_res is None:
+        raise HTTPException(status_code=404, detail=f"Không tìm thấy trận đấu {match_id}")
+    async with get_session() as session:
+        rec = await session.get(MatchRecord, match_id)
+        if rec is None:
+            raise HTTPException(status_code=404, detail=f"Không tìm thấy trận đấu {match_id}")
+        preds = await list_predictions(
+            session, match_id=match_id, min_win_prob=0.0, min_ev_pct=-100.0, include_skip=True, limit=500
+        )
+        snapshots = await list_odds_history(session, match_id=match_id, limit=300)
+        bets = await list_bets_for_matches(session, [match_id])
+    return {
+        **sync_res,
+        "detail": serialize_match_detail(rec, preds, snapshots, bets=bets),
+    }

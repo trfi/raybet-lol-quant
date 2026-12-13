@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { api } from '../../api/client';
+import { routeHref } from '../../routing';
 import type { AutoBetDecision, AutoBetDecisionFilter, AutoBetDecisionsResponse } from '../../types/api';
 import { formatK, formatOdds, formatTimeVi, tierTextClass } from '../../utils/format';
 import { Button } from '../ui/Button';
@@ -175,7 +176,16 @@ export function DecisionLog({ refreshSignal }: { refreshSignal: string }) {
                   <span className="num text-[13px] text-muted max-md:col-span-2">{formatTimeVi(d.timestamp)}</span>
                   <span className="min-w-0 2xl:contents">
                     <b title={d.match_name} className="block truncate font-display text-[17px] font-bold 2xl:text-[16px]">
-                      {d.match_name}
+                      {d.match_id ? (
+                        <a
+                          href={routeHref({ page: 'matches', matchId: d.match_id })}
+                          className="text-fg no-underline hover:underline hover:decoration-cobalt-text hover:decoration-2 hover:underline-offset-4"
+                        >
+                          {d.match_name}
+                        </a>
+                      ) : (
+                        d.match_name
+                      )}
                     </b>
                     <span className="text-[13.5px] text-muted 2xl:min-w-0 2xl:break-words">{d.selection_label}</span>
                     <span className="mt-0.5 block text-[13.5px] text-[#dcdce4] 2xl:mt-0 2xl:min-w-0 2xl:break-words">{d.reason_vi}</span>

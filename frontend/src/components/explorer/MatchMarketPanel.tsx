@@ -1,44 +1,77 @@
-import { useState } from 'react';
-import type { BetTarget, MarketDetail, MarketSelectionDetail, MatchDetailResponse } from '../../types/api';
+import { useMemo, useState } from 'react';
+import type { BetLedgerItem, MarketDetail, MarketSelectionDetail, MatchDetailResponse } from '../../types/api';
 import { formatOdds, formatPct, formatSignedPct, tierTextClass } from '../../utils/format';
+import type { BetSelection } from '../betslip/BetDrawerContent';
 import { Segmented } from '../ui/Segmented';
+import { cleanSelectionKey, isCompletedMatch, outcomeMeta } from './matchStatus';
 
 interface MatchMarketPanelProps {
   detail: MatchDetailResponse;
   selectedSelectionId: string | null;
-  onSelectBet: (target: BetTarget) => void;
+  onSelectSelection: (selection: BetSelection) => void;
 }
 
 type Category = 'all' | 'main' | 'prop';
 
-export function MatchMarketPanel({ detail, selectedSelectionId, onSelectBet }: MatchMarketPanelProps) {
+export function MatchMarketPanel({ detail, selectedSelectionId, onSelectSelection }: MatchMarketPanelProps) {
   const [activeRoundKey, setActiveRoundKey] = useState<string>(detail.rounds[0]?.round_key ?? 'full');
   const [catFilter, setCatFilter] = useState<Category>('all');
   const { match } = detail;
   const outright = match.bo_format?.toUpperCase() === 'OUTRIGHT';
+  const completed = isCompletedMatch(match.status);
+
+  const betsBySelection = useMemo(() => {
+    const map = new Map<string, BetLedgerItem[]>();
+    for (const bet of detail.placed_bets ?? []) {
+      const key = cleanSelectionKey(bet.selection_id);
+      if (!key) continue;
+      const list = map.get(key) ?? [];
+      list.push(bet);
+      map.set(key, list);
+    }
+    return map;
+  }, [detail.placed_bets]);
 
   const activeRound = detail.rounds.find((r) => r.round_key === activeRoundKey) ?? detail.rounds[0];
   const markets = (activeRound?.markets ?? []).filter((m) => catFilter === 'all' || m.market_category === catFilter);
 
-  const openSlip = (market: MarketDetail, sel: MarketSelectionDetail) => {
-    onSelectBet({
-      match_id: match.match_id,
-      match_label: outright ? match.team_a.name : `${match.team_a.name} vs ${match.team_b.name}`,
-      tournament: match.tournament,
-      round_label: activeRound?.round_label ?? 'Toàn trận',
-      market_id: market.market_id,
-      market_name_vi: market.market_name_vi,
-      selection_id: sel.selection_id,
-      selection_name_vi: sel.name_vi,
-      decimal_odds: sel.decimal_odds,
-      win_prob: sel.win_prob,
-      ev_pct: sel.ev_pct,
-      kelly_stake_k: sel.kelly_stake_k || 34,
-      min_stake_k: 10,
-      max_stake_k: 3333,
-      signal_id: sel.signal_id,
-      tier: sel.tier,
-      warnings: sel.warnings,
+  const openSelection = (market: MarketDetail, sel: MarketSelectionDetail) => {
+    const matchingBets = betsBySelection.get(cleanSelectionKey(sel.selection_id)) ?? [];
+    onSelectSelection({
+      target: {
+        match_id: match.match_id,
+        match_label: outright ? match.team_a.name : `${match.team_a.name} vs ${match.team_b.name}`,
+        tournament: match.tournament,
+        round_label: activeRound?.round_label ?? 'Toàn trận',
+        market_id: market.market_id,
+        market_name_vi: market.market_name_vi,
+        selection_id: sel.selection_id,
+        selection_name_vi: sel.name_vi,
+        decimal_odds: sel.decimal_odds,
+        win_prob: sel.win_prob,
+        ev_pct: sel.ev_pct,
+        kelly_stake_k: sel.kelly_stake_k || 34,
+        min_stake_k: 10,
+        max_stake_k: 3333,
+        signal_id: sel.signal_id,
+        tier: sel.tier,
+        warnings: sel.warnings,
+      },
+      readOnly: completed,
+      matchStatus: match.status,
+      outcome: sel.outcome ?? null,
+      analysis: {
+        implied_prob_devig: sel.implied_prob_devig,
+        stat_prob: sel.stat_prob,
+        jev_prob: sel.jev_prob,
+        llm_prob: sel.llm_prob,
+        win_prob: sel.win_prob,
+        edge_pct: sel.edge_pct,
+        reasoning_vi: sel.reasoning_vi,
+        data_reliability: match.data_reliability,
+        start_time: match.start_time,
+        placed_bets: matchingBets,
+      },
     });
   };
 
@@ -73,32 +106,50 @@ export function MatchMarketPanel({ detail, selectedSelectionId, onSelectBet }: M
                 <h3 className="m-0 font-display text-lg font-bold">
                   {market.market_name_vi}
                   <span className="ml-2 text-[13px] font-normal text-muted">{market.market_category === 'main' ? 'Kèo chính' : 'Kèo phụ'}</span>
-                  {market.is_suspended && <span className="ml-2 text-[13px] font-semibold text-live-text">Tạm khóa</span>}
+                  {!completed && market.is_suspended && (
+                    <span className="ml-2 text-[13px] font-semibold text-live-text">Tạm khóa</span>
+                  )}
                 </h3>
                 <span className="num text-[12.5px] text-muted">Vig {market.overround_pct.toFixed(2)}%</span>
               </div>
               <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-2">
                 {market.selections.map((sel) => {
                   const edge = sel.tier !== 'SKIP' && (sel.ev_pct ?? 0) > 0;
+                  const outInfo = completed ? outcomeMeta(sel.outcome) : null;
+                  const placedCount = betsBySelection.get(cleanSelectionKey(sel.selection_id))?.length ?? 0;
+                  const accentClass =
+                    outInfo && sel.outcome === 'won'
+                      ? 'shadow-[inset_3px_0_0_var(--color-pos)]'
+                      : outInfo && sel.outcome === 'lost'
+                        ? 'shadow-[inset_3px_0_0_var(--color-neg)]'
+                        : edge
+                          ? 'shadow-[inset_3px_0_0_var(--color-cobalt-text)]'
+                          : '';
                   return (
                     <button
                       key={sel.selection_id}
                       type="button"
-                      disabled={market.is_suspended}
+                      disabled={!completed && market.is_suspended}
                       aria-current={sel.selection_id === selectedSelectionId ? 'true' : undefined}
-                      onClick={() => openSlip(market, sel)}
-                      className={`grid min-h-14 grid-cols-[1fr_auto] items-center gap-x-3 bg-raise px-3 py-2 text-left transition hover:bg-line-2 disabled:opacity-50 aria-[current=true]:shadow-[inset_0_0_0_2px_var(--color-cobalt-text)] ${
-                        edge ? 'shadow-[inset_3px_0_0_var(--color-cobalt-text)]' : ''
-                      }`}
+                      onClick={() => openSelection(market, sel)}
+                      className={`grid min-h-14 grid-cols-[1fr_auto] items-center gap-x-3 bg-raise px-3 py-2 text-left transition hover:bg-line-2 disabled:opacity-50 aria-[current=true]:shadow-[inset_0_0_0_2px_var(--color-cobalt-text)] ${accentClass}`}
                     >
                       <span className="min-w-0">
-                        <span className="flex items-baseline gap-2">
+                        <span className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
                           <span className="min-w-0 font-semibold [overflow-wrap:anywhere]">{sel.name_vi}</span>
                           {sel.tier !== 'SKIP' && (
                             <b className={`font-display text-[15px] ${tierTextClass(sel.tier)}`}>
                               <span className="sr-only">Tier </span>
                               {sel.tier}
                             </b>
+                          )}
+                          {outInfo && (
+                            <span className={`text-[12.5px] font-semibold ${outInfo.cls}`}>{outInfo.label}</span>
+                          )}
+                          {placedCount > 0 && (
+                            <span className="text-[12px] font-semibold text-cobalt-text">
+                              Đã đặt{placedCount > 1 ? ` (${placedCount})` : ''}
+                            </span>
                           )}
                         </span>
                         <span className="num block text-[12.5px] text-muted">

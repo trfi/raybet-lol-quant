@@ -25,6 +25,14 @@ _session_factory: async_sessionmaker[AsyncSession] | None = None
 _active_db_path: Path | None = None
 
 _SQLITE_COLUMN_MIGRATIONS: dict[str, tuple[tuple[str, str], ...]] = {
+    "matches": (
+        ("home_score", "INTEGER"),
+        ("away_score", "INTEGER"),
+        ("round_scores_json", "TEXT DEFAULT '{}'"),
+        ("archived_predictions_json", "TEXT DEFAULT '[]'"),
+        ("settlement_results_json", "TEXT DEFAULT '{}'"),
+        ("result_synced_at", "DATETIME"),
+    ),
     "market_snapshots": (
         ("is_opening", "BOOLEAN DEFAULT 0"),
         ("is_closing", "BOOLEAN DEFAULT 0"),

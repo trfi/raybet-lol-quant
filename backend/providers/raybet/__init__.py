@@ -49,6 +49,7 @@ from backend.providers.raybet.models import (
     RaybetSelection,
     RaybetTeam,
 )
+from backend.providers.raybet.results import fetch_match_results, parse_raw_match_result
 from backend.providers.raybet.settlement import fetch_bet_settlements
 
 __all__ = [
@@ -83,6 +84,7 @@ __all__ = [
     "decode_jwt_claims",
     "estimate_token_ttl_sec",
     "fetch_bet_settlements",
+    "fetch_match_results",
     "fetch_outright_lol_matches",
     "fetch_prematch_lol_match_summaries",
     "fetch_prematch_lol_matches",
@@ -90,6 +92,7 @@ __all__ = [
     "get_selection_preview",
     "load_session_from_disk",
     "normalize_match_detail",
+    "parse_raw_match_result",
     "persist_session_to_disk",
     "preview_bet_selection",
     "update_raybet_credentials",

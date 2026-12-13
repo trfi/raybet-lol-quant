@@ -20,7 +20,6 @@ import { LiveModeConfirmModal } from './components/modals/LiveModeConfirmModal';
 import type {
   AutoBetStatusResponse,
   BetMode,
-  BetTarget,
   ConfigPatch,
   SignalItem,
   PipelineEvent,
@@ -243,7 +242,6 @@ export default function App() {
   }
 
   const openSignal = (signal: SignalItem) => setSelection({ target: signalToBetTarget(signal), signal });
-  const openTarget = (target: BetTarget) => setSelection({ target });
   const closeSelection = () => {
     if (slipBusyRef.current) return;
     setSelection(null);
@@ -378,7 +376,8 @@ export default function App() {
                 matchId={route.matchId}
                 refreshTick={refreshTick}
                 selectedSelectionId={selection?.target.selection_id ?? null}
-                onSelectBet={openTarget}
+                onSelectSelection={setSelection}
+                onNotify={setToast}
               />
             )}
             {route.page === 'autobet' && <AutoBetPage status={autoBetStatus} error={autoBetError} onRefresh={loadStatus} />}
@@ -399,10 +398,10 @@ export default function App() {
           {selection && (
             <div className="contents lg:block lg:w-[440px] lg:shrink-0 lg:overflow-hidden">
               <Drawer
-                key={`${selection.target.market_id}:${selection.target.selection_id}`}
+                key={`${selection.target.market_id}:${selection.target.selection_id}:${selection.readOnly ? 'ro' : 'bet'}`}
                 open
-                label="Chi tiết kèo và bet slip"
-                live={isLive}
+                label={selection.readOnly ? 'Chi tiết phân tích kèo (chỉ đọc)' : 'Chi tiết kèo và bet slip'}
+                live={isLive && !selection.readOnly}
                 onClose={closeSelection}
               >
                 <BetDrawerContent

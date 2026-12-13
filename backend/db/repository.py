@@ -6,7 +6,7 @@ import math
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
-from sqlalchemy import delete, desc, func, select
+from sqlalchemy import delete, desc, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.db.models import (
@@ -43,6 +43,7 @@ async def upsert_match(session: AsyncSession, data: dict[str, Any]) -> MatchReco
         "tournament_id", "tournament_name", "bo_type", "status", "start_time",
         "team_home", "team_away", "team_home_logo", "team_away_logo",
         "market_count", "data_reliability", "is_showmatch_or_thin",
+        "home_score", "away_score", "result_synced_at",
     ):
         if k in data:
             setattr(rec, k, data[k])
@@ -50,6 +51,12 @@ async def upsert_match(session: AsyncSession, data: dict[str, Any]) -> MatchReco
         rec.raw_markets_json = json.dumps(data["raw_markets"], ensure_ascii=False, default=str)
     if "historical_context" in data:
         rec.historical_context_json = json.dumps(data["historical_context"], ensure_ascii=False, default=str)
+    if "round_scores" in data:
+        rec.round_scores_json = json.dumps(data["round_scores"], ensure_ascii=False, default=str)
+    if "archived_predictions" in data:
+        rec.archived_predictions_json = json.dumps(data["archived_predictions"], ensure_ascii=False, default=str)
+    if "settlement_results" in data:
+        rec.settlement_results_json = json.dumps(data["settlement_results"], ensure_ascii=False, default=str)
     rec.updated_at = datetime.now(timezone.utc)
     return rec
 
@@ -188,6 +195,44 @@ async def stamp_closing_lines_for_match(session: AsyncSession, match_id: str) ->
     return updated
 
 
+def _serialize_archived_prediction(rec: PredictionRecord) -> dict[str, Any]:
+    try:
+        warnings = json.loads(rec.warnings_json) if rec.warnings_json else []
+        if not isinstance(warnings, list):
+            warnings = []
+    except Exception:
+        warnings = []
+    return {
+        "signal_id": rec.signal_id,
+        "match_id": rec.match_id,
+        "market_id": rec.market_id,
+        "selection_id": rec.selection_id,
+        "round_label": rec.round_label,
+        "market_name_vi": rec.market_name_vi,
+        "market_category": rec.market_category,
+        "market_type": rec.market_type,
+        "selection_name_vi": rec.selection_name_vi,
+        "line": rec.line,
+        "decimal_odds": rec.decimal_odds,
+        "implied_prob_raw": rec.implied_prob_raw,
+        "implied_prob_devig": rec.implied_prob_devig,
+        "overround_pct": rec.overround_pct,
+        "stat_prob": rec.stat_prob,
+        "jev_prob": rec.jev_prob,
+        "llm_prob": rec.llm_prob,
+        "win_prob": rec.win_prob,
+        "edge_pct": rec.edge_pct,
+        "ev_pct": rec.ev_pct,
+        "confidence": rec.confidence,
+        "data_reliability": rec.data_reliability,
+        "data_reliability_label": rec.data_reliability_label,
+        "kelly_stake_k": rec.kelly_stake_k,
+        "tier": rec.tier,
+        "reasoning_vi": rec.reasoning_vi,
+        "warnings": warnings,
+    }
+
+
 async def archive_stale_matches(session: AsyncSession, active_match_ids: set[str]) -> int:
     stmt = select(MatchRecord).where(MatchRecord.status == "pre_match")
     rows = list((await session.execute(stmt)).scalars().all())
@@ -199,6 +244,17 @@ async def archive_stale_matches(session: AsyncSession, active_match_ids: set[str
     for m in stale:
         m.status = "started"
         m.updated_at = now
+        pred_rows = list(
+            (await session.execute(select(PredictionRecord).where(PredictionRecord.match_id == m.match_id)))
+            .scalars()
+            .all()
+        )
+        if pred_rows:
+            m.archived_predictions_json = json.dumps(
+                [_serialize_archived_prediction(p) for p in pred_rows],
+                ensure_ascii=False,
+                default=str,
+            )
         await session.execute(delete(PredictionRecord).where(PredictionRecord.match_id == m.match_id))
         await _get_latest_snapshots_for_match(session, m.match_id, mark_closing=True)
         await stamp_closing_lines_for_match(session, m.match_id)
@@ -272,10 +328,81 @@ async def replace_match_predictions(
     return len(rows)
 
 
+COMPLETED_MATCH_STATUSES: tuple[str, ...] = ("started", "live", "finished", "cancelled")
+
+
 async def list_matches(session: AsyncSession, status: str | None = None) -> list[MatchRecord]:
-    stmt = select(MatchRecord).order_by(MatchRecord.start_time.asc().nullslast(), desc(MatchRecord.updated_at))
-    if status:
+    stmt = select(MatchRecord)
+    if status == "completed":
+        stmt = stmt.where(MatchRecord.status.in_(COMPLETED_MATCH_STATUSES)).order_by(
+            desc(MatchRecord.start_time).nullslast(), desc(MatchRecord.updated_at)
+        )
+    elif status:
+        stmt = stmt.where(MatchRecord.status == status).order_by(
+            MatchRecord.start_time.asc().nullslast(), desc(MatchRecord.updated_at)
+        )
+    else:
+        stmt = stmt.order_by(MatchRecord.start_time.asc().nullslast(), desc(MatchRecord.updated_at))
+    return list((await session.execute(stmt)).scalars().all())
+
+
+async def list_matches_filtered(
+    session: AsyncSession,
+    *,
+    status: str | None = "pre_match",
+    search: str | None = None,
+    has_bets: bool = False,
+    limit: int | None = None,
+    offset: int = 0,
+) -> tuple[list[MatchRecord], int]:
+    stmt = select(MatchRecord)
+    if status == "completed":
+        stmt = stmt.where(MatchRecord.status.in_(COMPLETED_MATCH_STATUSES))
+    elif status and status != "all":
         stmt = stmt.where(MatchRecord.status == status)
+
+    search_q = (search or "").strip()
+    if search_q:
+        pattern = f"%{search_q}%"
+        stmt = stmt.where(
+            or_(
+                MatchRecord.team_home.ilike(pattern),
+                MatchRecord.team_away.ilike(pattern),
+                MatchRecord.tournament_name.ilike(pattern),
+            )
+        )
+
+    if has_bets:
+        bet_match_ids = select(BetLedgerRecord.match_id).where(BetLedgerRecord.status != "cancelled").distinct()
+        stmt = stmt.where(MatchRecord.match_id.in_(bet_match_ids))
+
+    total = int((await session.execute(select(func.count()).select_from(stmt.subquery()))).scalar_one() or 0)
+
+    if status in ("completed", "finished", "started", "cancelled", "live"):
+        stmt = stmt.order_by(desc(MatchRecord.start_time).nullslast(), desc(MatchRecord.updated_at))
+    else:
+        stmt = stmt.order_by(MatchRecord.start_time.asc().nullslast(), desc(MatchRecord.updated_at))
+
+    if offset > 0:
+        stmt = stmt.offset(offset)
+    if limit is not None and limit > 0:
+        stmt = stmt.limit(limit)
+
+    rows = list((await session.execute(stmt)).scalars().all())
+    return rows, total
+
+
+async def list_bets_for_matches(
+    session: AsyncSession, match_ids: list[str]
+) -> list[BetLedgerRecord]:
+    clean_ids = [str(mid) for mid in match_ids if mid]
+    if not clean_ids:
+        return []
+    stmt = (
+        select(BetLedgerRecord)
+        .where(BetLedgerRecord.match_id.in_(clean_ids))
+        .order_by(desc(BetLedgerRecord.placed_at))
+    )
     return list((await session.execute(stmt)).scalars().all())
 
 
