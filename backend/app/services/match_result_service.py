@@ -10,10 +10,15 @@ from typing import Any
 
 from sqlalchemy import desc, select
 
+from backend.autobet.settlement import settle_match_pending_bets
 from backend.config import get_config_store
 from backend.db.engine import get_session
 from backend.db.models import AutoBetDecisionRecord, MatchRecord
-from backend.providers.raybet.results import clean_selection_id
+from backend.providers.raybet.results import (
+    clean_selection_id,
+    compute_played_rounds,
+    parse_round_number,
+)
 
 MATCH_RESULT_SYNC_INTERVAL_MINUTES = 10
 MATCH_RESULT_LOOKBACK_DAYS = 7
@@ -111,6 +116,35 @@ def apply_match_result(
                     changed = True
         if existing_outcomes:
             rec.settlement_results_json = json.dumps(existing_outcomes, ensure_ascii=False)
+    elif rec.status == "finished":
+        max_played = compute_played_rounds(
+            rec.home_score,
+            rec.away_score,
+            _parse_json_dict(rec.round_scores_json),
+        )
+        if max_played is not None:
+            existing_outcomes = _parse_json_dict(rec.settlement_results_json)
+            try:
+                raw_markets = json.loads(rec.raw_markets_json or "[]")
+            except Exception:
+                raw_markets = []
+            for m in raw_markets if isinstance(raw_markets, list) else []:
+                if not isinstance(m, dict):
+                    continue
+                round_num = parse_round_number(
+                    m.get("round_key") or m.get("round_label") or m.get("round")
+                )
+                if round_num is None or round_num <= max_played:
+                    continue
+                for s in m.get("selections") or m.get("odds") or []:
+                    if not isinstance(s, dict):
+                        continue
+                    sid = clean_selection_id(s.get("selection_id") or s.get("id"))
+                    if sid and sid not in existing_outcomes:
+                        existing_outcomes[sid] = "void"
+                        changed = True
+            if existing_outcomes:
+                rec.settlement_results_json = json.dumps(existing_outcomes, ensure_ascii=False)
 
     rec.result_synced_at = ts
     if changed:
@@ -164,6 +198,7 @@ async def sync_single_match_result(match_id: str) -> dict[str, Any] | None:
                     "ok": False,
                     "updated": False,
                     "status": rec.status,
+                    "settled_bets_count": 0,
                     "message": "Chưa lấy được kết quả mới từ Raybet cho trận này.",
                 }
             updated = apply_match_result(rec, payload)
@@ -174,7 +209,7 @@ async def sync_single_match_result(match_id: str) -> dict[str, Any] | None:
                 "started": "Trận đang diễn ra / chưa chốt đầy đủ kết quả",
                 "pre_match": "Trận vẫn đang ở trạng thái sắp đấu",
             }
-            return {
+            result_info = {
                 "ok": True,
                 "updated": updated,
                 "status": rec.status,
@@ -182,6 +217,12 @@ async def sync_single_match_result(match_id: str) -> dict[str, Any] | None:
                 "away_score": rec.away_score,
                 "message": status_labels.get(rec.status, "Đã đồng bộ dữ liệu trận"),
             }
+
+    settled_bets = await settle_match_pending_bets(match_id, date_hint=hints.get(match_id))
+    return {
+        **result_info,
+        "settled_bets_count": len(settled_bets),
+    }
 
 
 def _match_needs_decision_sync(

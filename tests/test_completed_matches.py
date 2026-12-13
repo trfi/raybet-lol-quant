@@ -70,6 +70,24 @@ def test_parse_raw_match_result_scores_and_outcomes() -> None:
     assert cancelled["status"] == "cancelled"
     assert cancelled["selection_outcomes"] == {"2001": "void"}
 
+    bo5_sweep = parse_raw_match_result(
+        {
+            "id": "99003",
+            "status": 3,
+            "team": [
+                {"team_id": 1, "pos": 1, "team_short_name": "Kanji", "score": {"total": 0, "r1": 0, "r2": 0, "r3": 0}},
+                {"team_id": 2, "pos": 2, "team_short_name": "BvP", "score": {"total": 3, "r1": 1, "r2": 1, "r3": 1}},
+            ],
+            "odds": [
+                {"odds_id": 3001, "match_stage": "r3", "status": 5, "win": 1},
+                {"odds_id": 3002, "match_stage": "r3", "status": 4, "win": -1},
+                {"odds_id": 3003, "match_stage": "r4", "status": 4, "win": -1},
+                {"odds_id": 3004, "match_stage": "r5", "status": 4, "win": -1},
+            ],
+        }
+    )
+    assert bo5_sweep["selection_outcomes"] == {"3001": "won", "3003": "void", "3004": "void"}
+
 
 @pytest.mark.asyncio
 async def test_archive_preserves_predictions_sync_result_and_filters(
@@ -359,3 +377,208 @@ async def test_background_sync_recent_started_matches_respects_lookback_and_cool
         assert rec.status == "finished"
         assert rec.home_score == 2
         assert rec.away_score == 0
+
+
+@pytest.mark.asyncio
+async def test_sync_match_result_settles_pending_unplayed_round_bets(
+    isolated_api, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    client, _ = isolated_api
+    now = datetime.now(timezone.utc)
+
+    async with get_session() as session:
+        await upsert_match(
+            session,
+            {
+                "match_id": "m_bo5_sweep",
+                "tournament_name": "Prime League",
+                "bo_type": 5,
+                "status": "finished",
+                "start_time": now - timedelta(hours=5),
+                "team_home": "Kanji",
+                "team_away": "BvP",
+                "home_score": 0,
+                "away_score": 3,
+                "round_scores": {"r1": [0, 1], "r2": [0, 1], "r3": [0, 1]},
+                "market_count": 2,
+                "raw_markets": [
+                    {
+                        "market_id": "mkt_r4",
+                        "round_key": "r4",
+                        "round_label": "R4",
+                        "market_type": "map_winner",
+                        "market_name_vi": "Đội thắng",
+                        "selections": [
+                            {"selection_id": "77885242", "name_vi": "BvP", "decimal_odds": 1.55},
+                            {"selection_id": "77885243", "name_vi": "Kanji", "decimal_odds": 2.35},
+                        ],
+                    },
+                    {
+                        "market_id": "mkt_r5",
+                        "round_key": "r5",
+                        "round_label": "R5",
+                        "market_type": "first_baron",
+                        "market_name_vi": "Giết Baron Nashor đầu tiên",
+                        "selections": [
+                            {"selection_id": "77887260", "name_vi": "BvP", "decimal_odds": 1.65},
+                        ],
+                    },
+                ],
+            },
+        )
+        await upsert_match(
+            session,
+            {
+                "match_id": "m_other_match",
+                "tournament_name": "Prime League",
+                "bo_type": 3,
+                "status": "started",
+                "start_time": now - timedelta(hours=1),
+                "team_home": "TeamX",
+                "team_away": "TeamY",
+                "market_count": 1,
+            },
+        )
+        session.add(
+            BetLedgerRecord(
+                bet_id="bet_r4_unplayed",
+                match_id="m_bo5_sweep",
+                market_id="mkt_r4",
+                selection_id="77885242",
+                match_label="Kanji vs BvP",
+                tournament="Prime League",
+                round_label="R4",
+                market_name_vi="Đội thắng",
+                selection_name_vi="BvP",
+                mode="dry_run",
+                source="auto_bet",
+                stake_k=48.0,
+                expected_odds=1.55,
+                executed_odds=1.55,
+                potential_payout_k=74.4,
+                tier="S",
+                status="pending",
+            )
+        )
+        session.add(
+            BetLedgerRecord(
+                bet_id="bet_live_r5_unplayed",
+                match_id="m_bo5_sweep",
+                market_id="mkt_r5",
+                selection_id="77887260",
+                match_label="Kanji vs BvP",
+                tournament="Prime League",
+                round_label="R5",
+                market_name_vi="Giết Baron Nashor đầu tiên",
+                selection_name_vi="BvP",
+                mode="live",
+                source="manual",
+                stake_k=50.0,
+                expected_odds=1.65,
+                executed_odds=1.65,
+                potential_payout_k=82.5,
+                tier="S",
+                status="pending",
+            )
+        )
+        session.add(
+            BetLedgerRecord(
+                bet_id="bet_other_match_pending",
+                match_id="m_other_match",
+                market_id="mkt_o1",
+                selection_id="999001",
+                match_label="TeamX vs TeamY",
+                tournament="Prime League",
+                round_label="Toàn trận",
+                market_name_vi="Đội thắng",
+                selection_name_vi="TeamX",
+                mode="dry_run",
+                source="auto_bet",
+                stake_k=40.0,
+                expected_odds=1.80,
+                executed_odds=1.80,
+                potential_payout_k=72.0,
+                tier="A",
+                status="pending",
+            )
+        )
+
+    async def _fake_fetch_results(match_ids, **kwargs):
+        return {
+            "m_bo5_sweep": {
+                "status": "finished",
+                "raw_status": 3,
+                "home_score": 0,
+                "away_score": 3,
+                "round_scores": {"r1": [0, 1], "r2": [0, 1], "r3": [0, 1]},
+                "selection_outcomes": {},
+            }
+        }
+
+    captured_bets: list[dict] = []
+
+    async def _fake_fetch_settlements(bets, **kwargs):
+        captured_bets.extend(bets)
+        return {
+            b["bet_id"]: {"status": "void", "settled_odds": None, "reason": "Ván không diễn ra"}
+            for b in bets
+            if b["round_label"] in {"R4", "R5"}
+        }
+
+    balance_refreshes = 0
+
+    async def _fake_refresh_balance() -> None:
+        nonlocal balance_refreshes
+        balance_refreshes += 1
+
+    monkeypatch.setattr("backend.providers.raybet.fetch_match_results", _fake_fetch_results)
+    monkeypatch.setattr("backend.providers.raybet.fetch_bet_settlements", _fake_fetch_settlements)
+    monkeypatch.setattr(
+        "backend.autobet.settlement.refresh_balance_after_live_settlement",
+        _fake_refresh_balance,
+    )
+
+    resp = await client.post("/api/matches/m_bo5_sweep/sync-result")
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["ok"] is True
+    assert body["settled_bets_count"] == 2
+    assert balance_refreshes == 1
+    assert {b["bet_id"] for b in captured_bets} == {"bet_r4_unplayed", "bet_live_r5_unplayed"}
+
+    by_id = {b["bet_id"]: b for b in body["detail"]["placed_bets"]}
+    assert by_id["bet_r4_unplayed"]["status"] == "void"
+    assert by_id["bet_r4_unplayed"]["profit_k"] == 0.0
+    assert by_id["bet_live_r5_unplayed"]["status"] == "void"
+
+    # Pruned R4/R5 markets in raw_markets_json are backfilled as void on MatchRecord
+    r4_sels = next(r for r in body["detail"]["rounds"] if r["round_key"] == "r4")["markets"][0]["selections"]
+    assert all(s["outcome"] == "void" for s in r4_sels)
+    r5_sels = next(r for r in body["detail"]["rounds"] if r["round_key"] == "r5")["markets"][0]["selections"]
+    assert all(s["outcome"] == "void" for s in r5_sels)
+
+    # Pending bets on other matches remain untouched
+    async with get_session() as session:
+        other = await session.get(BetLedgerRecord, "bet_other_match_pending")
+        assert other is not None
+        assert other.status == "pending"
+
+    # When upstream result fetch returns empty (ok=False), settlement is not triggered
+    settlement_calls = 0
+
+    async def _empty_results(match_ids, **kwargs):
+        return {}
+
+    async def _counting_settlements(bets, **kwargs):
+        nonlocal settlement_calls
+        settlement_calls += 1
+        return {}
+
+    monkeypatch.setattr("backend.providers.raybet.fetch_match_results", _empty_results)
+    monkeypatch.setattr("backend.providers.raybet.fetch_bet_settlements", _counting_settlements)
+
+    fail_resp = await client.post("/api/matches/m_other_match/sync-result")
+    assert fail_resp.status_code == 200
+    assert fail_resp.json()["ok"] is False
+    assert fail_resp.json()["settled_bets_count"] == 0
+    assert settlement_calls == 0

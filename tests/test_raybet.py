@@ -480,6 +480,204 @@ async def test_fetch_bet_settlements_live_and_dry_run(tmp_path: Path) -> None:
 
 
 @pytest.mark.asyncio
+async def test_fetch_bet_settlements_voids_unplayed_maps_only_on_finished_series(tmp_path: Path) -> None:
+    def handler(req: httpx.Request) -> httpx.Response:
+        if req.url.path == "/v2/odds":
+            mid = req.url.params.get("match_id")
+            if mid == "38486947":
+                return httpx.Response(
+                    200,
+                    json={
+                        "code": 200,
+                        "result": {
+                            "id": 38486947,
+                            "status": 3,
+                            "round": "bo5",
+                            "team": [
+                                {"team_id": 1, "pos": 1, "team_short_name": "Kanji", "score": {"total": 0, "r1": 0, "r2": 0, "r3": 0}},
+                                {"team_id": 2, "pos": 2, "team_short_name": "BvP", "score": {"total": 3, "r1": 1, "r2": 1, "r3": 1}},
+                            ],
+                            "odds": [
+                                {"id": 77885242, "odds_id": 77885242, "match_stage": "r4", "status": 4, "win": -1, "odds": "1.55"},
+                                {"id": 77887190, "odds_id": 77887190, "match_stage": "r4", "status": 4, "win": -1, "odds": "1.60"},
+                                {"id": 77887260, "odds_id": 77887260, "match_stage": "r5", "status": 4, "win": -1, "odds": "1.65"},
+                                {"id": 77887120, "odds_id": 77887120, "match_stage": "r3", "status": 4, "win": -1, "odds": "1.55"},
+                            ],
+                        },
+                    },
+                )
+            if mid == "38486306":
+                return httpx.Response(
+                    200,
+                    json={
+                        "code": 200,
+                        "result": {
+                            "id": 38486306,
+                            "status": 2,
+                            "round": "bo5",
+                            "team": [
+                                {"team_id": 3, "pos": 1, "team_short_name": "VfB", "score": {"total": 1, "r1": 1, "r2": 0}},
+                                {"team_id": 4, "pos": 2, "team_short_name": "Bandits", "score": {"total": 1, "r1": 0, "r2": 1}},
+                            ],
+                            "odds": [
+                                {"id": 88001, "odds_id": 88001, "match_stage": "r4", "status": 4, "win": -1, "odds": "1.70"},
+                            ],
+                        },
+                    },
+                )
+        return httpx.Response(200, json={"code": 200, "result": []})
+
+    pending = [
+        {"bet_id": "b_r4_win", "mode": "dry_run", "match_id": "38486947", "selection_id": "77885242", "round_label": "R4"},
+        {"bet_id": "b_r4_baron", "mode": "dry_run", "match_id": "38486947", "selection_id": "77887190", "round_label": "R4"},
+        {"bet_id": "b_r5_baron", "mode": "dry_run", "match_id": "38486947", "selection_id": "77887260", "round_label": "R5"},
+        {"bet_id": "b_r5_pruned", "mode": "dry_run", "match_id": "38486947", "selection_id": "99999999", "round_label": "R5"},
+        {"bet_id": "b_r3_pending", "mode": "dry_run", "match_id": "38486947", "selection_id": "77887120", "round_label": "R3"},
+        {"bet_id": "b_live_r4", "mode": "dry_run", "match_id": "38486306", "selection_id": "88001", "round_label": "R4"},
+    ]
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as http:
+        settlements = await fetch_bet_settlements(pending, data_dir=tmp_path, http_client=http)
+
+    assert settlements["b_r4_win"]["status"] == "void"
+    assert settlements["b_r4_baron"]["status"] == "void"
+    assert settlements["b_r5_baron"]["status"] == "void"
+    assert settlements["b_r5_pruned"]["status"] == "void"
+    assert "b_r3_pending" not in settlements
+    assert "b_live_r4" not in settlements
+
+
+@pytest.mark.asyncio
+async def test_fetch_bet_settlements_edge_cases_and_date_hint_fallback(tmp_path: Path) -> None:
+    def handler(req: httpx.Request) -> httpx.Response:
+        if req.url.path == "/v2/odds":
+            mid = req.url.params.get("match_id")
+            if mid == "m_zero_padded":
+                return httpx.Response(
+                    200,
+                    json={
+                        "code": 200,
+                        "result": {
+                            "id": "m_zero_padded",
+                            "status": 3,
+                            "round": "bo3",
+                            "team": [
+                                {"team_id": 1, "pos": 1, "team_short_name": "A", "score": {"total": 2, "r1": 1, "r2": 1, "r3": 0}},
+                                {"team_id": 2, "pos": 2, "team_short_name": "B", "score": {"total": 0, "r1": 0, "r2": 0, "r3": 0}},
+                            ],
+                            "odds": [
+                                {"id": 101, "match_stage": "r3", "status": 4, "win": -1},
+                                {"id": 102, "match_stage": "final", "status": 4, "win": -1},
+                            ],
+                        },
+                    },
+                )
+            if mid == "m_lagging_score":
+                return httpx.Response(
+                    200,
+                    json={
+                        "code": 200,
+                        "result": {
+                            "id": "m_lagging_score",
+                            "status": 3,
+                            "round": "bo5",
+                            "team": [
+                                {"team_id": 1, "pos": 1, "team_short_name": "A", "score": {"total": 2, "r1": 1, "r2": 1, "r3": 0}},
+                                {"team_id": 2, "pos": 2, "team_short_name": "B", "score": {"total": 1, "r1": 0, "r2": 0, "r3": 1}},
+                            ],
+                            "odds": [
+                                {"id": 201, "match_stage": "r4", "status": 5, "win": 1},
+                                {"id": 202, "match_stage": "r4", "status": 4, "win": -1},
+                                {"id": 203, "match_stage": "r5", "status": 4, "win": -1},
+                            ],
+                        },
+                    },
+                )
+            if mid == "m_bo2_draw":
+                return httpx.Response(
+                    200,
+                    json={
+                        "code": 200,
+                        "result": {
+                            "id": "m_bo2_draw",
+                            "status": 3,
+                            "round": "bo2",
+                            "team": [
+                                {"team_id": 1, "pos": 1, "team_short_name": "A", "score": {"total": 1, "r1": 1, "r2": 0}},
+                                {"team_id": 2, "pos": 2, "team_short_name": "B", "score": {"total": 1, "r1": 0, "r2": 1}},
+                            ],
+                            "odds": [{"id": 301, "match_stage": "r2", "status": 4, "win": -1}],
+                        },
+                    },
+                )
+            if mid == "m_zero_score":
+                return httpx.Response(
+                    200,
+                    json={
+                        "code": 200,
+                        "result": {
+                            "id": "m_zero_score",
+                            "status": 3,
+                            "team": [
+                                {"team_id": 1, "pos": 1, "team_short_name": "A", "score": {"total": 0}},
+                                {"team_id": 2, "pos": 2, "team_short_name": "B", "score": {"total": 0}},
+                            ],
+                            "odds": [{"id": 401, "match_stage": "r1", "status": 4, "win": -1}],
+                        },
+                    },
+                )
+            if mid == "m_old_finished":
+                return httpx.Response(200, json={"code": 200, "result": None})
+        if req.url.path == "/v2/match" and req.url.params.get("match_type") == "4":
+            if req.url.params.get("date") == "2026-12-01":
+                return httpx.Response(
+                    200,
+                    json={
+                        "code": 200,
+                        "result": [
+                            {
+                                "id": "m_old_finished",
+                                "status": 3,
+                                "round": "bo5",
+                                "team": [
+                                    {"team_id": 1, "pos": 1, "team_short_name": "A", "score": {"total": 3, "r1": 1, "r2": 1, "r3": 0, "r4": 1}},
+                                    {"team_id": 2, "pos": 2, "team_short_name": "B", "score": {"total": 1, "r1": 0, "r2": 0, "r3": 1, "r4": 0}},
+                                ],
+                                "odds": [],
+                            }
+                        ],
+                    },
+                )
+        return httpx.Response(200, json={"code": 200, "result": []})
+
+    pending = [
+        {"bet_id": "b_bo3_r3", "mode": "dry_run", "match_id": "m_zero_padded", "selection_id": "101", "round_label": "R3"},
+        {"bet_id": "b_final_mismatch", "mode": "dry_run", "match_id": "m_zero_padded", "selection_id": "102", "round_label": "R4"},
+        {"bet_id": "b_lag_r4_prop", "mode": "dry_run", "match_id": "m_lagging_score", "selection_id": "202", "round_label": "R4"},
+        {"bet_id": "b_lag_r5", "mode": "dry_run", "match_id": "m_lagging_score", "selection_id": "203", "round_label": "R5"},
+        {"bet_id": "b_bo2_r2", "mode": "dry_run", "match_id": "m_bo2_draw", "selection_id": "301", "round_label": "R2"},
+        {"bet_id": "b_zero_r1", "mode": "dry_run", "match_id": "m_zero_score", "selection_id": "401", "round_label": "R1"},
+        {"bet_id": "b_old_bo5_r5", "mode": "dry_run", "match_id": "m_old_finished", "selection_id": "501", "round_label": "R5"},
+        {"bet_id": "b_old_bo5_r4", "mode": "dry_run", "match_id": "m_old_finished", "selection_id": "502", "round_label": "R4"},
+    ]
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as http:
+        settlements = await fetch_bet_settlements(
+            pending,
+            data_dir=tmp_path,
+            http_client=http,
+            date_hints={"m_old_finished": "2026-12-01"},
+        )
+
+    assert settlements["b_bo3_r3"]["status"] == "void"
+    assert "b_final_mismatch" not in settlements
+    assert "b_lag_r4_prop" not in settlements
+    assert settlements["b_lag_r5"]["status"] == "void"
+    assert "b_bo2_r2" not in settlements
+    assert "b_zero_r1" not in settlements
+    assert settlements["b_old_bo5_r5"]["status"] == "void"
+    assert "b_old_bo5_r4" not in settlements
+
+
+@pytest.mark.asyncio
 async def test_bettor_dry_run_and_live_safety_guards(tmp_path: Path) -> None:
     post_order_attempts = 0
 

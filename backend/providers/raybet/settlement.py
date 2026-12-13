@@ -8,7 +8,13 @@ from typing import Any
 import httpx
 
 from backend.providers.raybet.credentials import DEFAULT_DATA_DIR
-from backend.providers.raybet.models import RaybetMatchStatus
+from backend.providers.raybet.results import (
+    clean_selection_id,
+    fetch_raw_matches_with_finished_fallback,
+    infer_played_rounds,
+    parse_round_number,
+    resolve_selection_outcome,
+)
 
 
 def _field(item: Any, key: str, default: Any = "") -> Any:
@@ -17,10 +23,6 @@ def _field(item: Any, key: str, default: Any = "") -> Any:
     else:
         val = getattr(item, key, default)
     return default if val is None else val
-
-
-def _clean_sid(raw_sid: Any) -> str:
-    return str(raw_sid or "").replace("sel_", "").strip()
 
 
 def _resolve_live_order_record(order: dict[str, Any]) -> dict[str, Any] | None:
@@ -50,33 +52,56 @@ def _resolve_live_order_record(order: dict[str, Any]) -> dict[str, Any] | None:
     return None
 
 
-def _resolve_odds_item_settlement(raw_match: dict[str, Any], target_sid: str) -> dict[str, Any] | None:
+def _resolve_odds_item_settlement(
+    raw_match: dict[str, Any],
+    target_sid: str,
+    *,
+    round_label: str | None = None,
+    max_played_round: int | None = None,
+) -> dict[str, Any] | None:
     match_status = int(raw_match.get("status") if raw_match.get("status") is not None else 1)
-    if match_status == int(RaybetMatchStatus.CANCELLED):
-        return {"status": "void", "settled_odds": None, "reason": f"Trận đấu {raw_match.get('id')} bị hủy trên Raybet"}
-
     odds_list = raw_match.get("odds") if isinstance(raw_match.get("odds"), list) else []
     item = next(
-        (o for o in odds_list if str(o.get("odds_id") or o.get("id") or "").strip() == target_sid),
+        (
+            o
+            for o in odds_list
+            if isinstance(o, dict) and str(o.get("odds_id") or o.get("id") or "").strip() == target_sid
+        ),
         None,
     )
-    if not isinstance(item, dict):
+    played = max_played_round if max_played_round is not None else infer_played_rounds(raw_match)
+    resolved = resolve_selection_outcome(
+        item if isinstance(item, dict) else None,
+        match_status,
+        max_played_round=played,
+        round_hint=round_label,
+    )
+    if resolved is None:
         return None
 
-    sel_status = int(item.get("status") if item.get("status") is not None else 0)
-    win_code = int(item.get("win") if item.get("win") is not None else -1)
-
-    if sel_status == 99 or win_code in (2, 99):
+    verdict, reason_code = resolved
+    if reason_code == "match_cancelled":
+        return {"status": "void", "settled_odds": None, "reason": f"Trận đấu {raw_match.get('id')} bị hủy trên Raybet"}
+    if reason_code == "unplayed_round":
+        stage = (item.get("match_stage") if isinstance(item, dict) else None) or round_label or ""
+        round_num = parse_round_number(stage)
+        r_text = f"R{round_num}" if round_num is not None else str(stage).upper()
+        return {
+            "status": "void",
+            "settled_odds": None,
+            "reason": f"Ván {r_text} không diễn ra do trận đã kết thúc sau {played} ván — hoàn tiền",
+        }
+    if verdict == "void":
+        sel_status = int(item.get("status") if isinstance(item, dict) and item.get("status") is not None else 0)
+        win_code = int(item.get("win") if isinstance(item, dict) and item.get("win") is not None else -1)
         return {
             "status": "void",
             "settled_odds": None,
             "reason": f"Lựa chọn {target_sid} hoàn/hủy trên Raybet (status={sel_status}, win={win_code})",
         }
-    if win_code == 1:
+    if verdict == "won":
         return {"status": "won", "settled_odds": None, "reason": f"Kèo {target_sid} quyết toán THẮNG trên Raybet (win=1)"}
-    if win_code == 0 and (sel_status == 5 or match_status == int(RaybetMatchStatus.FINISHED)):
-        return {"status": "lost", "settled_odds": None, "reason": f"Kèo {target_sid} quyết toán THUA trên Raybet (win=0)"}
-    return None
+    return {"status": "lost", "settled_odds": None, "reason": f"Kèo {target_sid} quyết toán THUA trên Raybet (win=0)"}
 
 
 async def fetch_bet_settlements(
@@ -84,12 +109,13 @@ async def fetch_bet_settlements(
     proxy_url: str | None = None,
     data_dir: Path = DEFAULT_DATA_DIR,
     http_client: httpx.AsyncClient | None = None,
+    date_hints: dict[str, str] | None = None,
 ) -> dict[str, dict[str, Any]]:
     """Read-only lookup of settled Live orders (/v2/order) and Dry-Run selections (/v2/odds)."""
     if not pending_bets:
         return {}
 
-    from backend.providers.raybet.client import RaybetClient, RaybetMatchListType
+    from backend.providers.raybet.client import RaybetClient
 
     resolved: dict[str, dict[str, Any]] = {}
     async with RaybetClient(proxy_url=proxy_url, data_dir=data_dir, http_client=http_client) as client:
@@ -127,7 +153,7 @@ async def fetch_bet_settlements(
                     continue
                 roid = str(_field(bet, "raybet_order_id", "")).strip()
                 mid = str(_field(bet, "match_id", "")).strip()
-                sid = _clean_sid(_field(bet, "selection_id", ""))
+                sid = clean_selection_id(_field(bet, "selection_id", ""))
                 matched_order = orders_by_id.get(roid) if roid else None
                 if matched_order is None and roid:
                     try:
@@ -148,38 +174,25 @@ async def fetch_bet_settlements(
         for bet in pending_bets:
             bid = str(_field(bet, "bet_id", "")).strip()
             mid = str(_field(bet, "match_id", "")).strip()
-            sid = _clean_sid(_field(bet, "selection_id", ""))
+            sid = clean_selection_id(_field(bet, "selection_id", ""))
+            rlbl = str(_field(bet, "round_label", "")).strip()
             if bid and bid not in resolved and mid and sid:
-                by_match[mid].append((bid, sid))
+                by_match[mid].append((bid, sid, rlbl))
 
         if by_match:
-            sem = asyncio.Semaphore(5)
+            fetched = await fetch_raw_matches_with_finished_fallback(
+                client, list(by_match.keys()), date_hints=date_hints
+            )
 
-            async def _fetch_match_raw(mid: str) -> tuple[str, dict[str, Any] | None]:
-                async with sem:
-                    try:
-                        return mid, await client.get_raw_match_odds(mid)
-                    except Exception:
-                        return mid, None
-
-            fetched = dict(await asyncio.gather(*(_fetch_match_raw(m) for m in by_match)))
-            missing_mids = {m for m, payload in fetched.items() if payload is None}
-            if missing_mids:
-                try:
-                    fin_raw = await client.get_matches(RaybetMatchListType.FINISHED, game_id=None)
-                    for item in fin_raw:
-                        m_str = str(item.get("id") or "")
-                        if m_str in missing_mids:
-                            fetched[m_str] = item
-                except Exception:
-                    pass
-
-            for mid, pairs in by_match.items():
+            for mid, entries in by_match.items():
                 raw_match = fetched.get(mid)
                 if not isinstance(raw_match, dict):
                     continue
-                for bid, sid in pairs:
-                    verdict = _resolve_odds_item_settlement(raw_match, sid)
+                played = infer_played_rounds(raw_match)
+                for bid, sid, rlbl in entries:
+                    verdict = _resolve_odds_item_settlement(
+                        raw_match, sid, round_label=rlbl, max_played_round=played
+                    )
                     if verdict is not None:
                         resolved[bid] = verdict
 

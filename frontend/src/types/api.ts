@@ -868,6 +868,7 @@ export interface MatchResultSyncResponse {
   status: string;
   home_score?: number | null;
   away_score?: number | null;
+  settled_bets_count?: number;
   message: string;
   detail: MatchDetailResponse;
 }

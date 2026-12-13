@@ -20,6 +20,7 @@ interface MatchExplorerTabProps {
   selectedSelectionId: string | null;
   onSelectSelection: (selection: BetSelection) => void;
   onNotify?: (message: string) => void;
+  onBetMutated?: () => void;
 }
 
 type SubView = 'markets' | 'stats';
@@ -33,6 +34,7 @@ export function MatchExplorerTab({
   selectedSelectionId,
   onSelectSelection,
   onNotify,
+  onBetMutated,
 }: MatchExplorerTabProps) {
   const [scope, setScope] = useState<MatchScope>('upcoming');
   const [searchInput, setSearchInput] = useState('');
@@ -171,7 +173,11 @@ export function MatchExplorerTab({
       const res = await api.syncMatchResult(detail.match.match_id);
       setDetail(res.detail);
       setMatches((prev) => prev.map((item) => (item.match_id === res.detail.match.match_id ? res.detail.match : item)));
-      onNotify?.(res.message);
+      const settledCount = res.settled_bets_count ?? 0;
+      onNotify?.(settledCount > 0 ? `${res.message} · Đã tất toán ${settledCount} đơn` : res.message);
+      if (settledCount > 0) {
+        onBetMutated?.();
+      }
     } catch (err) {
       onNotify?.(errText(err, 'Không cập nhật được kết quả từ Raybet'));
     } finally {

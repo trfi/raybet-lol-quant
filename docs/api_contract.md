@@ -278,7 +278,7 @@ Returns full match detail across rounds (`Toàn trận` / `full`, `Chung cuộc`
 ```
 
 ### POST /api/matches/{match_id}/sync-result
-Fetches latest score, per-map scores, match status (`finished` / `cancelled` / `started`), and per-selection settlement outcomes from public Raybet `GET /v2/odds` (with `match_type=4` fallback; zero AI calls), persists them on `matches`, and returns `{ "ok": boolean, "updated": boolean, "status": string, "home_score": number | null, "away_score": number | null, "message": string, "detail": MatchDetailResponse }` (`404` if unknown `match_id`).
+Fetches latest score, per-map scores, match status (`finished` / `cancelled` / `started`), and per-selection settlement outcomes (including voided unplayed maps on finished series) from public Raybet `GET /v2/odds` (with `match_type=4` fallback; zero AI calls), persists them on `matches`, settles any newly resolved pending bets for `match_id`, and returns `{ "ok": boolean, "updated": boolean, "status": string, "home_score": number | null, "away_score": number | null, "settled_bets_count": number, "message": string, "detail": MatchDetailResponse }` (`404` if unknown `match_id`).
 
 ---
 

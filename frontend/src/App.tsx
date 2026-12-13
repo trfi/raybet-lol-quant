@@ -378,6 +378,7 @@ export default function App() {
                 selectedSelectionId={selection?.target.selection_id ?? null}
                 onSelectSelection={setSelection}
                 onNotify={setToast}
+                onBetMutated={loadStatus}
               />
             )}
             {route.page === 'autobet' && (
