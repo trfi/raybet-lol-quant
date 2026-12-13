@@ -47,6 +47,13 @@ _SQLITE_COLUMN_MIGRATIONS: dict[str, tuple[tuple[str, str], ...]] = {
         ("implied_prob_devig_at_bet", "FLOAT"),
         ("overround_pct_at_bet", "FLOAT"),
     ),
+    "auto_bet_decisions": (
+        ("market_id", "VARCHAR(64) DEFAULT ''"),
+        ("selection_id", "VARCHAR(64) DEFAULT ''"),
+        ("win_prob", "FLOAT"),
+        ("ev_pct", "FLOAT"),
+        ("reason_code", "VARCHAR(32) DEFAULT ''"),
+    ),
 }
 
 

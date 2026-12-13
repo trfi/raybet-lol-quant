@@ -1,11 +1,12 @@
 import { useEffect, useState } from 'react';
 
 export type SettingsSection = 'autobet' | 'llm' | 'proxy' | 'telegram' | 'system';
+export type AutoBetTab = 'overview' | 'skipped';
 
 export type Route =
   | { page: 'signals' }
   | { page: 'matches'; matchId: string | null }
-  | { page: 'autobet' }
+  | { page: 'autobet'; tab: AutoBetTab }
   | { page: 'ledger' }
   | { page: 'settings'; section: SettingsSection };
 
@@ -25,7 +26,7 @@ export function parseHash(hash: string): Route {
     case 'matches':
       return { page: 'matches', matchId: parts[1] ?? null };
     case 'autobet':
-      return { page: 'autobet' };
+      return { page: 'autobet', tab: parts[1] === 'skipped' ? 'skipped' : 'overview' };
     case 'ledger':
       return { page: 'ledger' };
     case 'settings':
@@ -39,6 +40,8 @@ export function routeHref(route: Route): string {
   switch (route.page) {
     case 'matches':
       return route.matchId ? `#/matches/${encodeURIComponent(route.matchId)}` : '#/matches';
+    case 'autobet':
+      return route.tab === 'skipped' ? '#/autobet/skipped' : '#/autobet';
     case 'settings':
       return `#/settings/${route.section}`;
     default:

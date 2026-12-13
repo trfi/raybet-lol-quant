@@ -35,6 +35,12 @@ import type {
   RaybetCredentialsResponse,
   SignalsResponse,
   SingleProviderCheckResponse,
+  SkippedAnalysisDays,
+  SkippedAnalysisMode,
+  SkippedAnalysisResponse,
+  SkippedAnalysisResultFilter,
+  SkippedAnalysisStakeMode,
+  SkippedSyncResultsResponse,
   SystemStatusResponse,
   TelegramTestResponse,
 } from '../types/api';
@@ -324,6 +330,35 @@ export const api = {
   },
 
   runAutoBet: () => requestJson<AutoBetStatusResponse>('/api/autobet/run', { method: 'POST' }),
+
+  getAutoBetSkippedAnalysis: (params?: {
+    days?: SkippedAnalysisDays;
+    mode?: SkippedAnalysisMode;
+    stake_mode?: SkippedAnalysisStakeMode;
+    reason?: string;
+    result?: SkippedAnalysisResultFilter;
+    page?: number;
+    page_size?: number;
+  }) => {
+    const q = new URLSearchParams();
+    if (params?.days) q.set('days', params.days);
+    if (params?.mode) q.set('mode', params.mode);
+    if (params?.stake_mode) q.set('stake_mode', params.stake_mode);
+    if (params?.reason) q.set('reason', params.reason);
+    if (params?.result) q.set('result', params.result);
+    if (params?.page !== undefined) q.set('page', String(params.page));
+    if (params?.page_size !== undefined) q.set('page_size', String(params.page_size));
+    const qs = q.toString();
+    return requestJson<SkippedAnalysisResponse>(
+      qs ? `/api/autobet/skipped-analysis?${qs}` : '/api/autobet/skipped-analysis',
+    );
+  },
+
+  syncAutoBetSkippedResults: (days: SkippedAnalysisDays = 'all') =>
+    requestJson<SkippedSyncResultsResponse>(
+      `/api/autobet/skipped-analysis/sync-results?days=${encodeURIComponent(days)}`,
+      { method: 'POST' },
+    ),
 
   testTelegram: () => requestJson<TelegramTestResponse>('/api/notifications/telegram/test', { method: 'POST' }),
 

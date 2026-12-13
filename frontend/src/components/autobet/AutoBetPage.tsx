@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import { api } from '../../api/client';
+import { routeHref, type AutoBetTab } from '../../routing';
 import type { AutoBetStatusResponse } from '../../types/api';
 import { formatK, formatSignedK, signedTextClass } from '../../utils/format';
 import { Button } from '../ui/Button';
@@ -10,14 +11,16 @@ import { AutoBetSkeleton } from './AutoBetSkeleton';
 import { Stat } from '../ui/Stat';
 import { autoBetState, formatAntiDuplicate } from './autoBetState';
 import { DecisionLog } from './DecisionLog';
+import { SkippedAnalysisTab } from './SkippedAnalysisTab';
 
 interface AutoBetPageProps {
+  tab: AutoBetTab;
   status: AutoBetStatusResponse | null;
   error: string | null;
   onRefresh: () => void;
 }
 
-export function AutoBetPage({ status, error, onRefresh }: AutoBetPageProps) {
+export function AutoBetPage({ tab, status, error, onRefresh }: AutoBetPageProps) {
   const [running, setRunning] = useState(false);
   const [confirmLive, setConfirmLive] = useState(false);
   const [msg, setMsg] = useState<{ text: string; error: boolean } | null>(null);
@@ -98,6 +101,23 @@ export function AutoBetPage({ status, error, onRefresh }: AutoBetPageProps) {
         </div>
       </header>
 
+      <nav aria-label="Mục con Auto-Bet" className="flex flex-wrap gap-1 border-b border-line">
+        <a
+          href={routeHref({ page: 'autobet', tab: 'overview' })}
+          aria-current={tab === 'overview' ? 'page' : undefined}
+          className="inline-flex min-h-10 items-center border-b-2 border-transparent px-3.5 font-display text-[17px] font-bold text-muted no-underline transition hover:text-fg aria-[current=page]:border-cobalt-text aria-[current=page]:text-fg max-md:min-h-11"
+        >
+          Tổng quan &amp; Quyết định
+        </a>
+        <a
+          href={routeHref({ page: 'autobet', tab: 'skipped' })}
+          aria-current={tab === 'skipped' ? 'page' : undefined}
+          className="inline-flex min-h-10 items-center border-b-2 border-transparent px-3.5 font-display text-[17px] font-bold text-muted no-underline transition hover:text-fg aria-[current=page]:border-cobalt-text aria-[current=page]:text-fg max-md:min-h-11"
+        >
+          Phân tích kèo bỏ qua
+        </a>
+      </nav>
+
       {status.paused_reason && (
         <p role="alert" className="m-0 border-l-2 border-live-text bg-live-deep px-4 py-3 text-[14px]">
           Đang tạm dừng: {status.paused_reason}
@@ -109,53 +129,59 @@ export function AutoBetPage({ status, error, onRefresh }: AutoBetPageProps) {
         </p>
       )}
 
-      <section aria-label="Hôm nay" className="cut-corner-lg grid gap-5 bg-panel p-6 max-md:p-4">
-        <dl className="m-0 grid grid-cols-4 gap-5 max-lg:grid-cols-2">
-          <div>
-            <dt className="text-[13px] text-muted">P&amp;L hôm nay</dt>
-            <dd className={`num m-0 font-display text-[44px] font-extrabold leading-none ${signedTextClass(l.today_realized_pnl_k)}`}>
-              {formatSignedK(l.today_realized_pnl_k, 1)}
-            </dd>
-          </div>
-          <Stat label="Lệnh tự động" value={status.today_auto_bets_count} size="lg" />
-          <Stat
-            label="Còn trước stop-loss"
-            value={formatK(Math.max(0, lossRoom))}
-            hint={`Ngưỡng −${formatK(l.daily_stop_loss_k)}`}
-            size="lg"
-            tone={l.stop_loss_tripped ? 'neg' : 'default'}
-          />
-          <Stat
-            label="Hạn mức còn lại"
-            value={formatK(l.daily_cap_remaining_k)}
-            hint={`Đã dùng ${formatK(l.today_staked_k)} / ${formatK(l.daily_max_stake_k)}`}
-            size="lg"
-            tone={l.daily_cap_reached ? 'neg' : 'default'}
-          />
-        </dl>
-        <SegmentBar
-          segments={20}
-          ratio={capRatio}
-          label={`Đã dùng ${formatK(l.today_staked_k)} trên ${formatK(l.daily_max_stake_k)} hạn mức ngày`}
-          tone={l.daily_cap_reached ? 'neg' : 'fg'}
-        />
-      </section>
+      {tab === 'skipped' ? (
+        <SkippedAnalysisTab refreshSignal={refreshSignal} />
+      ) : (
+        <>
+          <section aria-label="Hôm nay" className="cut-corner-lg grid gap-5 bg-panel p-6 max-md:p-4">
+            <dl className="m-0 grid grid-cols-4 gap-5 max-lg:grid-cols-2">
+              <div>
+                <dt className="text-[13px] text-muted">P&amp;L hôm nay</dt>
+                <dd className={`num m-0 font-display text-[44px] font-extrabold leading-none ${signedTextClass(l.today_realized_pnl_k)}`}>
+                  {formatSignedK(l.today_realized_pnl_k, 1)}
+                </dd>
+              </div>
+              <Stat label="Lệnh tự động" value={status.today_auto_bets_count} size="lg" />
+              <Stat
+                label="Còn trước stop-loss"
+                value={formatK(Math.max(0, lossRoom))}
+                hint={`Ngưỡng −${formatK(l.daily_stop_loss_k)}`}
+                size="lg"
+                tone={l.stop_loss_tripped ? 'neg' : 'default'}
+              />
+              <Stat
+                label="Hạn mức còn lại"
+                value={formatK(l.daily_cap_remaining_k)}
+                hint={`Đã dùng ${formatK(l.today_staked_k)} / ${formatK(l.daily_max_stake_k)}`}
+                size="lg"
+                tone={l.daily_cap_reached ? 'neg' : 'default'}
+              />
+            </dl>
+            <SegmentBar
+              segments={20}
+              ratio={capRatio}
+              label={`Đã dùng ${formatK(l.today_staked_k)} trên ${formatK(l.daily_max_stake_k)} hạn mức ngày`}
+              tone={l.daily_cap_reached ? 'neg' : 'fg'}
+            />
+          </section>
 
-      <section aria-labelledby="ab-locks-h">
-        <h2 id="ab-locks-h" className="m-0 mb-3 font-display text-xl font-bold">
-          Khóa đang áp dụng
-        </h2>
-        <dl className="m-0 grid grid-cols-[repeat(auto-fit,minmax(220px,1fr))] gap-1">
-          {locks.map(([k, v]) => (
-            <div key={k} className="bg-panel px-4 py-3">
-              <dt className="text-[13px] text-muted">{k}</dt>
-              <dd className="m-0 mt-0.5 font-semibold">{v}</dd>
-            </div>
-          ))}
-        </dl>
-      </section>
+          <section aria-labelledby="ab-locks-h">
+            <h2 id="ab-locks-h" className="m-0 mb-3 font-display text-xl font-bold">
+              Khóa đang áp dụng
+            </h2>
+            <dl className="m-0 grid grid-cols-[repeat(auto-fit,minmax(220px,1fr))] gap-1">
+              {locks.map(([k, v]) => (
+                <div key={k} className="bg-panel px-4 py-3">
+                  <dt className="text-[13px] text-muted">{k}</dt>
+                  <dd className="m-0 mt-0.5 font-semibold">{v}</dd>
+                </div>
+              ))}
+            </dl>
+          </section>
 
-      <DecisionLog refreshSignal={refreshSignal} />
+          <DecisionLog refreshSignal={refreshSignal} />
+        </>
+      )}
 
       <Modal
         open={confirmLive}

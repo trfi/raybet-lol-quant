@@ -23,6 +23,7 @@ from backend.autobet.locks import (
     has_duplicate_market_or_selection,
     resolve_correlation_group,
 )
+from backend.autobet.reasons import classify_reason_code
 from backend.config import get_settings
 from backend.db.engine import get_session
 from backend.db.models import AutoBetDecisionRecord, BetLedgerRecord, MatchRecord, PredictionRecord
@@ -63,16 +64,22 @@ def _apply_haircut(
 
 def _serialize_decision_record(rec: AutoBetDecisionRecord) -> dict[str, Any]:
     ts = format_iso_utc(rec.timestamp) or iso_now()
+    reason_code = classify_reason_code(rec.reason_vi, outcome=rec.outcome, explicit_code=getattr(rec, "reason_code", ""))
     return {
         "timestamp": ts,
         "match_id": rec.match_id,
+        "market_id": getattr(rec, "market_id", "") or "",
+        "selection_id": getattr(rec, "selection_id", "") or "",
         "match_name": rec.match_name,
         "selection_label": rec.selection_label,
         "tier": rec.tier,
         "odds": round(float(rec.odds or 1.0), 3),
         "stake_k": round(float(rec.stake_k or 0.0), 1),
+        "win_prob": round(float(rec.win_prob), 4) if getattr(rec, "win_prob", None) is not None else None,
+        "ev_pct": round(float(rec.ev_pct), 2) if getattr(rec, "ev_pct", None) is not None else None,
         "mode": rec.mode,
         "outcome": rec.outcome,
+        "reason_code": reason_code,
         "reason_vi": rec.reason_vi,
         "correlation_group": rec.correlation_group or "",
     }
@@ -100,30 +107,44 @@ class AutoBetEngine:
         outcome: str,
         reason_vi: str,
         correlation_group: str = "",
+        market_id: str = "",
+        selection_id: str = "",
+        win_prob: float | None = None,
+        ev_pct: float | None = None,
+        reason_code: str = "",
     ) -> None:
+        resolved_code = classify_reason_code(reason_vi, outcome=outcome, explicit_code=reason_code)
         entry = {
             "timestamp": iso_now(),
             "match_id": match_id,
+            "market_id": market_id,
+            "selection_id": selection_id,
             "match_name": match_name,
             "selection_label": selection_label,
             "tier": tier,
             "odds": round(float(odds), 3),
             "stake_k": round(float(stake_k), 1),
+            "win_prob": round(float(win_prob), 4) if win_prob is not None else None,
+            "ev_pct": round(float(ev_pct), 2) if ev_pct is not None else None,
             "mode": mode,
             "outcome": outcome,
+            "reason_code": resolved_code,
             "reason_vi": reason_vi,
             "correlation_group": correlation_group,
         }
-        if outcome == "skipped" and match_id and selection_label:
+        if outcome in {"skipped", "blocked"} and match_id and (selection_id or selection_label):
             self._recent_decisions = deque(
                 (
                     d
                     for d in self._recent_decisions
                     if not (
-                        d.get("outcome") == "skipped"
+                        d.get("outcome") == outcome
                         and d.get("match_id") == match_id
-                        and d.get("selection_label") == selection_label
                         and d.get("mode") == mode
+                        and (
+                            (selection_id and d.get("selection_id") == selection_id)
+                            or (selection_label and d.get("selection_label") == selection_label)
+                        )
                     )
                 ),
                 maxlen=RECENT_DECISIONS_LIMIT,
@@ -252,6 +273,13 @@ class AutoBetEngine:
         raw_stake = max(effective_min, float(pred.kelly_stake_k or 0.0))
         stake_k = float(math.floor(min(raw_stake, hard_cap))) if hard_cap >= effective_min else float(math.floor(min(raw_stake, float(cfg.max_single_stake_k))))
 
+        common_meta = {
+            "market_id": pred.market_id,
+            "selection_id": pred.selection_id,
+            "win_prob": pred.win_prob,
+            "ev_pct": pred.ev_pct,
+        }
+
         if (
             str(pred.bo_format or "").strip().upper() == "OUTRIGHT"
             or (pred.round_label or "").strip() == "Chung cuộc"
@@ -261,9 +289,20 @@ class AutoBetEngine:
             await self._record(
                 session, match_id=pred.match_id, match_name=match_name, selection_label=sel_label,
                 tier=pred.tier, odds=pred.decimal_odds, stake_k=stake_k, mode=mode,
-                outcome="skipped",
+                outcome="skipped", reason_code="outright",
                 reason_vi="Bỏ qua kèo Chung cuộc/Đặc biệt giải đấu trong Auto-Bet để bảo toàn vòng quay vốn ngày",
-                correlation_group=corr_group,
+                correlation_group=corr_group, **common_meta,
+            )
+            return
+
+        # Lock 1: Anti-duplicate per exact selection or market (checked early so already-placed bets never log late time-window skips)
+        if has_duplicate_market_or_selection(existing, pred.match_id, pred.market_id, pred.selection_id):
+            await self._record(
+                session, match_id=pred.match_id, match_name=match_name, selection_label=sel_label,
+                tier=pred.tier, odds=pred.decimal_odds, stake_k=stake_k, mode=mode,
+                outcome="skipped", reason_code="duplicate",
+                reason_vi="Đã vào kèo/lựa chọn này trước đó (Khóa chống vào trùng)",
+                correlation_group=corr_group, **common_meta,
             )
             return
 
@@ -281,7 +320,7 @@ class AutoBetEngine:
             await self._record(
                 session, match_id=pred.match_id, match_name=match_name, selection_label=sel_label,
                 tier=pred.tier, odds=pred.decimal_odds, stake_k=stake_k, mode=mode,
-                outcome="skipped", reason_vi=reason_qual, correlation_group=corr_group,
+                outcome="skipped", reason_vi=reason_qual, correlation_group=corr_group, **common_meta,
             )
             return
 
@@ -292,7 +331,8 @@ class AutoBetEngine:
             await self._record(
                 session, match_id=pred.match_id, match_name=match_name, selection_label=sel_label,
                 tier=pred.tier, odds=pred.decimal_odds, stake_k=stake_k, mode=mode,
-                outcome="skipped", reason_vi=reason_time, correlation_group=corr_group,
+                outcome="skipped", reason_code="time_window",
+                reason_vi=reason_time, correlation_group=corr_group, **common_meta,
             )
             return
 
@@ -302,17 +342,8 @@ class AutoBetEngine:
             await self._record(
                 session, match_id=pred.match_id, match_name=match_name, selection_label=sel_label,
                 tier=pred.tier, odds=pred.decimal_odds, stake_k=stake_k, mode=mode,
-                outcome="skipped", reason_vi=reason_steam, correlation_group=corr_group,
-            )
-            return
-
-        # Lock 1: Anti-duplicate per exact selection or market (NEVER caps total bet count per match)
-        if has_duplicate_market_or_selection(existing, pred.match_id, pred.market_id, pred.selection_id):
-            await self._record(
-                session, match_id=pred.match_id, match_name=match_name, selection_label=sel_label,
-                tier=pred.tier, odds=pred.decimal_odds, stake_k=stake_k, mode=mode,
-                outcome="skipped", reason_vi="Đã vào kèo/lựa chọn này trước đó (Khóa chống vào trùng)",
-                correlation_group=corr_group,
+                outcome="skipped", reason_code="adverse_steam",
+                reason_vi=reason_steam, correlation_group=corr_group, **common_meta,
             )
             return
 
@@ -347,8 +378,9 @@ class AutoBetEngine:
             await self._record(
                 session, match_id=pred.match_id, match_name=match_name, selection_label=sel_label,
                 tier=pred.tier, odds=pred.decimal_odds, stake_k=stake_k, mode=mode,
-                outcome="blocked", reason_vi=risk.paused_reason or "Đã chạm Stop-Loss ngày",
-                correlation_group=corr_group,
+                outcome="blocked", reason_code="blocked_risk",
+                reason_vi=risk.paused_reason or "Đã chạm Stop-Loss ngày",
+                correlation_group=corr_group, **common_meta,
             )
             await notifier.notify_risk_limit_hit("STOP_LOSS", "CHẠM GIỚI HẠN CẮT LỖ NGÀY", risk.paused_reason or "")
             return
@@ -358,7 +390,8 @@ class AutoBetEngine:
             await self._record(
                 session, match_id=pred.match_id, match_name=match_name, selection_label=sel_label,
                 tier=pred.tier, odds=pred.decimal_odds, stake_k=stake_k, mode=mode,
-                outcome="blocked", reason_vi=reason, correlation_group=corr_group,
+                outcome="blocked", reason_code="blocked_risk",
+                reason_vi=reason, correlation_group=corr_group, **common_meta,
             )
             if risk.daily_cap_remaining_k < MIN_RAYBET_STAKE_K:
                 await notifier.notify_risk_limit_hit("DAILY_CAP", "CHẠM TRẦN VỐN CƯỢC NGÀY", reason)
@@ -388,8 +421,9 @@ class AutoBetEngine:
                 await self._record(
                     session, match_id=pred.match_id, match_name=match_name, selection_label=sel_label,
                     tier=pred.tier, odds=pred.decimal_odds, stake_k=stake_k, mode=mode,
-                    outcome="blocked", reason_vi="Odds biến động hoặc kèo đang tạm khóa trên Raybet",
-                    correlation_group=corr_group,
+                    outcome="blocked", reason_code="blocked_execution",
+                    reason_vi="Odds biến động hoặc kèo đang tạm khóa trên Raybet",
+                    correlation_group=corr_group, **common_meta,
                 )
                 return
             placed_rec = await session.get(BetLedgerRecord, res["bet_id"])
@@ -400,8 +434,9 @@ class AutoBetEngine:
             await self._record(
                 session, match_id=pred.match_id, match_name=match_name, selection_label=sel_label,
                 tier=pred.tier, odds=res["executed_odds"], stake_k=res["stake_k"], mode=mode,
-                outcome="placed", reason_vi=f"Auto-Bet thành công ({res['bet_id']}){haircut_note}",
-                correlation_group=corr_group,
+                outcome="placed", reason_code="placed",
+                reason_vi=f"Auto-Bet thành công ({res['bet_id']}){haircut_note}",
+                correlation_group=corr_group, **common_meta,
             )
             updated_risk = await compute_daily_risk_state(session, mode=mode)
             await notifier.notify_bet_placed(
@@ -423,7 +458,8 @@ class AutoBetEngine:
             await self._record(
                 session, match_id=pred.match_id, match_name=match_name, selection_label=sel_label,
                 tier=pred.tier, odds=pred.decimal_odds, stake_k=stake_k, mode=mode,
-                outcome="blocked", reason_vi=str(exc.detail), correlation_group=corr_group,
+                outcome="blocked", reason_code="blocked_execution",
+                reason_vi=str(exc.detail), correlation_group=corr_group, **common_meta,
             )
 
     async def _status_from_risk(self, risk: Any, *, session: AsyncSession | None = None) -> dict[str, Any]:

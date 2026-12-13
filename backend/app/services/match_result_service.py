@@ -12,7 +12,7 @@ from sqlalchemy import desc, select
 
 from backend.config import get_config_store
 from backend.db.engine import get_session
-from backend.db.models import MatchRecord
+from backend.db.models import AutoBetDecisionRecord, MatchRecord
 from backend.providers.raybet.results import clean_selection_id
 
 MATCH_RESULT_SYNC_INTERVAL_MINUTES = 10
@@ -184,6 +184,143 @@ async def sync_single_match_result(match_id: str) -> dict[str, Any] | None:
             }
 
 
+def _match_needs_decision_sync(
+    rec: MatchRecord,
+    needed_sids: set[str],
+    now: datetime,
+) -> bool:
+    if rec.status == "cancelled":
+        return False
+    start_dt = _as_utc(rec.start_time)
+    if rec.status == "pre_match":
+        return start_dt is not None and start_dt <= now
+    if rec.status == "started":
+        return start_dt is None or start_dt <= now
+    if rec.status == "finished":
+        existing = _parse_json_dict(rec.settlement_results_json)
+        if not existing:
+            return True
+        if needed_sids:
+            cleaned_keys = {clean_selection_id(k) for k in existing}
+            if any(sid not in cleaned_keys for sid in needed_sids):
+                return True
+        return False
+    return False
+
+
+async def sync_skipped_decision_matches(
+    *,
+    days: int | None = None,
+    now_utc: datetime | None = None,
+    max_matches: int = 50,
+) -> dict[str, Any]:
+    """Sync Raybet scores/selection outcomes for unresolved matches referenced by skipped/blocked Auto-Bet decisions."""
+    now = _as_utc(now_utc) or datetime.now(timezone.utc)
+    async with _get_sync_lock():
+        async with get_session() as session:
+            dec_stmt = select(
+                AutoBetDecisionRecord.match_id,
+                AutoBetDecisionRecord.selection_id,
+            ).where(AutoBetDecisionRecord.outcome.in_(("skipped", "blocked")))
+            if days is not None and days > 0:
+                dec_stmt = dec_stmt.where(
+                    AutoBetDecisionRecord.timestamp >= (now - timedelta(days=int(days)))
+                )
+            dec_rows = (await session.execute(dec_stmt)).all()
+            sids_by_match: dict[str, set[str]] = {}
+            for mid, raw_sid in dec_rows:
+                clean_mid = str(mid or "").strip()
+                if not clean_mid:
+                    continue
+                bucket = sids_by_match.setdefault(clean_mid, set())
+                csid = clean_selection_id(raw_sid)
+                if csid:
+                    bucket.add(csid)
+
+            if not sids_by_match:
+                return {
+                    "ok": True,
+                    "checked": 0,
+                    "updated": 0,
+                    "finished": 0,
+                    "message": "Không có trận đấu nào cần đồng bộ kết quả.",
+                }
+
+            m_rows = list(
+                (
+                    await session.execute(
+                        select(MatchRecord)
+                        .where(MatchRecord.match_id.in_(list(sids_by_match.keys())))
+                        .order_by(desc(MatchRecord.start_time).nullslast(), desc(MatchRecord.updated_at))
+                    )
+                )
+                .scalars()
+                .all()
+            )
+
+            due: list[MatchRecord] = []
+            date_hints: dict[str, str] = {}
+            for rec in m_rows:
+                if not _match_needs_decision_sync(rec, sids_by_match.get(rec.match_id, set()), now):
+                    continue
+                due.append(rec)
+                if hint := _date_hint(rec):
+                    date_hints[rec.match_id] = hint
+                if len(due) >= max(1, int(max_matches)):
+                    break
+
+        if not due:
+            return {
+                "ok": True,
+                "checked": 0,
+                "updated": 0,
+                "finished": 0,
+                "message": "Tất cả trận đã qua giờ đấu đều đã có kết quả hoặc chưa bắt đầu.",
+            }
+
+        due_ids = [r.match_id for r in due]
+        fetched = await _fetch_upstream_results(due_ids, date_hints)
+        if not fetched:
+            return {
+                "ok": False,
+                "checked": len(due_ids),
+                "updated": 0,
+                "finished": 0,
+                "message": f"Chưa lấy được kết quả mới từ Raybet cho {len(due_ids)} trận.",
+            }
+
+        updated_count = 0
+        finished_count = 0
+        async with get_session() as session:
+            rows = list(
+                (await session.execute(select(MatchRecord).where(MatchRecord.match_id.in_(due_ids))))
+                .scalars()
+                .all()
+            )
+            for rec in rows:
+                payload = fetched.get(rec.match_id)
+                if not payload:
+                    continue
+                if apply_match_result(rec, payload, now=now):
+                    updated_count += 1
+                if rec.status in {"finished", "cancelled"}:
+                    finished_count += 1
+            await session.flush()
+
+        msg = (
+            f"Đã kiểm tra {len(due_ids)} trận: cập nhật {updated_count} trận, chốt xong {finished_count} trận."
+            if updated_count > 0
+            else f"Đã kiểm tra {len(due_ids)} trận nhưng chưa có kết quả chốt mới trên Raybet."
+        )
+        return {
+            "ok": True,
+            "checked": len(due_ids),
+            "updated": updated_count,
+            "finished": finished_count,
+            "message": msg,
+        }
+
+
 async def sync_recent_started_matches(
     *,
     now_utc: datetime | None = None,
@@ -191,7 +328,7 @@ async def sync_recent_started_matches(
     cooldown_minutes: int = MATCH_RESULT_PER_MATCH_COOLDOWN_MINUTES,
     max_matches: int = MATCH_RESULT_BATCH_LIMIT,
 ) -> dict[str, Any]:
-    """Background pass that syncs Raybet scores/outcomes for recent started matches."""
+    """Background pass that syncs Raybet scores/outcomes for recent started and decision-referenced matches."""
     now = _as_utc(now_utc) or datetime.now(timezone.utc)
     cutoff = now - timedelta(days=max(1, int(lookback_days)))
     cooldown_cutoff = now - timedelta(minutes=max(0, int(cooldown_minutes)))
@@ -205,6 +342,41 @@ async def sync_recent_started_matches(
                 .limit(max_matches * 3)
             )
             candidates = list((await session.execute(stmt)).scalars().all())
+            seen_ids = {r.match_id for r in candidates}
+
+            dec_stmt = (
+                select(AutoBetDecisionRecord.match_id, AutoBetDecisionRecord.selection_id)
+                .where(
+                    AutoBetDecisionRecord.outcome.in_(("skipped", "blocked")),
+                    AutoBetDecisionRecord.timestamp >= cutoff,
+                )
+            )
+            dec_sids_by_match: dict[str, set[str]] = {}
+            for mid, raw_sid in (await session.execute(dec_stmt)).all():
+                clean_mid = str(mid or "").strip()
+                if not clean_mid:
+                    continue
+                bucket = dec_sids_by_match.setdefault(clean_mid, set())
+                csid = clean_selection_id(raw_sid)
+                if csid:
+                    bucket.add(csid)
+
+            extra_ids = [mid for mid in dec_sids_by_match if mid not in seen_ids]
+            if extra_ids:
+                extra_rows = list(
+                    (
+                        await session.execute(
+                            select(MatchRecord)
+                            .where(MatchRecord.match_id.in_(extra_ids))
+                            .order_by(desc(MatchRecord.start_time).nullslast(), desc(MatchRecord.updated_at))
+                        )
+                    )
+                    .scalars()
+                    .all()
+                )
+                for rec in extra_rows:
+                    if _match_needs_decision_sync(rec, dec_sids_by_match.get(rec.match_id, set()), now):
+                        candidates.append(rec)
 
             due: list[MatchRecord] = []
             date_hints: dict[str, str] = {}

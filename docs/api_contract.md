@@ -317,7 +317,7 @@ POST accepts `{ "mode": "walk_forward" | "replay", "max_matches": 200 }`. Return
 ## 7. 24/7 Auto-Bet Engine & Bankroll Safety Locks
 
 ### GET /api/autobet/status & POST /api/autobet/run
-GET returns live lock metrics (per UTC+7 day for `auto_bet_mode`), capped recent decision total (`decisions_total`, up to 500), and up to 200 newest recent decisions (`recent_decisions`); POST triggers an immediate Auto-Bet pass under the global lock and returns the updated status. Repeated `skipped` decisions for the same `(match_id, selection_label, mode)` update in place (latest timestamp, odds, stake, and reason) instead of appending duplicate rows, while `placed` and `blocked` decisions are always recorded. Stored and displayed decisions are capped at the 500 newest rows.
+GET returns live lock metrics (per UTC+7 day for `auto_bet_mode`), capped recent decision total (`decisions_total`, up to 3000), and up to 200 newest recent decisions (`recent_decisions`); POST triggers an immediate Auto-Bet pass under the global lock and returns the updated status. Repeated `skipped` or `blocked` decisions for the same `(match_id, selection_id or selection_label, mode, outcome)` update in place (latest timestamp, odds, stake, win_prob, ev_pct, and reason) instead of appending duplicate rows, while `placed` decisions are always recorded. Anti-duplicate checks run before quality/time-window locks so already-placed bets never append late time-window skips. Stored and displayed decisions are capped at the 3000 newest rows.
 
 ```json
 {
@@ -337,9 +337,10 @@ GET returns live lock metrics (per UTC+7 day for `auto_bet_mode`), capped recent
   "decisions_total": 148,
   "recent_decisions": [
     {
-      "timestamp": "2026-12-09T03:45:10Z", "match_id": "901283", "match_name": "OIG vs WEG",
-      "selection_label": "R1 • Giết địch tổng số: <27.5", "tier": "S", "odds": 1.71, "stake_k": 34.0,
-      "mode": "dry_run", "outcome": "skipped",
+      "timestamp": "2026-12-09T03:45:10Z", "match_id": "901283", "market_id": "mkt_1", "selection_id": "sel_1",
+      "match_name": "OIG vs WEG", "selection_label": "R1 • Giết địch tổng số: <27.5", "tier": "S",
+      "odds": 1.71, "stake_k": 34.0, "win_prob": 0.65, "ev_pct": 11.15,
+      "mode": "dry_run", "outcome": "skipped", "reason_code": "low_reliability",
       "reason_vi": "Bỏ qua do độ tin cậy dữ liệu thấp (15% < 40%)",
       "correlation_group": "tempo_short:R1"
     }
@@ -348,7 +349,7 @@ GET returns live lock metrics (per UTC+7 day for `auto_bet_mode`), capped recent
 ```
 
 ### GET /api/autobet/decisions
-Returns paginated Auto-Bet decisions from the 500 newest rows in SQLite ordered newest-first (`timestamp DESC, id DESC`). Query parameters: `page` (int, default `1`, `>= 1`), `page_size` (int, default `25`, `10`-`100`), `outcome` (`"all" | "placed" | "skipped" | "blocked"`, default `"all"`). Out-of-range `page` clamps to `[1, total_pages]`, and `counts` always reports totals across all outcomes within the 500-row window.
+Returns paginated Auto-Bet decisions from the 3000 newest rows in SQLite ordered newest-first (`timestamp DESC, id DESC`). Query parameters: `page` (int, default `1`, `>= 1`), `page_size` (int, default `25`, `10`-`100`), `outcome` (`"all" | "placed" | "skipped" | "blocked"`, default `"all"`). Out-of-range `page` clamps to `[1, total_pages]`, and `counts` always reports totals across all outcomes within the 3000-row window.
 
 ```json
 {
@@ -360,15 +361,22 @@ Returns paginated Auto-Bet decisions from the 500 newest rows in SQLite ordered 
   "counts": { "all": 148, "placed": 12, "skipped": 130, "blocked": 6 },
   "items": [
     {
-      "timestamp": "2026-12-09T03:45:10Z", "match_id": "901283", "match_name": "OIG vs WEG",
-      "selection_label": "R1 • Giết địch tổng số: <27.5", "tier": "S", "odds": 1.71, "stake_k": 34.0,
-      "mode": "dry_run", "outcome": "skipped",
+      "timestamp": "2026-12-09T03:45:10Z", "match_id": "901283", "market_id": "mkt_1", "selection_id": "sel_1",
+      "match_name": "OIG vs WEG", "selection_label": "R1 • Giết địch tổng số: <27.5", "tier": "S",
+      "odds": 1.71, "stake_k": 34.0, "win_prob": 0.65, "ev_pct": 11.15,
+      "mode": "dry_run", "outcome": "skipped", "reason_code": "low_reliability",
       "reason_vi": "Bỏ qua do độ tin cậy dữ liệu thấp (15% < 40%)",
       "correlation_group": "tempo_short:R1"
     }
   ]
 }
 ```
+
+### GET /api/autobet/skipped-analysis & POST /api/autobet/skipped-analysis/sync-results
+- GET `/api/autobet/skipped-analysis`: Evaluates counterfactual win/loss/void outcomes and hypothetical P&L/ROI for unplaced (`skipped` and `blocked`) Auto-Bet decisions against `matches.settlement_results_json`. Excludes `duplicate` skips and any selection/market subsequently placed (in non-cancelled `bet_ledger` or `placed` decisions), and deduplicates across `skipped`/`blocked` by `(match_id, selection_id or selection_label, mode)` keeping the newest record. Legacy rows missing `selection_id`, `win_prob`, or `ev_pct` resolve metadata from active predictions, `archived_predictions_json`, `raw_markets_json`, and `reason_vi`.
+  - Query parameters: `days` (`"7" | "30" | "all"`, default `"all"`), `mode` (`"all" | "dry_run" | "live"`, default `"all"`), `stake_mode` (`"kelly" | "flat"`, default `"kelly"`, flat = `100 K`), `reason` (canonical `reason_code` or `"all"`), `result` (`"all" | "settled" | "won" | "lost" | "void" | "pending"`), `page` (`>= 1`), `page_size` (`10`-`100`).
+  - Response: `{ filters, thresholds, summary, by_reason, win_prob_buckets, ev_buckets, result_counts, page, page_size, total, total_pages, items }`. `summary`, `by_reason`, `win_prob_buckets`, and `ev_buckets` reflect the global `(days, mode, stake_mode)` slice; `win_prob_buckets` and `ev_buckets` mark `below_threshold` and `crosses_threshold` against active `auto_bet_min_win_prob` / `auto_bet_min_ev_pct`.
+- POST `/api/autobet/skipped-analysis/sync-results?days=7|30|all`: Triggers read-only Raybet `/v2/odds` result sync (zero AI calls) for unresolved matches referenced by skipped/blocked decisions, including overdue `pre_match`, `started`, and `finished` matches missing `settlement_results_json`. Returns `{ ok, checked, updated, finished, message }`.
 
 ---
 

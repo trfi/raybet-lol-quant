@@ -257,13 +257,18 @@ export interface AuthLoginResponse {
 export interface AutoBetDecision {
   timestamp: string;
   match_id?: string;
+  market_id?: string;
+  selection_id?: string;
   match_name: string;
   selection_label: string;
   tier: string;
   odds: number;
   stake_k: number;
+  win_prob?: number | null;
+  ev_pct?: number | null;
   mode: BetMode;
   outcome: 'placed' | 'skipped' | 'blocked';
+  reason_code?: string;
   reason_vi: string;
   correlation_group?: string;
 }
@@ -285,6 +290,132 @@ export interface AutoBetDecisionsResponse {
   outcome: AutoBetDecisionFilter;
   counts: AutoBetDecisionCounts;
   items: AutoBetDecision[];
+}
+
+export type SkippedAnalysisDays = '7' | '30' | 'all';
+export type SkippedAnalysisMode = 'all' | 'dry_run' | 'live';
+export type SkippedAnalysisStakeMode = 'kelly' | 'flat';
+export type SkippedAnalysisActualResult = 'won' | 'lost' | 'void' | 'pending';
+export type SkippedAnalysisResultFilter = 'all' | 'settled' | SkippedAnalysisActualResult;
+
+export interface SkippedAnalysisSummary {
+  total_decisions: number;
+  settled_count: number;
+  decided_count: number;
+  pending_count: number;
+  won_count: number;
+  lost_count: number;
+  void_count: number;
+  hit_rate: number | null;
+  total_staked_k: number;
+  net_profit_k: number;
+  roi_pct: number | null;
+  avg_odds: number;
+  unresolved_matches_count: number;
+}
+
+export interface SkippedAnalysisThresholds {
+  min_win_prob: number;
+  min_ev_pct: number;
+  min_reliability: number;
+  allowed_tiers: ('S' | 'A' | 'B')[];
+  time_window_min_mins: number;
+  time_window_max_hours: number;
+}
+
+export interface SkippedReasonBreakdown {
+  reason_code: string;
+  label: string;
+  total: number;
+  settled: number;
+  decided: number;
+  pending: number;
+  won: number;
+  lost: number;
+  void: number;
+  hit_rate: number | null;
+  staked_k: number;
+  profit_k: number;
+  roi_pct: number | null;
+}
+
+export interface SkippedThresholdBucket {
+  key: string;
+  label: string;
+  below_threshold: boolean;
+  crosses_threshold: boolean;
+  total: number;
+  settled: number;
+  decided: number;
+  pending: number;
+  won: number;
+  lost: number;
+  void: number;
+  hit_rate: number | null;
+  staked_k: number;
+  profit_k: number;
+  roi_pct: number | null;
+}
+
+export interface SkippedAnalysisItem {
+  timestamp: string;
+  match_id: string;
+  selection_id: string;
+  match_name: string;
+  match_status: string;
+  selection_label: string;
+  tier: string;
+  odds: number;
+  kelly_stake_k: number;
+  effective_stake_k: number;
+  win_prob: number | null;
+  ev_pct: number | null;
+  mode: BetMode;
+  outcome: 'skipped' | 'blocked';
+  reason_code: string;
+  reason_label: string;
+  reason_vi: string;
+  actual_result: SkippedAnalysisActualResult;
+  hypothetical_profit_k: number | null;
+}
+
+export interface SkippedAnalysisResultCounts {
+  all: number;
+  settled: number;
+  won: number;
+  lost: number;
+  void: number;
+  pending: number;
+}
+
+export interface SkippedAnalysisResponse {
+  filters: {
+    days: SkippedAnalysisDays;
+    mode: SkippedAnalysisMode;
+    stake_mode: SkippedAnalysisStakeMode;
+    flat_stake_k: number;
+    reason: string;
+    result: SkippedAnalysisResultFilter;
+  };
+  thresholds: SkippedAnalysisThresholds;
+  summary: SkippedAnalysisSummary;
+  by_reason: SkippedReasonBreakdown[];
+  win_prob_buckets: SkippedThresholdBucket[];
+  ev_buckets: SkippedThresholdBucket[];
+  result_counts: SkippedAnalysisResultCounts;
+  page: number;
+  page_size: number;
+  total: number;
+  total_pages: number;
+  items: SkippedAnalysisItem[];
+}
+
+export interface SkippedSyncResultsResponse {
+  ok: boolean;
+  checked: number;
+  updated: number;
+  finished: number;
+  message: string;
 }
 
 export interface AutoBetStatusResponse {

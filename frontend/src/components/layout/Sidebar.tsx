@@ -31,7 +31,7 @@ type Icon = ComponentType<{ size?: number }>;
 const MAIN_ITEMS: { href: string; page: Route['page']; label: string; icon: Icon }[] = [
   { href: routeHref({ page: 'signals' }), page: 'signals', label: 'Tín hiệu', icon: SignalsIcon },
   { href: routeHref({ page: 'matches', matchId: null }), page: 'matches', label: 'Trận đấu', icon: MatchesIcon },
-  { href: routeHref({ page: 'autobet' }), page: 'autobet', label: 'Auto-Bet', icon: AutoBetIcon },
+  { href: routeHref({ page: 'autobet', tab: 'overview' }), page: 'autobet', label: 'Auto-Bet', icon: AutoBetIcon },
   { href: routeHref({ page: 'ledger' }), page: 'ledger', label: 'Sổ lệnh', icon: LedgerIcon },
   { href: routeHref({ page: 'settings', section: 'autobet' }), page: 'settings', label: 'Cài đặt', icon: SettingsIcon },
 ];

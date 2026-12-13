@@ -1529,10 +1529,12 @@ async def test_autobet_decisions_pagination_and_expanded_status_limit(api_client
 
 
 @pytest.mark.asyncio
-async def test_autobet_decisions_dedup_skipped_and_cap_500(api_client: AsyncClient) -> None:
+async def test_autobet_decisions_dedup_skipped_blocked_and_cap_3000(api_client: AsyncClient) -> None:
     from sqlalchemy import delete, func, select
     from backend.db.models import AutoBetDecisionRecord
-    from backend.db.repository import insert_auto_bet_decision
+    from backend.db.repository import MAX_AUTO_BET_DECISIONS, insert_auto_bet_decision
+
+    assert MAX_AUTO_BET_DECISIONS == 3000
 
     t0 = datetime(2026, 12, 11, 12, 0, 0, tzinfo=timezone.utc)
     async with get_session() as session:
@@ -1573,6 +1575,7 @@ async def test_autobet_decisions_dedup_skipped_and_cap_500(api_client: AsyncClie
             {
                 "timestamp": t0 + timedelta(minutes=10),
                 "match_id": "m_dup",
+                "selection_id": "sel_dup_x",
                 "match_name": "T1 vs GEN",
                 "selection_label": "R1 • Kèo X",
                 "tier": "A",
@@ -1583,12 +1586,13 @@ async def test_autobet_decisions_dedup_skipped_and_cap_500(api_client: AsyncClie
                 "reason_vi": "Lý do mới nhất",
             },
         )
-        # placed & blocked on the same selection remain separate rows; different mode/selection stays separate
+        # placed & blocked on the same selection remain separate from skipped; repeated blocked dedups in place
         await insert_auto_bet_decision(
             session,
             {
                 "timestamp": t0 + timedelta(minutes=11),
                 "match_id": "m_dup",
+                "selection_id": "sel_dup_x",
                 "match_name": "T1 vs GEN",
                 "selection_label": "R1 • Kèo X",
                 "tier": "A",
@@ -1604,6 +1608,7 @@ async def test_autobet_decisions_dedup_skipped_and_cap_500(api_client: AsyncClie
             {
                 "timestamp": t0 + timedelta(minutes=12),
                 "match_id": "m_dup",
+                "selection_id": "sel_dup_x",
                 "match_name": "T1 vs GEN",
                 "selection_label": "R1 • Kèo X",
                 "tier": "A",
@@ -1611,7 +1616,23 @@ async def test_autobet_decisions_dedup_skipped_and_cap_500(api_client: AsyncClie
                 "stake_k": 60.0,
                 "mode": "dry_run",
                 "outcome": "blocked",
-                "reason_vi": "Chạm trần ngày",
+                "reason_vi": "Chạm trần ngày lần 1",
+            },
+        )
+        await insert_auto_bet_decision(
+            session,
+            {
+                "timestamp": t0 + timedelta(minutes=12, seconds=30),
+                "match_id": "m_dup",
+                "selection_id": "sel_dup_x",
+                "match_name": "T1 vs GEN",
+                "selection_label": "R1 • Kèo X",
+                "tier": "A",
+                "odds": 1.92,
+                "stake_k": 62.0,
+                "mode": "dry_run",
+                "outcome": "blocked",
+                "reason_vi": "Chạm trần ngày lần 2",
             },
         )
         await insert_auto_bet_decision(
@@ -1619,6 +1640,7 @@ async def test_autobet_decisions_dedup_skipped_and_cap_500(api_client: AsyncClie
             {
                 "timestamp": t0 + timedelta(minutes=13),
                 "match_id": "m_dup",
+                "selection_id": "sel_dup_x",
                 "match_name": "T1 vs GEN",
                 "selection_label": "R1 • Kèo X",
                 "tier": "B",
@@ -1646,7 +1668,13 @@ async def test_autobet_decisions_dedup_skipped_and_cap_500(api_client: AsyncClie
         assert skipped_dry[0].odds == 1.91
         assert skipped_dry[0].stake_k == 60.0
 
-        # Clear and verify read-cap when >500 legacy rows exist before any trim
+        blocked_dry = [r for r in rows if r.outcome == "blocked" and r.mode == "dry_run"]
+        assert len(blocked_dry) == 1
+        assert blocked_dry[0].reason_vi == "Chạm trần ngày lần 2"
+        assert blocked_dry[0].odds == 1.92
+        assert blocked_dry[0].stake_k == 62.0
+
+        # Clear and verify read-cap when >3000 legacy rows exist before any trim
         await session.execute(delete(AutoBetDecisionRecord))
         session.add_all(
             [
@@ -1662,21 +1690,22 @@ async def test_autobet_decisions_dedup_skipped_and_cap_500(api_client: AsyncClie
                     outcome="skipped",
                     reason_vi="Raw row",
                 )
-                for i in range(510)
+                for i in range(3010)
             ]
         )
 
     raw_status = (await api_client.get("/api/autobet/status")).json()
-    assert raw_status["decisions_total"] == 500
+    assert raw_status["decisions_total"] == 3000
+    assert len(raw_status["recent_decisions"]) == 200
     raw_page = (await api_client.get("/api/autobet/decisions", params={"page": 1, "page_size": 25})).json()
-    assert raw_page["total"] == 500
-    assert raw_page["counts"]["all"] == 500
-    assert raw_page["items"][0]["selection_label"] == "R1 • Raw #509"
+    assert raw_page["total"] == 3000
+    assert raw_page["counts"]["all"] == 3000
+    assert raw_page["items"][0]["selection_label"] == "R1 • Raw #3009"
 
-    # Insert 520 distinct decisions via insert_auto_bet_decision -> SQLite table trimmed to 500
+    # Verify insert_auto_bet_decision trims cleanly to max_rows
     async with get_session() as session:
         await session.execute(delete(AutoBetDecisionRecord))
-        for i in range(520):
+        for i in range(60):
             await insert_auto_bet_decision(
                 session,
                 {
@@ -1691,19 +1720,13 @@ async def test_autobet_decisions_dedup_skipped_and_cap_500(api_client: AsyncClie
                     "outcome": "skipped",
                     "reason_vi": "Cap test",
                 },
+                max_rows=50,
             )
         db_count = (await session.execute(select(func.count(AutoBetDecisionRecord.id)))).scalar_one()
-        assert db_count == 500
+        assert db_count == 50
 
-    cap_status = (await api_client.get("/api/autobet/status")).json()
-    assert cap_status["decisions_total"] == 500
-    assert len(cap_status["recent_decisions"]) == 200
-
-    cap_first = (await api_client.get("/api/autobet/decisions", params={"page": 1, "page_size": 50})).json()
-    assert cap_first["total"] == 500
-    assert cap_first["total_pages"] == 10
-    assert cap_first["counts"] == {"all": 500, "placed": 0, "skipped": 500, "blocked": 0}
-    assert cap_first["items"][0]["selection_label"] == "R1 • Cap #519"
-
-    cap_last = (await api_client.get("/api/autobet/decisions", params={"page": 10, "page_size": 50})).json()
-    assert cap_last["items"][-1]["selection_label"] == "R1 • Cap #20"
+    cap_first = (await api_client.get("/api/autobet/decisions", params={"page": 1, "page_size": 25})).json()
+    assert cap_first["total"] == 50
+    assert cap_first["items"][0]["selection_label"] == "R1 • Cap #59"
+    cap_last = (await api_client.get("/api/autobet/decisions", params={"page": 2, "page_size": 25})).json()
+    assert cap_last["items"][-1]["selection_label"] == "R1 • Cap #10"

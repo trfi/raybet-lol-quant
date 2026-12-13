@@ -8,8 +8,11 @@ from typing import Any, Literal
 from fastapi import APIRouter, HTTPException, Query
 
 from backend.app.schemas import RaybetCredentialsUpdateRequest
+from backend.app.services.match_result_service import sync_skipped_decision_matches
 from backend.autobet.engine import get_autobet_engine
+from backend.autobet.skipped_analysis import analyze_skipped_decisions
 from backend.config import get_config_store
+from backend.db.engine import get_session
 from backend.notifications.telegram import get_telegram_notifier
 from backend.scheduler.events import ProviderHealth, get_event_bus, iso_now
 from backend.scheduler.new_match_watcher import get_new_match_watcher
@@ -38,6 +41,42 @@ async def get_autobet_decisions(
 @router.post("/autobet/run")
 async def post_autobet_run() -> dict[str, Any]:
     return await get_autobet_engine().evaluate_and_execute(manual_trigger=True)
+
+
+def _parse_days_param(days: str) -> int | None:
+    if days == "all":
+        return None
+    return int(days)
+
+
+@router.get("/autobet/skipped-analysis")
+async def get_autobet_skipped_analysis(
+    days: Literal["7", "30", "all"] = Query("all"),
+    mode: Literal["all", "dry_run", "live"] = Query("all"),
+    stake_mode: Literal["kelly", "flat"] = Query("kelly"),
+    reason: str = Query("all"),
+    result: Literal["all", "settled", "won", "lost", "void", "pending"] = Query("all"),
+    page: int = Query(1, ge=1),
+    page_size: int = Query(25, ge=10, le=100),
+) -> dict[str, Any]:
+    async with get_session() as session:
+        return await analyze_skipped_decisions(
+            session,
+            days=_parse_days_param(days),
+            mode=mode,
+            stake_mode=stake_mode,
+            reason_code=reason,
+            result=result,
+            page=page,
+            page_size=page_size,
+        )
+
+
+@router.post("/autobet/skipped-analysis/sync-results")
+async def post_autobet_skipped_sync_results(
+    days: Literal["7", "30", "all"] = Query("all"),
+) -> dict[str, Any]:
+    return await sync_skipped_decision_matches(days=_parse_days_param(days))
 
 
 @router.post("/notifications/telegram/test")

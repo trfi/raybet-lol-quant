@@ -380,7 +380,9 @@ export default function App() {
                 onNotify={setToast}
               />
             )}
-            {route.page === 'autobet' && <AutoBetPage status={autoBetStatus} error={autoBetError} onRefresh={loadStatus} />}
+            {route.page === 'autobet' && (
+              <AutoBetPage tab={route.tab} status={autoBetStatus} error={autoBetError} onRefresh={loadStatus} />
+            )}
             {route.page === 'ledger' && <LedgerTab refreshTick={refreshTick} onBetMutated={loadStatus} />}
             {route.page === 'settings' && (
               <SettingsTab

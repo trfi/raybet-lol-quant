@@ -527,7 +527,7 @@ async def list_ai_usage_logs(session: AsyncSession, limit: int = 5000) -> list[A
     return list((await session.execute(stmt)).scalars().all())
 
 
-MAX_AUTO_BET_DECISIONS = 500
+MAX_AUTO_BET_DECISIONS = 3000
 
 
 async def insert_auto_bet_decision(
@@ -538,24 +538,36 @@ async def insert_auto_bet_decision(
 ) -> AutoBetDecisionRecord:
     ts = _as_utc(data.get("timestamp")) or datetime.now(timezone.utc)
     match_id = str(data.get("match_id", ""))
+    market_id = str(data.get("market_id", ""))
+    selection_id = str(data.get("selection_id", ""))
     match_name = str(data.get("match_name", ""))
     selection_label = str(data.get("selection_label", ""))
     tier = str(data.get("tier", ""))
     odds = round(float(data.get("odds") or 1.0), 3)
     stake_k = round(float(data.get("stake_k") or 0.0), 1)
+    raw_wp = data.get("win_prob")
+    win_prob = round(float(raw_wp), 4) if raw_wp is not None else None
+    raw_ev = data.get("ev_pct")
+    ev_pct = round(float(raw_ev), 2) if raw_ev is not None else None
     mode = str(data.get("mode", "dry_run"))
     outcome = str(data.get("outcome", "skipped"))
+    reason_code = str(data.get("reason_code", ""))
     reason_vi = str(data.get("reason_vi", ""))
     correlation_group = str(data.get("correlation_group", ""))
 
-    if outcome == "skipped" and match_id and selection_label:
+    if outcome in {"skipped", "blocked"} and match_id and (selection_id or selection_label):
+        sel_conds = []
+        if selection_id:
+            sel_conds.append(AutoBetDecisionRecord.selection_id == selection_id)
+        if selection_label:
+            sel_conds.append(AutoBetDecisionRecord.selection_label == selection_label)
         existing_stmt = (
             select(AutoBetDecisionRecord)
             .where(
                 AutoBetDecisionRecord.match_id == match_id,
-                AutoBetDecisionRecord.selection_label == selection_label,
                 AutoBetDecisionRecord.mode == mode,
-                AutoBetDecisionRecord.outcome == "skipped",
+                AutoBetDecisionRecord.outcome == outcome,
+                or_(*sel_conds) if len(sel_conds) > 1 else sel_conds[0],
             )
             .order_by(desc(AutoBetDecisionRecord.timestamp), desc(AutoBetDecisionRecord.id))
         )
@@ -563,10 +575,22 @@ async def insert_auto_bet_decision(
         if existing:
             keep = existing[0]
             keep.timestamp = ts
+            if market_id:
+                keep.market_id = market_id
+            if selection_id:
+                keep.selection_id = selection_id
             keep.match_name = match_name
+            if selection_label:
+                keep.selection_label = selection_label
             keep.tier = tier
             keep.odds = odds
             keep.stake_k = stake_k
+            if win_prob is not None:
+                keep.win_prob = win_prob
+            if ev_pct is not None:
+                keep.ev_pct = ev_pct
+            if reason_code:
+                keep.reason_code = reason_code
             keep.reason_vi = reason_vi
             keep.correlation_group = correlation_group
             if len(existing) > 1:
@@ -580,13 +604,18 @@ async def insert_auto_bet_decision(
     rec = AutoBetDecisionRecord(
         timestamp=ts,
         match_id=match_id,
+        market_id=market_id,
+        selection_id=selection_id,
         match_name=match_name,
         selection_label=selection_label,
         tier=tier,
         odds=odds,
         stake_k=stake_k,
+        win_prob=win_prob,
+        ev_pct=ev_pct,
         mode=mode,
         outcome=outcome,
+        reason_code=reason_code,
         reason_vi=reason_vi,
         correlation_group=correlation_group,
     )
@@ -604,6 +633,25 @@ async def insert_auto_bet_decision(
         )
 
     return rec
+
+
+async def list_auto_bet_decisions_for_analysis(
+    session: AsyncSession,
+    *,
+    days: int | None = None,
+    mode: str | None = None,
+    max_rows: int = MAX_AUTO_BET_DECISIONS,
+) -> list[AutoBetDecisionRecord]:
+    stmt = select(AutoBetDecisionRecord)
+    if days is not None and days > 0:
+        cutoff = datetime.now(timezone.utc) - timedelta(days=int(days))
+        stmt = stmt.where(AutoBetDecisionRecord.timestamp >= cutoff)
+    if mode in {"dry_run", "live"}:
+        stmt = stmt.where(AutoBetDecisionRecord.mode == mode)
+    stmt = stmt.order_by(desc(AutoBetDecisionRecord.timestamp), desc(AutoBetDecisionRecord.id))
+    if max_rows > 0:
+        stmt = stmt.limit(max_rows)
+    return list((await session.execute(stmt)).scalars().all())
 
 
 async def list_auto_bet_decisions(session: AsyncSession, limit: int = 200) -> list[AutoBetDecisionRecord]:
