@@ -14,6 +14,7 @@ from backend.autobet.settlement import settle_match_pending_bets
 from backend.config import get_config_store
 from backend.db.engine import get_session
 from backend.db.models import AutoBetDecisionRecord, MatchRecord
+from backend.db.repository import archive_match_predictions
 from backend.providers.raybet.results import (
     clean_selection_id,
     compute_played_rounds,
@@ -202,6 +203,8 @@ async def sync_single_match_result(match_id: str) -> dict[str, Any] | None:
                     "message": "Chưa lấy được kết quả mới từ Raybet cho trận này.",
                 }
             updated = apply_match_result(rec, payload)
+            if rec.status != "pre_match":
+                await archive_match_predictions(session, rec)
             await session.flush()
             status_labels = {
                 "finished": "Đã chốt kết quả trận",
@@ -344,6 +347,8 @@ async def sync_skipped_decision_matches(
                     continue
                 if apply_match_result(rec, payload, now=now):
                     updated_count += 1
+                if rec.status != "pre_match":
+                    await archive_match_predictions(session, rec)
                 if rec.status in {"finished", "cancelled"}:
                     finished_count += 1
             await session.flush()
@@ -458,6 +463,8 @@ async def sync_recent_started_matches(
                     continue
                 if apply_match_result(rec, payload, now=now):
                     updated_count += 1
+                if rec.status != "pre_match":
+                    await archive_match_predictions(session, rec)
                 if rec.status in {"finished", "cancelled"}:
                     finished_count += 1
             await session.flush()

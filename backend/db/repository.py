@@ -233,33 +233,57 @@ def _serialize_archived_prediction(rec: PredictionRecord) -> dict[str, Any]:
     }
 
 
+async def archive_match_predictions(
+    session: AsyncSession, match_rec: MatchRecord, *, force_stamp_closing: bool = False
+) -> int:
+    pred_rows = list(
+        (await session.execute(select(PredictionRecord).where(PredictionRecord.match_id == match_rec.match_id)))
+        .scalars()
+        .all()
+    )
+    if pred_rows:
+        match_rec.archived_predictions_json = json.dumps(
+            [_serialize_archived_prediction(p) for p in pred_rows],
+            ensure_ascii=False,
+            default=str,
+        )
+        await session.execute(delete(PredictionRecord).where(PredictionRecord.match_id == match_rec.match_id))
+    if pred_rows or force_stamp_closing:
+        await _get_latest_snapshots_for_match(session, match_rec.match_id, mark_closing=True)
+        await stamp_closing_lines_for_match(session, match_rec.match_id)
+    return len(pred_rows)
+
+
+async def prune_non_prematch_predictions(session: AsyncSession) -> int:
+    """Archive and delete orphaned predictions whose match is no longer pre_match."""
+    pred_match_ids = select(PredictionRecord.match_id).distinct()
+    stmt = select(MatchRecord).where(
+        MatchRecord.status != "pre_match",
+        MatchRecord.match_id.in_(pred_match_ids),
+    )
+    orphaned = list((await session.execute(stmt)).scalars().all())
+    if not orphaned:
+        return 0
+    for m in orphaned:
+        await archive_match_predictions(session, m)
+    await session.flush()
+    return len(orphaned)
+
+
 async def archive_stale_matches(session: AsyncSession, active_match_ids: set[str]) -> int:
     stmt = select(MatchRecord).where(MatchRecord.status == "pre_match")
     rows = list((await session.execute(stmt)).scalars().all())
     stale = [m for m in rows if m.match_id not in active_match_ids]
-    if not stale:
-        return 0
 
     now = datetime.now(timezone.utc)
     for m in stale:
         m.status = "started"
         m.updated_at = now
-        pred_rows = list(
-            (await session.execute(select(PredictionRecord).where(PredictionRecord.match_id == m.match_id)))
-            .scalars()
-            .all()
-        )
-        if pred_rows:
-            m.archived_predictions_json = json.dumps(
-                [_serialize_archived_prediction(p) for p in pred_rows],
-                ensure_ascii=False,
-                default=str,
-            )
-        await session.execute(delete(PredictionRecord).where(PredictionRecord.match_id == m.match_id))
-        await _get_latest_snapshots_for_match(session, m.match_id, mark_closing=True)
-        await stamp_closing_lines_for_match(session, m.match_id)
+        await archive_match_predictions(session, m, force_stamp_closing=True)
 
-    await session.flush()
+    orphaned_cleaned = await prune_non_prematch_predictions(session)
+    if stale or orphaned_cleaned:
+        await session.flush()
     return len(stale)
 
 
@@ -574,25 +598,38 @@ async def insert_auto_bet_decision(
         existing = list((await session.execute(existing_stmt)).scalars().all())
         if existing:
             keep = existing[0]
-            keep.timestamp = ts
-            if market_id:
-                keep.market_id = market_id
-            if selection_id:
-                keep.selection_id = selection_id
-            keep.match_name = match_name
-            if selection_label:
-                keep.selection_label = selection_label
-            keep.tier = tier
-            keep.odds = odds
-            keep.stake_k = stake_k
-            if win_prob is not None:
-                keep.win_prob = win_prob
-            if ev_pct is not None:
-                keep.ev_pct = ev_pct
-            if reason_code:
-                keep.reason_code = reason_code
-            keep.reason_vi = reason_vi
-            keep.correlation_group = correlation_group
+            prev_code = (keep.reason_code or "").strip().lower()
+            incoming_code = (reason_code or "").strip().lower()
+            preserve_substantive = (
+                outcome == "skipped"
+                and incoming_code == "time_window"
+                and prev_code not in {"", "time_window", "other"}
+            )
+            if preserve_substantive:
+                if not keep.market_id and market_id:
+                    keep.market_id = market_id
+                if not keep.selection_id and selection_id:
+                    keep.selection_id = selection_id
+            else:
+                keep.timestamp = ts
+                if market_id:
+                    keep.market_id = market_id
+                if selection_id:
+                    keep.selection_id = selection_id
+                keep.match_name = match_name
+                if selection_label:
+                    keep.selection_label = selection_label
+                keep.tier = tier
+                keep.odds = odds
+                keep.stake_k = stake_k
+                if win_prob is not None:
+                    keep.win_prob = win_prob
+                if ev_pct is not None:
+                    keep.ev_pct = ev_pct
+                if reason_code:
+                    keep.reason_code = reason_code
+                keep.reason_vi = reason_vi
+                keep.correlation_group = correlation_group
             if len(existing) > 1:
                 dup_ids = [r.id for r in existing[1:]]
                 await session.execute(

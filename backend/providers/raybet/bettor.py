@@ -136,7 +136,7 @@ class RaybetBettor:
             team_b,
             team_by_id,
         )
-        _, round_label = map_stage_to_round(raw_odds_item.get("match_stage"))
+        r_key, round_label = map_stage_to_round(raw_odds_item.get("match_stage"))
         odds_val = float(raw_odds_item.get("odds") or 0.0)
         raw_match_status = int(raw_match.get("status") or 1)
         is_live = raw_match_status == 2
@@ -151,7 +151,7 @@ class RaybetBettor:
         is_suspended = int(raw_odds_item.get("status") or 0) != 1 or raw_match_status not in (1, 2)
         preview = BetSelectionPreview(
             match_id=str(match_id),
-            market_id=str(market_id or f"mkt_{raw_odds_item.get('odds_group_id')}"),
+            market_id=str(market_id or f"mkt_{r_key}_{raw_odds_item.get('odds_group_id')}"),
             selection_id=str(selection_id),
             round_label=round_label,
             market_name_vi=market_vi,

@@ -133,23 +133,35 @@ class AutoBetEngine:
             "correlation_group": correlation_group,
         }
         if outcome in {"skipped", "blocked"} and match_id and (selection_id or selection_label):
-            self._recent_decisions = deque(
-                (
-                    d
-                    for d in self._recent_decisions
-                    if not (
-                        d.get("outcome") == outcome
-                        and d.get("match_id") == match_id
-                        and d.get("mode") == mode
-                        and (
-                            (selection_id and d.get("selection_id") == selection_id)
-                            or (selection_label and d.get("selection_label") == selection_label)
-                        )
+            matching = [
+                d
+                for d in self._recent_decisions
+                if (
+                    d.get("outcome") == outcome
+                    and d.get("match_id") == match_id
+                    and d.get("mode") == mode
+                    and (
+                        (selection_id and d.get("selection_id") == selection_id)
+                        or (selection_label and d.get("selection_label") == selection_label)
                     )
-                ),
-                maxlen=RECENT_DECISIONS_LIMIT,
+                )
+            ]
+            preserve_prev = (
+                outcome == "skipped"
+                and resolved_code == "time_window"
+                and any(
+                    str(d.get("reason_code") or "").strip().lower() not in {"", "time_window", "other"}
+                    for d in matching
+                )
             )
-        self._recent_decisions.appendleft(entry)
+            if not preserve_prev:
+                self._recent_decisions = deque(
+                    (d for d in self._recent_decisions if d not in matching),
+                    maxlen=RECENT_DECISIONS_LIMIT,
+                )
+                self._recent_decisions.appendleft(entry)
+        else:
+            self._recent_decisions.appendleft(entry)
         if session is not None:
             try:
                 await insert_auto_bet_decision(session, entry)
@@ -232,7 +244,7 @@ class AutoBetEngine:
                     min_win_prob=0.0,
                     min_ev_pct=-100.0,
                     include_skip=False,
-                    limit=200,
+                    limit=1000,
                 )
                 existing = list(
                     (await session.execute(select(BetLedgerRecord).where(BetLedgerRecord.mode == mode)))
@@ -280,6 +292,9 @@ class AutoBetEngine:
             "ev_pct": pred.ev_pct,
         }
 
+        if match_rec is not None and match_rec.status != "pre_match":
+            return
+
         if (
             str(pred.bo_format or "").strip().upper() == "OUTRIGHT"
             or (pred.round_label or "").strip() == "Chung cuộc"
@@ -326,7 +341,10 @@ class AutoBetEngine:
 
         # Time-to-Start Window Lock
         start_dt = pred.start_time or (match_rec.start_time if match_rec else None)
-        ok_time, reason_time = check_time_to_start_lock(start_dt)
+        ok_time, reason_time = check_time_to_start_lock(
+            start_dt,
+            match_status=(match_rec.status if match_rec else None),
+        )
         if not ok_time:
             await self._record(
                 session, match_id=pred.match_id, match_name=match_name, selection_label=sel_label,

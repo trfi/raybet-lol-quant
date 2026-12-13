@@ -14,6 +14,7 @@ from backend.scheduler.steam_detector import get_adverse_steam_flag
 
 VN_TZ = timezone(timedelta(hours=7))
 MIN_RAYBET_STAKE_K = 34.0
+DELAYED_PREMATCH_GRACE_MINS = 30.0
 
 
 @dataclass
@@ -195,8 +196,14 @@ def check_time_to_start_lock(
     now_utc: datetime | None = None,
     min_mins_before_start: int | None = None,
     max_hours_before_start: float | None = None,
+    match_status: str | None = None,
+    delayed_prematch_grace_mins: float = DELAYED_PREMATCH_GRACE_MINS,
 ) -> tuple[bool, str]:
     """Skip bets outside the configured pre-kickoff time window when enabled."""
+    norm_status = (match_status or "").strip().lower()
+    if norm_status and norm_status != "pre_match":
+        return False, "Trận đấu đã bắt đầu hoặc không còn ở trạng thái trước trận (Cửa sổ thời gian)"
+
     cfg = get_settings()
     min_mins = int(
         min_mins_before_start
@@ -217,6 +224,13 @@ def check_time_to_start_lock(
     mins_left = (start_utc - now).total_seconds() / 60.0
 
     if mins_left <= 0.0:
+        if (
+            norm_status == "pre_match"
+            and min_mins <= 0
+            and delayed_prematch_grace_mins > 0.0
+            and abs(mins_left) <= float(delayed_prematch_grace_mins)
+        ):
+            return True, ""
         return False, "Trận đấu đã bắt đầu hoặc quá giờ thi đấu (Cửa sổ thời gian)"
     if min_mins > 0 and mins_left < float(min_mins):
         return False, f"Quá sát giờ thi đấu (còn {mins_left:.0f} phút < tối thiểu {min_mins} phút)"

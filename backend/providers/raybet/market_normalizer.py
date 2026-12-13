@@ -187,7 +187,7 @@ def _normalize_markets(
                 s.implied_prob_devig = round(s.implied_prob_raw / inv_sum, 6) if inv_sum > 0 else s.implied_prob_raw
             markets.append(
                 RaybetMarket(
-                    market_id=f"mkt_{ogid}_{sub_suffix}" if sub_suffix else f"mkt_{ogid}",
+                    market_id=f"mkt_{r_key}_{ogid}_{sub_suffix}" if sub_suffix else f"mkt_{r_key}_{ogid}",
                     odds_group_id=ogid,
                     round_key=r_key,
                     round_label=r_label,

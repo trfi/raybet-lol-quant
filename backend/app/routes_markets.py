@@ -63,17 +63,17 @@ async def get_signals(
             include_skip=include_skip,
             limit=500,
         )
-        pending_stmt = select(
+        placed_stmt = select(
             BetLedgerRecord.match_id,
             BetLedgerRecord.market_id,
             BetLedgerRecord.selection_id,
             BetLedgerRecord.mode,
-        ).where(BetLedgerRecord.status == "pending")
-        pending_rows = (await session.execute(pending_stmt)).all()
+        ).where(BetLedgerRecord.status != "cancelled")
+        placed_rows = (await session.execute(placed_stmt)).all()
 
     modes_by_sel: dict[tuple[str, str], set[str]] = defaultdict(set)
     modes_by_mkt: dict[tuple[str, str], set[str]] = defaultdict(set)
-    for b_mid, b_mkt, b_sel, b_mode in pending_rows:
+    for b_mid, b_mkt, b_sel, b_mode in placed_rows:
         if b_sel:
             modes_by_sel[(str(b_mid), str(b_sel))].add(str(b_mode))
         elif b_mkt:
