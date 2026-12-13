@@ -229,7 +229,7 @@ class LeaguepediaClient:
             if len(clean) <= 5 and clean.isalnum():
                 clauses.append(f'Short="{clean.upper()}" OR Name LIKE "%{clean}%"')
             else:
-                clauses.append(f'Name LIKE "%{clean}%"')
+                clauses.append(f'OverviewPage="{clean}" OR Name LIKE "%{clean}%"')
         if not clauses:
             return []
         return await self.cargo_query(

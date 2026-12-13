@@ -32,17 +32,17 @@ No single free public source covers every tier, locked tournament patch, and pro
 
 ## Entity Resolution Design (backend/providers/lol_stats/entity_resolver.py)
 
-Raybet frequently uses abbreviated tags or tournament-specific names (WEG, OIG, PIG, GBS). TeamEntityResolver runs four stages:
+Raybet frequently uses abbreviated tags or tournament-specific names (WEG, OIG, PIG, GBS, Kanji Esports AKA). TeamEntityResolver runs four stages:
 1. Curated Alias Table (CURATED_ALIASES) with tournament-context awareness.
-2. Leaguepedia TeamRedirects & Teams Directory plus active teams in the matching tournament.
-3. Normalized Trigram + Sequence + Acronym Scoring (score_candidate) stripping generic suffixes and org words.
+2. Leaguepedia TeamRedirects & Teams Directory plus active teams in the matching tournament. For short tags (<= 4 characters such as PvB), TeamEntityResolver.resolve_team refuses to short-circuit or match TeamRedirects / Teams candidates that are absent from tournament_teams_hint and either marked IsDisbanded=1 or belong to a mismatched macro-region (for example ERL/Prime League vs VCS/LCP). LolStatsService.get_match_context also falls back from Prime League to PRM / PRM 2nd Division when querying tournament team hints.
+3. Normalized NFD Trigram + Sequence + Acronym Scoring (score_candidate) stripping generic org suffixes including aka (strip_org_suffixes) and querying stripped team cores when longer than 3 characters.
 4. LLM Disambiguation Hook (llm_disambiguator via LlmClient.disambiguate_team_name) and Liquipedia fallback for ambiguous confidence in [0.42, 0.78).
 
 Teams with < 5 games, unresolved entity status, or showmatch/caster keywords (is_showmatch_tournament) receive is_low_data=True / is_showmatch_or_amateur=True so downstream models anchor heavily to de-vigged market odds.
 
 ## Tournament Meta, Patch Lag & Stage Discounting (backend/providers/lol_stats/tournament_meta.py)
 
-- Locked Tournament Patch Detection: Major pro events lock onto a tournament patch 1-2 patches behind live SoloQ. Guessing from live patches or old team splits corrupts tempo and champion priors. resolve_tournament_patch derives the locked patch directly from tournament_games and falls back to the latest Tier-1 pro game patch on Day 1 (never retail/SoloQ).
+- Locked Tournament Patch Detection: Major pro events lock onto a tournament patch 1-2 patches behind live SoloQ. Guessing from live patches or old team splits corrupts tempo and champion priors. resolve_tournament_patch derives the locked patch directly from tournament_games and falls back to Tier-1 recent_pro / team_games only within a 180-day recency window (max_age_days=180.0 relative to now, never retail/SoloQ or multi-year-old historical series).
 - Stage Classification & Fearless Draft: classify_tournament_stage classifies events into play_in, early_swiss_group, mid_late_swiss_group, or knockout_playoffs and sets is_fearless_draft (True for pro Tier-1/Tier-2 Bo3/Bo5, False for Bo1 or showmatch).
 - Play-Ins 0.35x Discounting (Play-Ins Trap): Play-In matches pit mismatched minor regions against major seeds, inflating kill pace and side/objective skews. build_tournament_meta_snapshot weights Play-In games at 0.35x once the match reaches Main Event (early_swiss_group / mid_late_swiss_group / knockout_playoffs) and computes meta_maturity in [0.42, 1.0] from effective stage games and team patch counts.
 - Smooth Patch-Distance Decay (compute_patch_decay_weight): Form decays continuously with patch distance rather than a hard cliff: 0 diff uses 45-day half-life * 1.0; 1 minor patch diff scales by 0.82; 2 diff by 0.62; >= 3 diff or cross-season major diff uses 18-day half-life * 0.38.

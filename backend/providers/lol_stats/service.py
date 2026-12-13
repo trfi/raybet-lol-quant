@@ -207,12 +207,16 @@ class LolStatsService:
         if tournament:
             keyword = tournament.split("/")[0].strip()
             # Keep meaningful prefix for Cargo LIKE query (e.g. "Caster" or "Prime League")
+            is_prime_league = "prime league" in keyword.lower()
             if "caster" in keyword.lower():
                 keyword = "Caster"
-            elif "prime league" in keyword.lower():
+            elif is_prime_league:
                 keyword = "Prime League"
             try:
                 tourn_hint = await self.leaguepedia.fetch_tournament_teams(keyword)
+                if not tourn_hint and is_prime_league:
+                    prm_kw = "PRM 2nd Division" if "2nd division" in tournament.lower() else "PRM"
+                    tourn_hint = await self.leaguepedia.fetch_tournament_teams(prm_kw)
             except Exception:
                 tourn_hint = []
 

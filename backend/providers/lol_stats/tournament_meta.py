@@ -74,15 +74,27 @@ def compute_patch_decay_weight(
     return mult * math.exp(-math.log(2.0) * age_days / half_life)
 
 
+def _is_recent_game(g: GameRecord, ref_now: datetime, max_age_days: float) -> bool:
+    dt = parse_utc(g.date_utc)
+    return dt is not None and (ref_now - dt).total_seconds() <= max_age_days * 86400.0
+
+
 def resolve_tournament_patch(
     tournament_games: list[GameRecord],
     recent_pro_games: list[GameRecord],
+    *,
+    now: datetime | None = None,
+    max_age_days: float = 180.0,
 ) -> tuple[str, str]:
     ordered_tourn = sorted(tournament_games, key=lambda g: g.date_utc, reverse=True)
     tourn_patches = [p for g in ordered_tourn if (p := patch_prefix(g.patch))]
     if tourn_patches:
         return Counter(tourn_patches[:12]).most_common(1)[0][0], "tournament_games"
-    ordered_pro = sorted(recent_pro_games, key=lambda g: g.date_utc, reverse=True)
+    ref_now = (now if now.tzinfo else now.replace(tzinfo=timezone.utc)) if now is not None else datetime.now(timezone.utc)
+    ordered_pro = [
+        g for g in sorted(recent_pro_games, key=lambda x: x.date_utc, reverse=True)
+        if _is_recent_game(g, ref_now, max_age_days)
+    ]
     for g in ordered_pro:
         if g.tier == 1 and (p := patch_prefix(g.patch)):
             return p, "recent_pro"
@@ -144,8 +156,9 @@ def build_tournament_meta_snapshot(
     bo_format: str | int = "BO3",
     patch_games_a: int = 0,
     patch_games_b: int = 0,
+    now: datetime | None = None,
 ) -> TournamentMetaSnapshot:
-    patch_ver, patch_src = resolve_tournament_patch(tournament_games, recent_pro_games or [])
+    patch_ver, patch_src = resolve_tournament_patch(tournament_games, recent_pro_games or [], now=now)
     stage, is_fearless = classify_tournament_stage(tournament_name, len(tournament_games), bo_format)
     eff_games = 0.0
     bw: list[tuple[float, float]] = []

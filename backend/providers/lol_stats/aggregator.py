@@ -685,7 +685,7 @@ def build_match_historical_context(
 ) -> MatchHistoricalContext:
     combined_games = _dedupe_games(games_a + games_b)
     tourn_games = _dedupe_games(tournament_games or [])
-    target_patch, _ = resolve_tournament_patch(tourn_games, combined_games)
+    target_patch, _ = resolve_tournament_patch(tourn_games, combined_games, now=now)
     is_showmatch = res_a.is_showmatch_or_amateur or res_b.is_showmatch_or_amateur
     stats_a = aggregate_team_stats(
         res_a, games_a, players_a, gol_a, now=now, latest_patch_prefix=target_patch,
@@ -703,6 +703,7 @@ def build_match_historical_context(
         bo_format=bo_format,
         patch_games_a=stats_a.patch_games_count,
         patch_games_b=stats_b.patch_games_count,
+        now=now,
     )
     champ_meta = build_champion_meta(tourn_games, tourn_meta.stage, patch_prior_games=combined_games)
 

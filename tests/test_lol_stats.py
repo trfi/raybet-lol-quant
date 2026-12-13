@@ -256,3 +256,79 @@ async def test_leaguepedia_ttls_and_healthcheck_reuse_and_error_codes(tmp_path: 
     res_forced = await svc.check_health(force_ping=True)
     assert res_forced["status"] == "degraded"
     assert "Leaguepedia=ERR(ratelimited)" in res_forced["message"]
+
+
+@pytest.mark.asyncio
+async def test_entity_resolver_blocks_disbanded_or_foreign_short_tags_and_strips_aka(tmp_path: Path) -> None:
+    from backend.providers.lol_stats.entity_resolver import normalize_name, strip_org_suffixes
+
+    assert normalize_name("Phong Vũ Buffalo") == "phong vu buffalo"
+    assert strip_org_suffixes(normalize_name("Kanji Esports AKA")) == "kanji"
+
+    class _Match38486291Leaguepedia(LeaguepediaClient):
+        def __init__(self, http_client: RateLimitedHttpClient, *, pvb_disbanded: str = "Yes", pvb_region: str = "Vietnam") -> None:
+            super().__init__(http_client)
+            self.pvb_disbanded = pvb_disbanded
+            self.pvb_region = pvb_region
+
+        async def search_team_redirects(self, patterns):
+            joined = " ".join(patterns).lower()
+            if "pvb" in joined:
+                return [{"AllName": "PVB", "OtherName": "PVB", "PageName": "Phong Vũ Buffalo"}]
+            if "g2" in joined:
+                return [{"AllName": "G2", "OtherName": "G2", "PageName": "G2 Esports"}]
+            return []
+
+        async def search_teams_directory(self, patterns):
+            joined = " ".join(patterns).lower()
+            rows = []
+            if "pvb" in joined or "phong" in joined:
+                rows.append({
+                    "Name": "Phong Vũ Buffalo",
+                    "Short": "PVB",
+                    "OverviewPage": "Phong Vũ Buffalo",
+                    "Region": self.pvb_region,
+                    "IsDisbanded": self.pvb_disbanded,
+                })
+            if "kanji" in joined:
+                rows.append({
+                    "Name": "Kanji Esports",
+                    "Short": "KNJ",
+                    "OverviewPage": "Kanji Esports",
+                    "Region": "Europe",
+                    "IsDisbanded": "No",
+                })
+            if "g2" in joined:
+                rows.append({
+                    "Name": "G2 Esports",
+                    "Short": "G2",
+                    "OverviewPage": "G2 Esports",
+                    "Region": "Europe",
+                    "IsDisbanded": "No",
+                })
+            return rows
+
+    cache = DiskCache(tmp_path / "cache_38486291.db")
+    http = RateLimitedHttpClient(cache=cache)
+    oe = OraclesElixirSource(http, csv_dir=tmp_path / "missing_oe")
+    prm = "Prime League 2nd Division Fall Relegation"
+
+    # 1. Disbanded + VCS/Vietnam PvB must NOT short-circuit or fuzzy-match in Prime League
+    res_disbanded = TeamEntityResolver(_Match38486291Leaguepedia(http, pvb_disbanded="Yes", pvb_region="Vietnam"), _StubGolGG(http), oe)
+    pvb_res = await res_disbanded.resolve_team("PvB", tournament=prm, tournament_teams_hint=["DKB XPERION NXT", "Kanji Esports"])
+    assert pvb_res.canonical_name == "PvB" and pvb_res.method == "unresolved" and pvb_res.leaguepedia_page is None
+
+    # 2. Active foreign-region short tag (Region=Vietnam, IsDisbanded=No) is also blocked in Prime League
+    res_foreign = TeamEntityResolver(_Match38486291Leaguepedia(http, pvb_disbanded="No", pvb_region="Vietnam"), _StubGolGG(http), oe)
+    pvb_foreign = await res_foreign.resolve_team("PvB", tournament=prm, tournament_teams_hint=["Kanji Esports"])
+    assert pvb_foreign.method == "unresolved" and pvb_foreign.leaguepedia_page is None
+
+    # 3. Same-region active short tag or explicitly confirmed tournament_teams_hint still resolves
+    lec_g2 = await res_disbanded.resolve_team("G2", tournament="LEC 2026 Summer")
+    assert lec_g2.canonical_name == "G2 Esports" and lec_g2.method in {"exact_alias", "leaguepedia_redirect"}
+    hinted_pvb = await res_disbanded.resolve_team("PvB", tournament=prm, tournament_teams_hint=["Phong Vũ Buffalo"])
+    assert hinted_pvb.canonical_name == "Phong Vũ Buffalo" and hinted_pvb.method == "leaguepedia_redirect"
+
+    # 4. Kanji Esports AKA strips "aka" and resolves to Kanji Esports even without tournament_teams_hint
+    kanji_res = await res_disbanded.resolve_team("Kanji Esports AKA", tournament=prm)
+    assert kanji_res.canonical_name == "Kanji Esports" and kanji_res.leaguepedia_page == "Kanji Esports" and kanji_res.confidence >= 0.90

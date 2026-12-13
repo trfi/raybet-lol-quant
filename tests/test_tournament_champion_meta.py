@@ -57,8 +57,13 @@ def test_tournament_patch_stage_playin_discount_and_patch_decay() -> None:
     now = datetime(2026, 10, 20, 12, 0, tzinfo=timezone.utc)
     newer = [_g("P1", tournament="LCK 2026 Summer", tier=1, patch="16.20", date_utc="2026-10-19 10:00:00"),
              _g("P2", tournament="ERL Cup", tier=2, patch="16.21", date_utc="2026-10-20 10:00:00")]
-    assert resolve_tournament_patch([_g("T1", patch="16.18")], newer) == ("16.18", "tournament_games")
-    assert resolve_tournament_patch([], newer) == ("16.20", "recent_pro")
+    assert resolve_tournament_patch([_g("T1", patch="16.18")], newer, now=now) == ("16.18", "tournament_games")
+    assert resolve_tournament_patch([], newer, now=now) == ("16.20", "recent_pro")
+    stale_msi_2019 = [_g("MSI19", tournament="MSI 2019 Main Event", tier=1, patch="9.8", date_utc="2019-05-12 10:00:00")]
+    stale_erl_2025 = [_g("ERL25", tournament="PRM 2025", tier=2, patch="15.4", date_utc="2025-11-01 10:00:00")]
+    assert resolve_tournament_patch([], stale_msi_2019, now=now) == ("", "fallback")
+    assert resolve_tournament_patch([], stale_erl_2025, now=now) == ("", "fallback")
+    assert resolve_tournament_patch([], stale_msi_2019 + newer, now=now) == ("16.20", "recent_pro")
     assert classify_tournament_stage("Worlds 2026 Play-In", 6, "BO3") == ("play_in", True)
     assert classify_tournament_stage("Worlds 2026 Swiss Stage", 8, "BO1") == ("early_swiss_group", False)
     assert classify_tournament_stage("Worlds 2026 Swiss Stage", 24, "BO3") == ("mid_late_swiss_group", True)
@@ -72,7 +77,9 @@ def test_tournament_patch_stage_playin_discount_and_patch_decay() -> None:
     snap = build_tournament_meta_snapshot(tournament_name="Worlds 2026 Main Event", tournament_games=mixed, patch_games_a=2, patch_games_b=2)
     assert snap.effective_stage_games == pytest.approx(2.7, abs=0.01)
     assert snap.blue_side_wr == pytest.approx(2.0 / 2.7, abs=0.01) and snap.avg_total_kills < 27.0
-    assert build_tournament_meta_snapshot(tournament_name="Worlds 2026 Main Event", tournament_games=[], recent_pro_games=newer).meta_maturity == pytest.approx(0.42, abs=0.001)
+    assert build_tournament_meta_snapshot(tournament_name="Worlds 2026 Main Event", tournament_games=[], recent_pro_games=newer, now=now).meta_maturity == pytest.approx(0.42, abs=0.001)
+    snap_stale = build_tournament_meta_snapshot(tournament_name="Prime League 2nd Division Fall Relegation", tournament_games=[], recent_pro_games=stale_msi_2019, now=now)
+    assert snap_stale.patch_version == "" and snap_stale.patch_source == "fallback"
     assert [round(compute_patch_decay_weight(p, "16.18", "2026-10-20 12:00:00", now), 2) for p in ("16.18", "16.17", "16.16", "16.15", "15.18")] == [1.0, 0.82, 0.62, 0.38, 0.38]
     assert compute_patch_decay_weight("16.18", "16.18", "2026-09-05 12:00:00", now) == pytest.approx(0.5, abs=0.01)
     assert compute_patch_decay_weight("16.14", "16.18", "2026-10-02 12:00:00", now) == pytest.approx(0.19, abs=0.01)

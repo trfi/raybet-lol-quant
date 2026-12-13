@@ -3,7 +3,7 @@ from __future__ import annotations
 import re
 import unicodedata
 from difflib import SequenceMatcher
-from typing import Awaitable, Callable
+from typing import Any, Awaitable, Callable
 
 from .models import EntityResolutionResult
 from .sources.golgg import GolGGClient
@@ -13,6 +13,20 @@ from .sources.oracles_elixir import OraclesElixirSource
 
 
 LLMDisambiguator = Callable[[str, str, list[str]], Awaitable[str | None]]
+
+_INTL_OR_SHOWMATCH_RE = re.compile(
+    r"(worlds|world championship|\bmsi\b|mid[- ]season|first stand|\bewc\b|esports world cup|international|showmatch|caster|all[- ]star|\bhost\b|creator|streamer)",
+    re.I,
+)
+_MACRO_REGION_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
+    ("KR", re.compile(r"\b(?:lck|kr|korea|kespa)\b", re.I)),
+    ("CN", re.compile(r"\b(?:lpl|ldl|cn|china|demacia)\b", re.I)),
+    ("AMERICAS", re.compile(r"\b(?:lta|lcs|nacl|cblol|lla|na|br|latam|americas|north america|brazil|latin america|lan|las)\b", re.I)),
+    ("APAC", re.compile(r"(?:tw/hk/mo|\b(?:lcp|pcs|vcs|ljl|lco|lms|oce|sea|apac|vietnam|taiwan|japan|oceania|hong kong|macau|southeast asia|asia pacific)\b)", re.I)),
+    ("EMEA", re.compile(r"(?:prime league|emea masters|eu masters|road of legends|arabian league|2nd division|division 2|\b(?:lec|erl|prm|lfl|nlc|tcl|lcl|ultraliga|superliga|hitpoint|lit|lplol|elc|emea|europe|eu|dach|germany|france|spain|uk|poland|nordics|italy|portugal|turkey|cis|mena)\b)", re.I)),
+)
+_ORG_SUFFIXES = frozenset({"gaming", "esports", "e", "sports", "team", "club", "academy", "prime", "aka"})
+_AKA_TOKEN_RE = re.compile(r"\baka\b", re.I)
 
 # Curated tournament-aware and global Raybet -> canonical Leaguepedia aliases
 CURATED_ALIASES: dict[str, str] = {
@@ -69,19 +83,97 @@ SHOWMATCH_KEYWORDS = (
 
 
 def normalize_name(name: str) -> str:
-    text = unicodedata.normalize("NFKC", name or "").strip().lower()
+    nfd = unicodedata.normalize("NFD", (name or "").strip().lower()).replace("đ", "d")
+    text = "".join(ch for ch in nfd if unicodedata.category(ch) != "Mn")
     text = re.sub(r"\([^)]*\)", " ", text)
     text = re.sub(r"[^a-z0-9]+", " ", text)
     return re.sub(r"\s+", " ", text).strip()
 
 
 def strip_org_suffixes(norm_name: str) -> str:
-    tokens = [
-        t
-        for t in norm_name.split()
-        if t not in {"gaming", "esports", "e", "sports", "team", "club", "academy", "prime"}
-    ]
+    tokens = [t for t in norm_name.split() if t not in _ORG_SUFFIXES]
     return " ".join(tokens) or norm_name
+
+
+def _infer_macro_region(text: str) -> str | None:
+    clean = (text or "").strip()
+    if not clean or _INTL_OR_SHOWMATCH_RE.search(clean):
+        return None
+    for code, pat in _MACRO_REGION_PATTERNS:
+        if pat.search(clean):
+            return code
+    return None
+
+
+def _is_short_tag(raw_name: str) -> bool:
+    clean = (raw_name or "").strip()
+    compact = normalize_name(clean).replace(" ", "")
+    return bool(compact) and (len(clean) <= 4 or len(compact) <= 4)
+
+
+def _is_disbanded_flag(meta: dict[str, Any]) -> bool:
+    return str(meta.get("IsDisbanded") or "").strip().lower() in {"1", "yes", "true"}
+
+
+def _build_search_patterns(raw_clean: str, is_short_tag: bool) -> list[str]:
+    patterns = [raw_clean]
+    if is_short_tag:
+        return patterns
+    no_aka = re.sub(r"\s+", " ", _AKA_TOKEN_RE.sub(" ", raw_clean)).strip()
+    if no_aka and len(no_aka) >= 4 and no_aka not in patterns:
+        patterns.append(no_aka)
+    stripped = strip_org_suffixes(normalize_name(raw_clean))
+    if stripped and len(stripped) >= 4 and stripped != normalize_name(raw_clean):
+        if stripped.lower() not in {p.lower() for p in patterns}:
+            patterns.append(stripped)
+    return patterns
+
+
+def _build_team_meta_index(dir_rows: list[dict[str, Any]]) -> tuple[dict[str, list[dict[str, Any]]], dict[str, list[dict[str, Any]]]]:
+    by_overview: dict[str, list[dict[str, Any]]] = {}
+    by_name: dict[str, list[dict[str, Any]]] = {}
+    for row in dir_rows:
+        if ov_norm := normalize_name(str(row.get("OverviewPage") or "")):
+            by_overview.setdefault(ov_norm, []).append(row)
+        if nm_norm := normalize_name(str(row.get("Name") or "")):
+            by_name.setdefault(nm_norm, []).append(row)
+    return by_overview, by_name
+
+
+def _meta_rows_for_candidate(
+    cand_name: str,
+    by_overview: dict[str, list[dict[str, Any]]],
+    by_name: dict[str, list[dict[str, Any]]],
+) -> list[dict[str, Any]]:
+    c_norm = normalize_name(cand_name)
+    return by_overview.get(c_norm) or by_name.get(c_norm) or []
+
+
+def _is_row_active_for_region(row: dict[str, Any], tourn_macro: str | None) -> bool:
+    if _is_disbanded_flag(row):
+        return False
+    cand_macro = _infer_macro_region(str(row.get("Region") or ""))
+    return not (tourn_macro and cand_macro and tourn_macro != cand_macro)
+
+
+def _is_disqualified_short_tag(
+    cand_name: str,
+    *,
+    is_short_tag: bool,
+    hint_norms: set[str],
+    tourn_macro: str | None,
+    by_overview: dict[str, list[dict[str, Any]]],
+    by_name: dict[str, list[dict[str, Any]]],
+) -> bool:
+    if not is_short_tag:
+        return False
+    c_norm = normalize_name(cand_name)
+    if not c_norm or c_norm in hint_norms:
+        return False
+    rows = _meta_rows_for_candidate(cand_name, by_overview, by_name)
+    if not rows:
+        return False
+    return not any(_is_row_active_for_region(r, tourn_macro) for r in rows)
 
 
 def make_acronym(name: str) -> str:
@@ -183,7 +275,6 @@ class TeamEntityResolver:
         showmatch = is_showmatch_tournament(tournament)
 
         gol_teams = await self._safe_gol_teams()
-        gol_match = self._match_gol_team(raw_clean, gol_teams, tournament)
 
         # 1. Exact curated alias table (with tournament-aware check for LCC tags)
         if raw_key in CURATED_ALIASES:
@@ -191,7 +282,10 @@ class TeamEntityResolver:
             if raw_key in {"oig", "pig"} and tournament and "caster" not in tournament.lower():
                 canonical = raw_clean
             else:
-                gol_match = gol_match or self._match_gol_team(canonical, gol_teams, tournament)
+                gol_match = (
+                    self._match_gol_team(raw_clean, gol_teams, tournament)
+                    or self._match_gol_team(canonical, gol_teams, tournament)
+                )
                 return EntityResolutionResult(
                     raw_name=raw_clean,
                     canonical_name=canonical,
@@ -208,61 +302,128 @@ class TeamEntityResolver:
                 )
 
         # 2. Gather candidate names from tournament hint, Leaguepedia redirects/teams, OE, Gol.gg
+        raw_norm = normalize_name(raw_clean)
+        short_tag = _is_short_tag(raw_clean)
+        hint_norms = {normalize_name(h) for h in (tournament_teams_hint or []) if h and normalize_name(h)}
+        tourn_macro = _infer_macro_region(tournament)
+        search_patterns = _build_search_patterns(raw_clean, short_tag)
+
         candidates: list[str] = list(tournament_teams_hint or [])
-        aliases: list[str] = []
+        disqualified_norms: set[str] = set()
 
+        redirects: list[dict[str, Any]] = []
         try:
-            redirects = await self.leaguepedia.search_team_redirects([raw_clean])
-            for r in redirects:
-                for col in ("PageName", "AllName", "OtherName"):
-                    val = (r.get(col) or "").strip()
-                    if val:
-                        candidates.append(val)
-                        if normalize_name(val) == normalize_name(raw_clean) and r.get("PageName"):
-                            aliases.append(r["PageName"])
-                            return EntityResolutionResult(
-                                raw_name=raw_clean,
-                                canonical_name=r["PageName"],
-                                leaguepedia_page=r["PageName"],
-                                leaguepedia_aliases=sorted({r["PageName"], raw_clean, val}),
-                                gol_team_id=gol_match["gol_team_id"] if gol_match else None,
-                                gol_team_name=gol_match["name"] if gol_match else None,
-                                confidence=0.95,
-                                method="leaguepedia_redirect",
-                                is_low_data=showmatch,
-                                is_showmatch_or_amateur=showmatch,
-                                candidates=sorted(set(candidates))[:8],
-                                notes="Matched Leaguepedia TeamRedirects",
-                            )
+            redirects = await self.leaguepedia.search_team_redirects(search_patterns)
         except Exception:
-            pass
+            redirects = []
 
+        redirect_pages = [str(r.get("PageName") or "").strip() for r in redirects if str(r.get("PageName") or "").strip()]
+        dir_patterns = list(dict.fromkeys([*search_patterns, *redirect_pages]))[:8]
+        dir_rows: list[dict[str, Any]] = []
         try:
-            dir_rows = await self.leaguepedia.search_teams_directory([raw_clean])
-            for row in dir_rows:
-                for col in ("OverviewPage", "Name"):
-                    val = (row.get(col) or "").strip()
-                    if val:
-                        candidates.append(val)
-                if (row.get("Short") or "").strip().lower() == raw_key and row.get("OverviewPage"):
-                    candidates.insert(0, row["OverviewPage"])
+            dir_rows = await self.leaguepedia.search_teams_directory(dir_patterns)
         except Exception:
-            pass
+            dir_rows = []
+
+        by_overview, by_name = _build_team_meta_index(dir_rows)
+
+        redirect_hits: list[tuple[bool, str, str]] = []
+        for r in redirects:
+            page = (r.get("PageName") or "").strip()
+            if page and _is_disqualified_short_tag(
+                page,
+                is_short_tag=short_tag,
+                hint_norms=hint_norms,
+                tourn_macro=tourn_macro,
+                by_overview=by_overview,
+                by_name=by_name,
+            ):
+                disqualified_norms.add(normalize_name(page))
+                continue
+            for col in ("PageName", "AllName", "OtherName"):
+                val = (r.get(col) or "").strip()
+                if val:
+                    candidates.append(val)
+                    if normalize_name(val) == raw_norm and page:
+                        redirect_hits.append((normalize_name(page) in hint_norms, page, val))
+
+        if redirect_hits:
+            redirect_hits.sort(key=lambda item: item[0], reverse=True)
+            _, matched_page, matched_val = redirect_hits[0]
+            gm_hit = (
+                self._match_gol_team(raw_clean, gol_teams, tournament, disqualified_norms=disqualified_norms, hint_norms=hint_norms)
+                or self._match_gol_team(matched_page, gol_teams, tournament, disqualified_norms=disqualified_norms, hint_norms=hint_norms)
+            )
+            return EntityResolutionResult(
+                raw_name=raw_clean,
+                canonical_name=matched_page,
+                leaguepedia_page=matched_page,
+                leaguepedia_aliases=sorted({matched_page, raw_clean, matched_val}),
+                gol_team_id=gm_hit["gol_team_id"] if gm_hit else None,
+                gol_team_name=gm_hit["name"] if gm_hit else None,
+                confidence=0.95,
+                method="leaguepedia_redirect",
+                is_low_data=showmatch,
+                is_showmatch_or_amateur=showmatch,
+                candidates=sorted(set(candidates))[:8],
+                notes="Matched Leaguepedia TeamRedirects",
+            )
+
+        for row in dir_rows:
+            ov = (row.get("OverviewPage") or "").strip()
+            nm = (row.get("Name") or "").strip()
+            check_name = ov or nm
+            if check_name and _is_disqualified_short_tag(
+                check_name,
+                is_short_tag=short_tag,
+                hint_norms=hint_norms,
+                tourn_macro=tourn_macro,
+                by_overview=by_overview,
+                by_name=by_name,
+            ):
+                if ov:
+                    disqualified_norms.add(normalize_name(ov))
+                if nm:
+                    disqualified_norms.add(normalize_name(nm))
+                continue
+            for val in (ov, nm):
+                if val:
+                    candidates.append(val)
+            if (row.get("Short") or "").strip().lower() == raw_key and ov:
+                candidates.insert(0, ov)
 
         candidates.extend(self.oe_source.list_known_teams())
         candidates.extend(t["name"] for t in gol_teams)
 
-        unique_cands = list(dict.fromkeys(c for c in candidates if c))
+        unique_cands = [
+            c
+            for c in dict.fromkeys(c for c in candidates if c)
+            if (c_norm := normalize_name(c)) in hint_norms or c_norm not in disqualified_norms
+        ]
+        raw_tokens = set(raw_norm.split())
+
+        def _rank_key(item: tuple[str, float]) -> tuple[float, int, int, int]:
+            cand, sc = item
+            cn = normalize_name(cand)
+            rows = _meta_rows_for_candidate(cand, by_overview, by_name)
+            active_ok = 1 if (not rows or any(_is_row_active_for_region(r, tourn_macro) for r in rows)) else 0
+            return (sc, 1 if cn in hint_norms else 0, active_ok, len(raw_tokens & set(cn.split())))
+
         scored = sorted(
             ((c, score_candidate(raw_clean, c, tournament)) for c in unique_cands),
-            key=lambda x: x[1],
+            key=_rank_key,
             reverse=True,
         )
         top_cands = [c for c, _ in scored[:8]]
+        gol_match = self._match_gol_team(
+            raw_clean, gol_teams, tournament, disqualified_norms=disqualified_norms, hint_norms=hint_norms
+        )
 
         if scored and scored[0][1] >= 0.78:
             best, best_score = scored[0]
-            gm = gol_match or self._match_gol_team(best, gol_teams, tournament)
+            gm = gol_match or self._match_gol_team(
+                best, gol_teams, tournament, disqualified_norms=disqualified_norms, hint_norms=hint_norms
+            )
             return EntityResolutionResult(
                 raw_name=raw_clean,
                 canonical_name=best,
@@ -283,7 +444,9 @@ class TeamEntityResolver:
             try:
                 picked = await self.llm_disambiguator(raw_clean, tournament, top_cands[:6])
                 if picked and picked in unique_cands:
-                    gm = gol_match or self._match_gol_team(picked, gol_teams, tournament)
+                    gm = gol_match or self._match_gol_team(
+                        picked, gol_teams, tournament, disqualified_norms=disqualified_norms, hint_norms=hint_norms
+                    )
                     return EntityResolutionResult(
                         raw_name=raw_clean,
                         canonical_name=picked,
@@ -309,7 +472,9 @@ class TeamEntityResolver:
 
         if scored and scored[0][1] >= 0.62:
             best, best_score = scored[0]
-            gm = gol_match or self._match_gol_team(best, gol_teams, tournament)
+            gm = gol_match or self._match_gol_team(
+                best, gol_teams, tournament, disqualified_norms=disqualified_norms, hint_norms=hint_norms
+            )
             return EntityResolutionResult(
                 raw_name=raw_clean,
                 canonical_name=best,
@@ -351,12 +516,20 @@ class TeamEntityResolver:
         name: str,
         gol_teams: list[dict[str, str]],
         tournament: str = "",
+        *,
+        disqualified_norms: set[str] | None = None,
+        hint_norms: set[str] | None = None,
     ) -> dict[str, str] | None:
         if not gol_teams:
             return None
+        disq = disqualified_norms or set()
+        hints = hint_norms or set()
         best_item: dict[str, str] | None = None
         best_score = 0.0
         for item in gol_teams:
+            cn = normalize_name(item["name"])
+            if cn in disq and cn not in hints:
+                continue
             sc = score_candidate(name, item["name"], tournament)
             if sc > best_score:
                 best_score = sc
