@@ -28,6 +28,7 @@ async def get_latest_backtest(session: AsyncSession) -> dict[str, Any]:
         "run_id": "",
         "created_at": None,
         "mode": "walk_forward",
+        "bet_mode": None,
         "sample_matches": 0,
         "sample_bets": 0,
         "brier_score": 0.0,
@@ -45,14 +46,32 @@ async def get_latest_backtest(session: AsyncSession) -> dict[str, Any]:
     }
 
 
-async def _build_replay_dataset(session: AsyncSession, max_matches: int) -> list[dict[str, Any]]:
-    stmt = (
-        select(BetLedgerRecord)
-        .where(BetLedgerRecord.status.in_(("won", "lost")))
-        .order_by(BetLedgerRecord.placed_at.asc())
-        .limit(max(50, max_matches * 5))
-    )
-    bets = list((await session.execute(stmt)).scalars().all())
+def _dedupe_replay_bets(bets: list[BetLedgerRecord]) -> list[BetLedgerRecord]:
+    """Keep one settled bet per selection, preferring LIVE over Dry-Run."""
+    chosen: dict[tuple[str, str], BetLedgerRecord] = {}
+    for b in bets:
+        sel_key = (b.selection_id or "").strip() or (b.market_id or "").strip() or b.bet_id
+        key = (b.match_id or "", sel_key)
+        prev = chosen.get(key)
+        if prev is None:
+            chosen[key] = b
+        elif prev.mode != "live" and b.mode == "live":
+            chosen[key] = b
+    return sorted(chosen.values(), key=lambda r: (r.placed_at, r.bet_id))
+
+
+async def _build_replay_dataset(
+    session: AsyncSession, max_matches: int, bet_mode: str = "all"
+) -> list[dict[str, Any]]:
+    norm_bet_mode = (bet_mode or "all").strip().lower()
+    if norm_bet_mode not in {"all", "live", "dry_run"}:
+        norm_bet_mode = "all"
+    stmt = select(BetLedgerRecord).where(BetLedgerRecord.status.in_(("won", "lost")))
+    if norm_bet_mode in {"live", "dry_run"}:
+        stmt = stmt.where(BetLedgerRecord.mode == norm_bet_mode)
+    stmt = stmt.order_by(BetLedgerRecord.placed_at.asc())
+    raw_bets = list((await session.execute(stmt)).scalars().all())
+    bets = _dedupe_replay_bets(raw_bets)[: max(50, max_matches * 5)]
     if not bets:
         return []
 
@@ -116,6 +135,7 @@ async def run_backtest_job(
     session: AsyncSession,
     *,
     mode: str = "walk_forward",
+    bet_mode: str = "all",
     max_matches: int = 200,
     min_win_prob: float | None = None,
     min_ev_pct: float | None = None,
@@ -124,13 +144,16 @@ async def run_backtest_job(
     run_id = f"bt_{now.strftime('%Y%m%d_%H%M%S_%f')[:21]}"
     result: dict[str, Any] = {}
     selected_mode = "replay" if mode == "replay" else "walk_forward"
+    norm_bet_mode = (bet_mode or "all").strip().lower()
+    if norm_bet_mode not in {"all", "live", "dry_run"}:
+        norm_bet_mode = "all"
 
     try:
         mod = importlib.import_module("backend.engine.backtest")
         if selected_mode == "replay":
             fn = getattr(mod, "run_real_odds_replay_backtest", None)
             if fn is not None:
-                settled_bets = await _build_replay_dataset(session, max_matches)
+                settled_bets = await _build_replay_dataset(session, max_matches, bet_mode=norm_bet_mode)
                 cfg = get_settings()
                 res = await _maybe_await(fn(settled_bets, initial_bankroll_k=float(cfg.bankroll_k)))
                 result = res.model_dump() if hasattr(res, "model_dump") else (res if isinstance(res, dict) else {})
@@ -167,6 +190,7 @@ async def run_backtest_job(
         metrics_json=json.dumps(
             {
                 "mode": result.get("mode", selected_mode),
+                "bet_mode": norm_bet_mode if selected_mode == "replay" else None,
                 "avg_clv_pct": result.get("avg_clv_pct"),
                 "clv_sample_count": int(result.get("clv_sample_count") or 0),
                 "tier_breakdown": result.get("tier_breakdown", []),

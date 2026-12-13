@@ -680,6 +680,10 @@ export interface MatchSummary {
   result_synced_at?: string | null;
   bet_count?: number;
   bet_profit_k?: number | null;
+  live_bet_count?: number;
+  dry_run_bet_count?: number;
+  live_bet_profit_k?: number | null;
+  dry_run_bet_profit_k?: number | null;
   prediction_summary?: MatchPredictionSummary | null;
 }
 
@@ -1003,6 +1007,11 @@ export interface BetLedgerBreakdowns {
 }
 
 export interface BetLedgerResponse {
+  mode_counts?: {
+    all: number;
+    live: number;
+    dry_run: number;
+  };
   summary: {
     total_bets: number;
     pending_bets: number;
@@ -1030,6 +1039,7 @@ export interface BetLedgerResponse {
 export interface BacktestResponse {
   run_id: string;
   mode?: BacktestMode | string;
+  bet_mode?: 'all' | 'live' | 'dry_run' | null;
   created_at: string;
   sample_matches: number;
   sample_bets: number;

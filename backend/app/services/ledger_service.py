@@ -7,6 +7,7 @@ from collections import defaultdict
 from datetime import datetime, timedelta, timezone
 from typing import Any, Callable
 
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.app.serializers import serialize_bet
@@ -101,10 +102,23 @@ def _build_breakdown(
     return out
 
 
+async def _count_bets_by_mode(session: AsyncSession, status: str = "all") -> dict[str, int]:
+    stmt = select(BetLedgerRecord.mode, func.count(BetLedgerRecord.bet_id)).group_by(BetLedgerRecord.mode)
+    if status != "all":
+        stmt = stmt.where(BetLedgerRecord.status == status)
+    counts = {"live": 0, "dry_run": 0}
+    for mode_val, cnt in (await session.execute(stmt)).all():
+        key = "live" if str(mode_val or "").strip().lower() == "live" else "dry_run"
+        counts[key] += int(cnt or 0)
+    counts["all"] = counts["live"] + counts["dry_run"]
+    return counts
+
+
 async def get_bet_ledger(
     session: AsyncSession, mode: str = "all", status: str = "all"
 ) -> dict[str, Any]:
     rows = await list_bets(session, mode=mode, status=status)
+    mode_counts = await _count_bets_by_mode(session, status=status)
     active_rows = [r for r in rows if r.status != "cancelled"]
     total = len(rows)
     pending = sum(1 for r in rows if r.status == "pending")
@@ -173,6 +187,7 @@ async def get_bet_ledger(
     }
 
     return {
+        "mode_counts": mode_counts,
         "summary": {
             "total_bets": total,
             "pending_bets": pending,

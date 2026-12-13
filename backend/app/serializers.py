@@ -106,6 +106,7 @@ def serialize_backtest(rec: BacktestRunRecord) -> dict[str, Any]:
         "run_id": rec.run_id,
         "created_at": _iso(rec.created_at),
         "mode": metrics.get("mode", "walk_forward"),
+        "bet_mode": metrics.get("bet_mode"),
         "sample_matches": rec.sample_matches,
         "sample_bets": rec.sample_bets,
         "brier_score": round(rec.brier_score, 4),

@@ -125,6 +125,7 @@ class BetSettleRequest(BaseModel):
 
 class BacktestRunRequest(BaseModel):
     mode: Literal["walk_forward", "replay"] = "walk_forward"
+    bet_mode: Literal["all", "live", "dry_run"] = "all"
     max_matches: int = Field(default=200, ge=10, le=2000)
     min_win_prob: float | None = Field(default=None, ge=0.0, le=0.95)
     min_ev_pct: float | None = None

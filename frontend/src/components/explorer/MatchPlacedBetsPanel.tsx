@@ -23,10 +23,40 @@ export function MatchPlacedBetsPanel({ bets }: MatchPlacedBetsPanelProps) {
   if (bets.length === 0) return null;
 
   const activeBets = bets.filter((b) => b.status !== 'cancelled');
-  const settledBets = activeBets.filter((b) => b.status === 'won' || b.status === 'lost' || b.status === 'void');
-  const totalProfit = settledBets.reduce((acc, b) => acc + b.profit_k, 0);
-  const totalStake = activeBets.reduce((acc, b) => acc + b.stake_k, 0);
+  const liveBets = activeBets.filter((b) => b.mode === 'live');
+  const dryBets = activeBets.filter((b) => b.mode !== 'live');
+  const summarize = (list: BetLedgerItem[]) => {
+    const settled = list.filter((b) => b.status === 'won' || b.status === 'lost' || b.status === 'void');
+    return {
+      count: list.length,
+      stake: list.reduce((acc, b) => acc + b.stake_k, 0),
+      hasSettled: settled.length > 0,
+      profit: settled.reduce((acc, b) => acc + b.profit_k, 0),
+    };
+  };
+  const liveStats = summarize(liveBets);
+  const dryStats = summarize(dryBets);
+  const hasBothModes = liveStats.count > 0 && dryStats.count > 0;
   const visible = expanded || bets.length <= COLLAPSE_THRESHOLD ? bets : bets.slice(0, COLLAPSE_THRESHOLD);
+
+  const renderSummaryChunk = (label: string | null, stats: ReturnType<typeof summarize>, isLive: boolean) => (
+    <span>
+      {label && (
+        <span className={`font-semibold ${isLive ? 'text-live-text' : 'text-fg'}`}>{label}</span>
+      )}
+      {label ? ': ' : ''}
+      Stake <span className="text-fg">{formatK(stats.stake, 0)}</span>
+      {stats.hasSettled && (
+        <>
+          {' · '}
+          Lời/lỗ{' '}
+          <b className={`font-display text-base ${signedTextClass(stats.profit)}`}>
+            {formatSignedK(stats.profit, 1)}
+          </b>
+        </>
+      )}
+    </span>
+  );
 
   return (
     <section aria-labelledby="match-bets-h" className="mb-4 bg-panel p-4 max-md:p-3">
@@ -35,16 +65,17 @@ export function MatchPlacedBetsPanel({ bets }: MatchPlacedBetsPanelProps) {
           Lệnh đã đặt trong trận <span className="num text-muted">({bets.length})</span>
         </h2>
         {activeBets.length > 0 && (
-          <p className="num m-0 text-[13px] text-muted">
-            Tổng stake <span className="text-fg">{formatK(totalStake, 0)}</span>
-            {settledBets.length > 0 && (
+          <p className="num m-0 flex flex-wrap items-baseline gap-x-3 gap-y-1 text-[13px] text-muted">
+            {hasBothModes ? (
               <>
-                {' · '}
-                Lời/lỗ{' '}
-                <b className={`font-display text-base ${signedTextClass(totalProfit)}`}>
-                  {formatSignedK(totalProfit, 1)}
-                </b>
+                {renderSummaryChunk(`LIVE (${liveStats.count})`, liveStats, true)}
+                <span aria-hidden="true" className="text-dim">|</span>
+                {renderSummaryChunk(`Dry-Run (${dryStats.count})`, dryStats, false)}
               </>
+            ) : liveStats.count > 0 ? (
+              renderSummaryChunk('LIVE', liveStats, true)
+            ) : (
+              renderSummaryChunk(null, dryStats, false)
             )}
           </p>
         )}

@@ -185,12 +185,12 @@ Returns `{ "updated_at": string, "total": number, "has_more": boolean, "items": 
   "market_count": 121, "signal_count": 3, "best_tier": "S", "best_win_prob": 0.684,
   "data_reliability": 0.82, "is_low_data_warning": false,
   "home_score": null, "away_score": null, "round_scores": {}, "result_synced_at": null,
-  "bet_count": 0, "bet_profit_k": null,
+  "bet_count": 0, "bet_profit_k": null, "live_bet_count": 0, "dry_run_bet_count": 0, "live_bet_profit_k": null, "dry_run_bet_profit_k": null,
   "prediction_summary": { "total_signals": 3, "decided": 0, "won": 0, "lost": 0, "void": 0, "hit_rate": null, "by_tier": { "S": { "total": 1, "won": 0, "lost": 0, "void": 0 } } }
 }
 ```
 
-Notes: `bo_format` supports `"OUTRIGHT"` (`bo_type == 0`); `tournament_patch` and `tournament_stage` are optional backward-compatible fields. For archived matches, `signal_count`, `best_tier`, `best_win_prob`, and `prediction_summary` are derived from `MatchRecord.archived_predictions_json` crossed against synced selection outcomes while the active `predictions` table remains pre-match only.
+Notes: `bo_format` supports `"OUTRIGHT"` (`bo_type == 0`); `tournament_patch` and `tournament_stage` are optional backward-compatible fields. When a match has both `live` and `dry_run` bets, `live_bet_profit_k` and `dry_run_bet_profit_k` report each mode separately and `bet_profit_k` tracks `live_bet_profit_k` so real-money and virtual P&L are never summed together. For archived matches, `signal_count`, `best_tier`, `best_win_prob`, and `prediction_summary` are derived from `MatchRecord.archived_predictions_json` crossed against synced selection outcomes while the active `predictions` table remains pre-match only.
 
 ### GET /api/matches/{match_id}
 Returns full match detail across rounds (`Toàn trận` / `full`, `Chung cuộc` / `outright`, `R1`..`R5`), all markets with model overlays (falling back to archived pre-match predictions for completed matches) and synced per-selection `outcome` (`"won" | "lost" | "void" | null`), `placed_bets` (`BetLedgerItem[]`), odds movement points, and historical analytics (with backward-compatible optional `prop_reliability`, `tournament_meta`, `champion_meta`, and expanded `team_comparison` fields):
@@ -295,6 +295,7 @@ Fetches latest score, per-map scores, match status (`finished` / `cancelled` / `
 
 ### GET /api/bets & GET /api/bets/export.csv
 - GET /api/bets (`mode`: `"all" | "dry_run" | "live"`, `status`: `"all" | "pending" | "won" | "lost" | "void" | "cancelled"`):
+  - `mode_counts`: `{ all, live, dry_run }` (total counts across modes for the selected `status`, used to auto-default Ledger to `LIVE` when LIVE bets exist).
   - `summary`: `{ total_bets, pending_bets, won_bets, lost_bets, void_bets, hit_rate, total_staked_k, net_profit_k, roi_pct, avg_odds, avg_clv_pct, clv_sample_count }`.
   - `breakdowns`: `{ by_tier, by_category, by_market_type, by_tournament, by_source }`, each row `{ key, label, bets, won, lost, hit_rate, staked_k, profit_k, roi_pct, avg_clv_pct }`.
   - `equity_curve` (grouped in `Asia/Ho_Chi_Minh` UTC+7): `[{ date, cumulative_profit_k, cumulative_roi_pct, bets_count }]`.
@@ -302,7 +303,7 @@ Fetches latest score, per-map scores, match status (`finished` / `cancelled` / `
 - GET /api/bets/export.csv: UTF-8-BOM `text/csv` attachment (`raybet_bets.csv`) with UTC+7 timestamps, CLV%, source, and P&L.
 
 ### GET /api/backtest/latest & POST /api/backtest/run
-POST accepts `{ "mode": "walk_forward" | "replay", "max_matches": 200 }`. Returns `{ run_id, mode, created_at, sample_matches, sample_bets, brier_score, log_loss, overall_hit_rate, overall_roi_pct, max_drawdown_pct, avg_clv_pct, clv_sample_count, suggested_temperature, suggested_weights, suggested_calibration, tier_breakdown: [{ tier, bets, hit_rate, avg_odds, roi_pct, profit_k }], calibration_bins: [{ bin_label, predicted_avg, actual_win_rate, count }] }`.
+POST accepts `{ "mode": "walk_forward" | "replay", "bet_mode": "all" | "live" | "dry_run", "max_matches": 200 }`. In `replay` mode, `bet_mode` filters settled ledger rows by mode and deduplicates per `(match_id, selection_id)` (preferring `live` over `dry_run` when `bet_mode == "all"`) so dual-mode bets are not double-counted. Returns `{ run_id, mode, bet_mode, created_at, sample_matches, sample_bets, brier_score, log_loss, overall_hit_rate, overall_roi_pct, max_drawdown_pct, avg_clv_pct, clv_sample_count, suggested_temperature, suggested_weights, suggested_calibration, tier_breakdown: [{ tier, bets, hit_rate, avg_odds, roi_pct, profit_k }], calibration_bins: [{ bin_label, predicted_avg, actual_win_rate, count }] }`.
 
 ---
 

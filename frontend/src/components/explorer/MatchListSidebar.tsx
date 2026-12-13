@@ -124,6 +124,10 @@ export function MatchListSidebar({
               const stMeta = matchStatusMeta(m.status);
               const scored = !outright && hasScore(m);
               const betCount = m.bet_count ?? 0;
+              const liveBetCount = m.live_bet_count ?? 0;
+              const dryRunBetCount = m.dry_run_bet_count ?? Math.max(0, betCount - liveBetCount);
+              const liveProfit = m.live_bet_profit_k ?? (liveBetCount > 0 ? m.bet_profit_k ?? null : null);
+              const dryProfit = m.dry_run_bet_profit_k ?? (liveBetCount === 0 ? m.bet_profit_k ?? null : null);
               const predSummary = m.prediction_summary;
               return (
                 <li key={m.match_id}>
@@ -190,11 +194,42 @@ export function MatchListSidebar({
                           <>
                             {betCount > 0 && (
                               <span className="font-semibold text-fg">
-                                {betCount} lệnh
-                                {m.bet_profit_k != null && (
+                                {liveBetCount > 0 && dryRunBetCount > 0 ? (
                                   <>
-                                    {' '}
-                                    <b className={signedTextClass(m.bet_profit_k)}>{formatSignedK(m.bet_profit_k, 0)}</b>
+                                    <span className="text-live-text">LIVE</span> {liveBetCount}
+                                    {liveProfit != null && (
+                                      <>
+                                        {' '}
+                                        <b className={signedTextClass(liveProfit)}>{formatSignedK(liveProfit, 0)}</b>
+                                      </>
+                                    )}
+                                    <span className="font-normal text-muted"> · DR {dryRunBetCount}</span>
+                                    {dryProfit != null && (
+                                      <>
+                                        {' '}
+                                        <b className={signedTextClass(dryProfit)}>{formatSignedK(dryProfit, 0)}</b>
+                                      </>
+                                    )}
+                                  </>
+                                ) : liveBetCount > 0 ? (
+                                  <>
+                                    <span className="text-live-text">LIVE</span> {liveBetCount} lệnh
+                                    {liveProfit != null && (
+                                      <>
+                                        {' '}
+                                        <b className={signedTextClass(liveProfit)}>{formatSignedK(liveProfit, 0)}</b>
+                                      </>
+                                    )}
+                                  </>
+                                ) : (
+                                  <>
+                                    {betCount} lệnh
+                                    {dryProfit != null && (
+                                      <>
+                                        {' '}
+                                        <b className={signedTextClass(dryProfit)}>{formatSignedK(dryProfit, 0)}</b>
+                                      </>
+                                    )}
                                   </>
                                 )}
                               </span>

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { api } from '../../api/client';
 import type { BacktestMode, BacktestResponse, BetLedgerItem, BetLedgerResponse } from '../../types/api';
 import { formatClv, formatK, formatOdds, formatPct, formatSignedK, formatSignedPct, signedTextClass } from '../../utils/format';
@@ -24,7 +24,8 @@ type Notice = { text: string; error: boolean } | null;
 const errText = (err: unknown, fallback: string) => (err instanceof Error ? err.message : fallback);
 
 export function LedgerTab({ refreshTick, onBetMutated }: LedgerTabProps) {
-  const [modeFilter, setModeFilter] = useState<ModeFilter>('all');
+  const [modeFilter, setModeFilter] = useState<ModeFilter>('live');
+  const modeInitializedRef = useRef(false);
   const [backtestMode, setBacktestMode] = useState<BacktestMode>('walk_forward');
   const [ledger, setLedger] = useState<BetLedgerResponse | null>(null);
   const [backtest, setBacktest] = useState<BacktestResponse | null>(null);
@@ -36,11 +37,25 @@ export function LedgerTab({ refreshTick, onBetMutated }: LedgerTabProps) {
   const [cancelTarget, setCancelTarget] = useState<BetLedgerItem | null>(null);
   const [notice, setNotice] = useState<Notice>(null);
 
+  const handleModeChange = (nextMode: ModeFilter) => {
+    modeInitializedRef.current = true;
+    setModeFilter(nextMode);
+  };
+
   const loadData = useCallback(async () => {
     setLoading(true);
     setLoadError(null);
     try {
       const [led, bt] = await Promise.all([api.getBetLedger(modeFilter), api.getLatestBacktest().catch(() => null)]);
+      if (!modeInitializedRef.current) {
+        modeInitializedRef.current = true;
+        const liveCount = led.mode_counts?.live ?? led.items.length;
+        const dryCount = led.mode_counts?.dry_run ?? 0;
+        if (modeFilter === 'live' && liveCount === 0 && dryCount > 0) {
+          setModeFilter('dry_run');
+          return;
+        }
+      }
       setLedger(led);
       setBacktest(bt);
     } catch (err) {
@@ -58,7 +73,7 @@ export function LedgerTab({ refreshTick, onBetMutated }: LedgerTabProps) {
     setRunningBt(true);
     setNotice(null);
     try {
-      setBacktest(await api.runBacktest(backtestMode));
+      setBacktest(await api.runBacktest(backtestMode, backtestMode === 'replay' ? modeFilter : undefined));
     } catch (err) {
       setNotice({ text: errText(err, 'Chạy backtest thất bại'), error: true });
     } finally {
@@ -119,22 +134,32 @@ export function LedgerTab({ refreshTick, onBetMutated }: LedgerTabProps) {
 
   const s = ledger?.summary;
   const clvSamples = s?.clv_sample_count ?? 0;
+  const isMixedAll =
+    modeFilter === 'all' &&
+    (ledger?.mode_counts ? ledger.mode_counts.live > 0 && ledger.mode_counts.dry_run > 0 : false);
 
   return (
     <div className="grid grid-cols-1 gap-5">
       <header className="flex flex-wrap items-end justify-between gap-4">
         <div className="grid gap-2">
           <h1 className="m-0 font-display text-[34px] font-extrabold italic leading-none">Sổ lệnh</h1>
-          <Segmented
-            ariaLabel="Lọc theo chế độ"
-            value={modeFilter}
-            onChange={setModeFilter}
-            options={[
-              { value: 'all', label: 'Tất cả' },
-              { value: 'dry_run', label: 'Dry-Run' },
-              { value: 'live', label: 'LIVE' },
-            ]}
-          />
+          <div className="flex flex-wrap items-center gap-3">
+            <Segmented
+              ariaLabel="Lọc theo chế độ"
+              value={modeFilter}
+              onChange={handleModeChange}
+              options={[
+                { value: 'live', label: 'LIVE' },
+                { value: 'dry_run', label: 'Dry-Run' },
+                { value: 'all', label: 'Tất cả' },
+              ]}
+            />
+            {isMixedAll && (
+              <span className="text-[12.5px] text-muted">
+                Đang gộp LIVE và Dry-Run — chọn riêng từng chế độ để xem lãi/lỗ thực tế.
+              </span>
+            )}
+          </div>
         </div>
         <Button variant="outline" disabled={exportingCsv} onClick={exportCsv}>
           {exportingCsv ? 'Đang xuất...' : 'Xuất CSV'}

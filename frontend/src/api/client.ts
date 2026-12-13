@@ -450,9 +450,9 @@ export const api = {
 
   getLatestBacktest: () => requestJson<BacktestResponse>('/api/backtest/latest'),
 
-  runBacktest: (mode: BacktestMode = 'walk_forward') =>
+  runBacktest: (mode: BacktestMode = 'walk_forward', betMode?: 'all' | 'dry_run' | 'live') =>
     requestJson<BacktestResponse>('/api/backtest/run', {
       method: 'POST',
-      body: JSON.stringify({ mode }),
+      body: JSON.stringify(mode === 'replay' && betMode ? { mode, bet_mode: betMode } : { mode }),
     }),
 };

@@ -98,15 +98,45 @@ def _compute_prediction_summary(
     }
 
 
-def _compute_bet_stats(bets: list[BetLedgerRecord] | None) -> tuple[int, float | None]:
+def _compute_mode_profit(bets: list[BetLedgerRecord]) -> float | None:
+    settled = [b for b in bets if b.status in {"won", "lost", "void"}]
+    return round(sum(float(b.profit_k or 0.0) for b in settled), 2) if settled else None
+
+
+def _compute_bet_stats(bets: list[BetLedgerRecord] | None) -> dict[str, Any]:
     if not bets:
-        return 0, None
+        return {
+            "bet_count": 0,
+            "bet_profit_k": None,
+            "live_bet_count": 0,
+            "dry_run_bet_count": 0,
+            "live_bet_profit_k": None,
+            "dry_run_bet_profit_k": None,
+        }
     non_cancelled = [b for b in bets if b.status != "cancelled"]
     if not non_cancelled:
-        return 0, None
-    settled = [b for b in non_cancelled if b.status in {"won", "lost", "void"}]
-    profit = round(sum(float(b.profit_k or 0.0) for b in settled), 2) if settled else None
-    return len(non_cancelled), profit
+        return {
+            "bet_count": 0,
+            "bet_profit_k": None,
+            "live_bet_count": 0,
+            "dry_run_bet_count": 0,
+            "live_bet_profit_k": None,
+            "dry_run_bet_profit_k": None,
+        }
+    live_bets = [b for b in non_cancelled if b.mode == "live"]
+    dry_bets = [b for b in non_cancelled if b.mode != "live"]
+    live_profit = _compute_mode_profit(live_bets)
+    dry_profit = _compute_mode_profit(dry_bets)
+    # Never mix real-money and virtual P&L into bet_profit_k when both modes exist on a match
+    bet_profit = live_profit if live_bets else dry_profit
+    return {
+        "bet_count": len(non_cancelled),
+        "bet_profit_k": bet_profit,
+        "live_bet_count": len(live_bets),
+        "dry_run_bet_count": len(dry_bets),
+        "live_bet_profit_k": live_profit,
+        "dry_run_bet_profit_k": dry_profit,
+    }
 
 
 def extract_winner_odds(raw_markets: list[dict[str, Any]]) -> tuple[float | None, float | None]:
@@ -145,7 +175,7 @@ def serialize_match_summary(
     round_scores = _parse_json(getattr(rec, "round_scores_json", "{}"), {})
     if not isinstance(round_scores, dict):
         round_scores = {}
-    bet_count, bet_profit_k = _compute_bet_stats(bets)
+    bet_stats = _compute_bet_stats(bets)
     prediction_summary = _compute_prediction_summary(effective_preds, outcomes)
 
     summary: dict[str, Any] = {
@@ -180,8 +210,12 @@ def serialize_match_summary(
         "away_score": getattr(rec, "away_score", None),
         "round_scores": round_scores,
         "result_synced_at": _iso(getattr(rec, "result_synced_at", None)),
-        "bet_count": bet_count,
-        "bet_profit_k": bet_profit_k,
+        "bet_count": bet_stats["bet_count"],
+        "bet_profit_k": bet_stats["bet_profit_k"],
+        "live_bet_count": bet_stats["live_bet_count"],
+        "dry_run_bet_count": bet_stats["dry_run_bet_count"],
+        "live_bet_profit_k": bet_stats["live_bet_profit_k"],
+        "dry_run_bet_profit_k": bet_stats["dry_run_bet_profit_k"],
         "prediction_summary": prediction_summary,
     }
     if tourn_meta.get("patch_version"):

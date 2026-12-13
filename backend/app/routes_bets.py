@@ -117,6 +117,7 @@ async def post_backtest_run(req: BacktestRunRequest | None = None) -> dict[str, 
         return await run_backtest_job(
             session,
             mode=body.mode,
+            bet_mode=body.bet_mode,
             max_matches=body.max_matches,
             min_win_prob=body.min_win_prob,
             min_ev_pct=body.min_ev_pct,

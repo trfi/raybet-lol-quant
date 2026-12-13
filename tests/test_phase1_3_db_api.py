@@ -435,3 +435,81 @@ async def test_auto_bet_source_enforces_integer_stake_flooring_in_bet_service(is
         assert res["source"] == "auto_bet"
         rec = await session.get(BetLedgerRecord, res["bet_id"])
         assert rec is not None and rec.stake_k == 41.0 and rec.source == "auto_bet"
+
+
+@pytest.mark.asyncio
+async def test_dual_live_and_dry_run_dedupe_replay_match_stats_and_mode_counts(isolated_api) -> None:
+    client, _ = isolated_api
+    now = datetime(2026, 12, 10, 12, 0, tzinfo=timezone.utc)
+    async with get_session() as session:
+        await upsert_match(
+            session,
+            {
+                "match_id": "m_dual", "tournament_name": "LCK", "status": "finished",
+                "team_home": "T1", "team_away": "GEN", "start_time": now - timedelta(hours=2),
+                "home_score": 2, "away_score": 1,
+                "raw_markets": [],
+            },
+        )
+        # Same selection bet in both LIVE and Dry-Run, plus an extra Dry-Run-only selection
+        session.add_all([
+            BetLedgerRecord(
+                bet_id="bet_dual_dry", match_id="m_dual", market_id="mk_1", selection_id="sel_1",
+                match_label="T1 vs GEN", tournament="LCK", round_label="Toàn trận",
+                market_type="match_winner", market_category="main", source="manual",
+                market_name_vi="Đội thắng", selection_name_vi="T1", mode="dry_run",
+                stake_k=50.0, expected_odds=1.80, executed_odds=1.80, potential_payout_k=90.0,
+                win_prob_at_bet=0.62, ev_pct_at_bet=11.6, tier="A",
+                status="won", profit_k=40.0, placed_at=now - timedelta(hours=3), settled_at=now,
+            ),
+            BetLedgerRecord(
+                bet_id="bet_dual_live", match_id="m_dual", market_id="mk_1", selection_id="sel_1",
+                match_label="T1 vs GEN", tournament="LCK", round_label="Toàn trận",
+                market_type="match_winner", market_category="main", source="manual",
+                market_name_vi="Đội thắng", selection_name_vi="T1", mode="live",
+                stake_k=100.0, expected_odds=1.85, executed_odds=1.85, potential_payout_k=185.0,
+                win_prob_at_bet=0.62, ev_pct_at_bet=14.7, tier="A",
+                status="won", profit_k=85.0, placed_at=now - timedelta(hours=2, minutes=30), settled_at=now,
+            ),
+            BetLedgerRecord(
+                bet_id="bet_dual_dry_only", match_id="m_dual", market_id="mk_2", selection_id="sel_2",
+                match_label="T1 vs GEN", tournament="LCK", round_label="R1",
+                market_type="total_kills_ou", market_category="prop", source="auto_bet",
+                market_name_vi="Tổng mạng", selection_name_vi=">26.5", mode="dry_run",
+                stake_k=40.0, expected_odds=1.90, executed_odds=1.90, potential_payout_k=76.0,
+                win_prob_at_bet=0.60, ev_pct_at_bet=14.0, tier="S",
+                status="lost", profit_k=-40.0, placed_at=now - timedelta(hours=2), settled_at=now,
+            ),
+        ])
+
+    # 1. Ledger mode_counts reflects global live/dry_run totals regardless of active mode filter
+    led_live = (await client.get("/api/bets", params={"mode": "live"})).json()
+    assert led_live["mode_counts"] == {"all": 3, "live": 1, "dry_run": 2}
+    assert led_live["summary"]["total_bets"] == 1
+
+    # 2. Match summary keeps LIVE and Dry-Run P&L separated (bet_profit_k uses LIVE when present)
+    comp = (await client.get("/api/matches", params={"status": "completed"})).json()
+    m = next(item for item in comp["items"] if item["match_id"] == "m_dual")
+    assert m["bet_count"] == 3
+    assert m["live_bet_count"] == 1
+    assert m["dry_run_bet_count"] == 2
+    assert m["live_bet_profit_k"] == 85.0
+    assert m["dry_run_bet_profit_k"] == 0.0
+    assert m["bet_profit_k"] == 85.0
+
+    # 3. Replay backtest deduplicates (m_dual, sel_1) preferring LIVE under bet_mode=all, and filters cleanly by mode
+    bt_all = (await client.post("/api/backtest/run", json={"mode": "replay", "bet_mode": "all"})).json()
+    assert bt_all["mode"] == "replay"
+    assert bt_all["bet_mode"] == "all"
+    assert bt_all["sample_bets"] == 2  # sel_1 (live) + sel_2 (dry_run), not 3
+    tier_a = next(row for row in bt_all["tier_breakdown"] if row["tier"] == "A")
+    assert tier_a["bets"] == 1
+    assert tier_a["profit_k"] == 85.0  # LIVE bet kept instead of Dry-Run (40.0)
+
+    bt_live = (await client.post("/api/backtest/run", json={"mode": "replay", "bet_mode": "live"})).json()
+    assert bt_live["bet_mode"] == "live"
+    assert bt_live["sample_bets"] == 1
+
+    bt_dry = (await client.post("/api/backtest/run", json={"mode": "replay", "bet_mode": "dry_run"})).json()
+    assert bt_dry["bet_mode"] == "dry_run"
+    assert bt_dry["sample_bets"] == 2

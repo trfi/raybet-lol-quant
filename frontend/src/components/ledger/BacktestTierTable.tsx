@@ -4,14 +4,22 @@ import { formatOdds, formatPct, formatSignedK, formatSignedPct, signedTextClass,
 const th = 'py-2 font-normal text-muted';
 const td = 'num py-2 text-right';
 
+const REPLAY_SCOPE_LABEL: Record<string, string> = {
+  live: 'Replay · LIVE',
+  dry_run: 'Replay · Dry-Run',
+  all: 'Replay · Tất cả (khử trùng kèo)',
+};
+
 export function BacktestTierTable({ backtest }: { backtest: BacktestResponse }) {
   if (backtest.tier_breakdown.length === 0) {
     return <p className="m-0 text-[13.5px] text-muted">Backtest không có đơn nào đạt tier để thống kê.</p>;
   }
+  const scopeLabel =
+    backtest.mode === 'replay' ? REPLAY_SCOPE_LABEL[backtest.bet_mode ?? 'all'] ?? 'Replay' : 'Walk-forward';
   return (
     <div className="overflow-x-auto">
       <p className="num m-0 mb-2 text-[13px] text-muted">
-        {backtest.sample_matches} trận · {backtest.sample_bets} đơn · max drawdown {backtest.max_drawdown_pct.toFixed(1)}%
+        {scopeLabel} · {backtest.sample_matches} trận · {backtest.sample_bets} đơn · max drawdown {backtest.max_drawdown_pct.toFixed(1)}%
       </p>
       <table className="w-full min-w-[520px] text-left text-[14px]">
         <thead>
