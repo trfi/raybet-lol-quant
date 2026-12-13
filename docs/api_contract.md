@@ -114,11 +114,11 @@ Auth-protected (`401` when `DASHBOARD_PASSWORD` is active). Query param: `days` 
 ```
 
 Additive diagnostics field notes:
-- `actionable_unmodeled_markets`: Top 20 unmodeled market pairs (`stat_prob IS NULL`), excluding intentional non-modelable RNG/exotic props (`kills_odd_even`, `dragon_attribute_rng`, `baron_form_rng`, `baron_buff_prop`, `first_blood_role_prop`, `first_blood_assists_prop`, `triple_kill_occur`) and side-gated Blue/Red first-objective selections pending side confirmation.
+- `actionable_unmodeled_markets`: Top 20 unmodeled market pairs (`stat_prob IS NULL`), excluding intentional non-modelable RNG/exotic props (`kills_odd_even`, `dragon_attribute_rng`, `baron_form_rng`, `baron_buff_prop`, `baron_stolen_prop`, `both_teams_first_2_towers`, `both_teams_first_2_dragons`, `both_teams_rift_herald`, `first_blood_role_prop`, `first_blood_assists_prop`, `triple_kill_occur`) and side-gated Blue/Red first-objective selections pending side confirmation.
 - `active_meta_radar`: Summarizes active `pre_match` patch lock coverage, stage distribution, mean `main_reliability` vs `prop_reliability`, up to 10 `unknown_patch_tournaments`, and up to 10 `cold_start_matches` (`main_rel >= 0.50` while `prop_rel < 0.45`).
 - `settlement_health`: Separates pending `outright` futures from stale regular bets (`> 12h` post-`start_time`, falling back to `> 18h` post-`placed_at` only when `start_time` is unknown), listing up to 10 `stale_regular_pending_items` with `start_time`.
 - `quant_family_clv`: Unbounded window aggregation over non-cancelled bets; each bucket contains `{ decided, won, lost, hit_rate, staked_k, profit_k, roi_pct, avg_clv_pct, clv_samples, brier_score }`. Vig-band classification reads `BetLedgerRecord.overround_pct_at_bet`, falling back to `PredictionRecord.overround_pct` and persisted `MarketSnapshotRecord.overround` nearest `placed_at` so archived matches do not collapse into `unknown_vig`.
-- `raybet_schema_discovery`: Captures up to 15 unique exotic/outright wire templates (`exotic_and_outright_wire_samples`, up to 5 `sample_selections` each), up to 20 `unresolved_champion_selections`, and up to 30 `unmapped_i18n_lol_templates` from `get_cached_i18n_vi()`.
+- `raybet_schema_discovery`: Captures up to 15 unique exotic/outright wire templates (`exotic_and_outright_wire_samples`, up to 5 `sample_selections` each), up to 20 `unresolved_champion_selections`, and up to 30 `unmapped_i18n_lol_templates` from `get_cached_i18n_vi()`, excluding Dota 2 / Honor of Kings / daytime noise (`hero`, `dire`, `radiant`, `safelane`, `primary attribute`, `Ban ngày` / `Daytime`) and matching LoL keywords like `ban` on English word boundaries.
 
 ---
 

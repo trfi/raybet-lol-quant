@@ -232,3 +232,60 @@ def test_real_wire_exotic_props_and_blue_red_side_fixture() -> None:
         assert mkt.market_type == expected_type
         spec = classify_market(mkt.market_name_vi, mkt.round_label, "WEG", "OIG", mkt.market_type)
         assert spec.market_type == expected_type and spec.is_modelable is False
+
+
+def test_newly_discovered_lol_i18n_templates_and_exotic_props() -> None:
+    from backend.engine.market_classifier import classify_market
+
+    new_templates = [
+        ("1st Elemental Dragon Attribute", "r1", "ab", "dragon_attribute_rng"),
+        ("Destroy First Tower", "r1", "win", "first_tower"),
+        ("Destroyed the First Tower", "r1", "win", "first_tower"),
+        ("Destroyed the First Inhibitor", "r1", "win", "first_inhibitor"),
+        ("Baron Nashor to Be Stolen", "r1", "ab", "baron_stolen_prop"),
+        ("Both Team Destroyed First 2 Tower", "r1", "ab", "both_teams_first_2_towers"),
+        ("Both Team Killed First 2 Dragon", "r1", "ab", "both_teams_first_2_dragons"),
+        ("Both Team Kills the Rift Herald", "r1", "ab", "both_teams_rift_herald"),
+    ]
+    for tpl, rk, tag, expected_slug in new_templates:
+        assert resolve_market_type_and_category(tpl, rk, tag) == (expected_slug, "prop")
+        spec_en = classify_market(tpl, "R1", "Team A", "Team B", expected_slug)
+        assert spec_en.market_type == expected_slug and spec_en.is_modelable is False
+        spec_no_rt = classify_market(tpl, "R1", "Team A", "Team B", "")
+        assert spec_no_rt.market_type == expected_slug and spec_no_rt.is_modelable is False
+
+    raw_wire: dict[str, Any] = {
+        "id": 38486291, "game_id": 70, "status": 1, "round": "bo3", "tournament_id": 200,
+        "tournament_short_name": "Prime League 2nd Division Fall Relegation", "start_time": "2026-12-13 18:00:00",
+        "team": [
+            {"team_id": 1, "team_short_name": "PvB", "pos": 1},
+            {"team_id": 2, "team_short_name": "Kanji Esports AKA", "pos": 2},
+        ],
+        "odds": [
+            {"id": 101, "odds_group_id": 7001, "match_stage": "r1", "group_short_name": "1st Elemental Dragon Attribute", "tag": "ab", "team_id": 0, "name": "Hỏa / Nước / Đất", "value": "Infernal / Ocean / Mountain", "odds": "1.87", "status": 1, "bet_limit": [10, 500]},
+            {"id": 102, "odds_group_id": 7002, "match_stage": "r1", "group_short_name": "Destroy First Tower", "tag": "win", "team_id": 1, "name": "PvB", "value": "", "odds": "1.85", "status": 1, "bet_limit": [10, 500]},
+            {"id": 103, "odds_group_id": 7003, "match_stage": "r1", "group_short_name": "Destroyed the First Tower", "tag": "win", "team_id": 2, "name": "Kanji Esports AKA", "value": "", "odds": "1.85", "status": 1, "bet_limit": [10, 500]},
+            {"id": 104, "odds_group_id": 7004, "match_stage": "r1", "group_short_name": "Destroyed the First Inhibitor", "tag": "win", "team_id": 1, "name": "PvB", "value": "", "odds": "1.90", "status": 1, "bet_limit": [10, 500]},
+            {"id": 105, "odds_group_id": 7005, "match_stage": "r1", "group_short_name": "Baron Nashor to Be Stolen", "tag": "ab", "team_id": 0, "name": "Có", "value": "Yes", "odds": "5.50", "status": 1, "bet_limit": [10, 300]},
+            {"id": 106, "odds_group_id": 7006, "match_stage": "r1", "group_short_name": "Both Team Destroyed First 2 Tower", "tag": "ab", "team_id": 0, "name": "Có", "value": "Yes", "odds": "1.75", "status": 1, "bet_limit": [10, 500]},
+            {"id": 107, "odds_group_id": 7007, "match_stage": "r1", "group_short_name": "Both Team Killed First 2 Dragon", "tag": "ab", "team_id": 0, "name": "Có", "value": "Yes", "odds": "1.80", "status": 1, "bet_limit": [10, 500]},
+            {"id": 108, "odds_group_id": 7008, "match_stage": "r1", "group_short_name": "Both Team Kills the Rift Herald", "tag": "ab", "team_id": 0, "name": "Có", "value": "Yes", "odds": "2.40", "status": 1, "bet_limit": [10, 500]},
+        ],
+    }
+    detail = normalize_match_detail(raw_wire, exrate=0.30)
+    by_ogid = {m.odds_group_id: m for m in detail.markets}
+    expected_by_ogid = {
+        7001: "dragon_attribute_rng",
+        7002: "first_tower",
+        7003: "first_tower",
+        7004: "first_inhibitor",
+        7005: "baron_stolen_prop",
+        7006: "both_teams_first_2_towers",
+        7007: "both_teams_first_2_dragons",
+        7008: "both_teams_rift_herald",
+    }
+    for ogid, slug in expected_by_ogid.items():
+        mkt = by_ogid[ogid]
+        assert mkt.market_type == slug
+        spec_vi = classify_market(mkt.market_name_vi, mkt.round_label, "PvB", "Kanji Esports AKA", "")
+        assert spec_vi.market_type == slug and spec_vi.is_modelable is False

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import re
 from collections.abc import Callable
 from datetime import datetime, timedelta
 from typing import Any
@@ -15,7 +16,7 @@ from backend.providers.raybet.i18n_catalog import _PROP_MARKET_TYPES
 
 _MAIN_EN = {"Winner", "Correct Map Score", "Match Handicap", "Total Maps"}
 _MAIN_TYPES = {"match_winner", "map_winner", "map_handicap", "exact_map_score", "total_maps_ou"}
-_OBJ_TYPES = {"game_duration_ou", "first_dragon", "total_dragons_ou", "dragon_soul", "first_baron", "total_barons_ou", "tower_handicap", "total_towers_ou", "total_inhibitors_ou"}
+_OBJ_TYPES = {"game_duration_ou", "first_dragon", "total_dragons_ou", "dragon_soul", "first_baron", "total_barons_ou", "first_tower", "tower_handicap", "total_towers_ou", "first_inhibitor", "total_inhibitors_ou"}
 _CHAMP_PREFIXES = ("champion_", "most_picked", "most_banned", "unique_champions")
 _EXOTIC_TAGS = {"o.select", "o.mselect", "select", "mselect", "ab", "abn"}
 _NON_ACTIONABLE_UNMODELED_TYPES = (
@@ -23,13 +24,39 @@ _NON_ACTIONABLE_UNMODELED_TYPES = (
     "dragon_attribute_rng",
     "baron_form_rng",
     "baron_buff_prop",
+    "baron_stolen_prop",
+    "both_teams_first_2_towers",
+    "both_teams_first_2_dragons",
+    "both_teams_rift_herald",
     "first_blood_role_prop",
     "first_blood_assists_prop",
     "triple_kill_occur",
 )
 _SIDE_GATED_FIRST_OBJ_TYPES = ("first_dragon", "first_blood", "first_baron")
 _BLUE_RED_SIDE_LABELS = ("Blue Side", "Red Side", "Bên xanh", "Bên đỏ", "Đội xanh", "Đội đỏ", "蓝方", "红方")
-_LOL_KWS = ("champion", "hero", "pick", "ban", "dragon", "drake", "soul", "baron", "herald", "grub", "void", "elder", "tower", "turret", "inhibitor", "nexus", "penta", "outright", "tướng", "rồng", "trụ", "cấm", "chọn", "vô địch")
+_NON_LOL_I18N_RE = re.compile(
+    r"(?:\b(?:hero|heroes|dire|radiant|safelane|safe lane|offlane|off lane|farm lane|clash lane|"
+    r"primary attribute|strength|agility|intelligence|roshan|aegis|barracks|buyback|courier|"
+    r"tormentor|wisdom rune|aghanim|tyrant|overlord|tempest dragon|daytime|nighttime)\b|"
+    r"\bpos(?:ition)?\s*[1-5]\b|ban ngày|ban đêm|anh hùng|thuộc tính chính)",
+    re.I,
+)
+_LOL_EN_I18N_RE = re.compile(
+    r"\b(?:champions?|picks?|picked|bans?|banned|banning|dragons?|drakes?|soul|baron|"
+    r"herald|atakhan|void\w*|grubs?|elder|towers?|turrets?|inhibitors?|nexus|penta\w*|outright)\b",
+    re.I,
+)
+_LOL_VI_I18N_RE = re.compile(
+    r"(?:^|[^\w])(?:tướng|rồng|trụ|cấm|chọn|vô địch|nhà lính|nhà chính|sâu hư không|sứ giả)(?=[^\w]|$)",
+    re.I,
+)
+
+
+def _is_lol_i18n_template(en_key: str, vi_value: str) -> bool:
+    combined = f"{en_key} {vi_value}"
+    if _NON_LOL_I18N_RE.search(combined):
+        return False
+    return bool(_LOL_EN_I18N_RE.search(en_key or "") or _LOL_VI_I18N_RE.search(vi_value or ""))
 
 
 def _iso_utc(dt: datetime | None) -> str | None:
@@ -242,5 +269,5 @@ async def aggregate_raybet_schema_discovery(session: AsyncSession, scrub_fn: Cal
                         seen_c.add(ck)
                         champs.append({"tournament_name": scrub_fn(m.tournament_name), "market_name_en": scrub_fn(en), "market_type": scrub_fn(mtype), "raw_name": scrub_fn(rn), "name_vi": scrub_fn(nv)})
     mapped = set(_PROP_MARKET_TYPES) | _MAIN_EN
-    unmapped = [{"en_key": scrub_fn(k), "vi_value": scrub_fn(v)} for k, v in sorted(get_cached_i18n_vi().items()) if k not in mapped and any(kw in f"{k} {v}".lower() for kw in _LOL_KWS)][:30]
+    unmapped = [{"en_key": scrub_fn(k), "vi_value": scrub_fn(v)} for k, v in sorted(get_cached_i18n_vi().items()) if k not in mapped and _is_lol_i18n_template(k, v)][:30]
     return {"exotic_and_outright_wire_samples": wire, "unresolved_champion_selections": champs, "unmapped_i18n_lol_templates": unmapped}

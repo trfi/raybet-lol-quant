@@ -78,6 +78,13 @@ async def test_daily_review_meta_radar_settlement_clv_and_discovery(review_clien
         "Total Kills": "Giết địch tổng số",
         "First Voidgrub Slain": "Sâu Hư Không đầu tiên Bearer secret_i18n_tok",
         "First Pentakill": "Pentakill đầu tiên",
+        "Champion Ban Phase": "Giai đoạn cấm tướng",
+        "Daytime": "Ban ngày",
+        "Dire Destroyed First Tower": "Dire phá trụ đầu",
+        "Position 2 Hero Primary Attribute": "Thuộc tính chính tướng vị trí 2",
+        "Farm Lane Hero": "Tướng đường phát triển",
+        "Radiant First Pick": "Radiant chọn trước",
+        "Safelane Hero Kills": "Số mạng Hero đường an toàn",
         "Football Corner": "Phạt góc",
     })
 
@@ -112,6 +119,10 @@ async def test_daily_review_meta_radar_settlement_clv_and_discovery(review_clien
             ),
             PredictionRecord(signal_id="sig_oe", match_id="m_cold", market_id="mk_oe", selection_id="s_oe", market_type="kills_odd_even", market_name_vi="Chẵn lẻ", stat_prob=None),
             PredictionRecord(signal_id="sig_rng", match_id="m_cold", market_id="mk_rng", selection_id="s_rng", market_type="baron_form_rng", market_name_vi="Hình thái Baron", stat_prob=None),
+            PredictionRecord(signal_id="sig_bst", match_id="m_cold", market_id="mk_bst", selection_id="s_bst", market_type="baron_stolen_prop", market_name_vi="Baron Nashor bị cướp", stat_prob=None),
+            PredictionRecord(signal_id="sig_b2t", match_id="m_cold", market_id="mk_b2t", selection_id="s_b2t", market_type="both_teams_first_2_towers", market_name_vi="Cả hai đội phá hủy 2 trụ đầu tiên", stat_prob=None),
+            PredictionRecord(signal_id="sig_b2d", match_id="m_cold", market_id="mk_b2d", selection_id="s_b2d", market_type="both_teams_first_2_dragons", market_name_vi="Cả hai đội giết 2 rồng đầu tiên", stat_prob=None),
+            PredictionRecord(signal_id="sig_bher", match_id="m_cold", market_id="mk_bher", selection_id="s_bher", market_type="both_teams_rift_herald", market_name_vi="Cả hai đội giết Sứ giả khe nứt", stat_prob=None),
             PredictionRecord(signal_id="sig_fd_side", match_id="m_cold", market_id="mk_fd", selection_id="s_fd", market_type="first_dragon", market_name_vi="Giết rồng đầu tiên", selection_name_vi="Blue Side", stat_prob=None),
             PredictionRecord(signal_id="sig_unk", match_id="m_cold", market_id="mk_unk", selection_id="s_unk", market_type="unknown_prop", market_name_vi="Rồng Ngàn Tuổi", stat_prob=None),
             PredictionRecord(signal_id="sig_ch", match_id="m_out", market_id="mk_ch", selection_id="s_ch", market_type="most_picked_champion", market_name_vi="Tướng chọn nhiều nhất", stat_prob=None),
@@ -130,7 +141,11 @@ async def test_daily_review_meta_radar_settlement_clv_and_discovery(review_clien
     assert "secret_i18n_tok" not in res.text and "tok_wire_secret" not in res.text
     body = res.json()
 
-    assert {x["market_type"] for x in body["unmodelable_markets_sample"]} == {"kills_odd_even", "baron_form_rng", "first_dragon", "unknown_prop", "most_picked_champion"}
+    assert {x["market_type"] for x in body["unmodelable_markets_sample"]} == {
+        "kills_odd_even", "baron_form_rng", "baron_stolen_prop",
+        "both_teams_first_2_towers", "both_teams_first_2_dragons", "both_teams_rift_herald",
+        "first_dragon", "unknown_prop", "most_picked_champion",
+    }
     assert {x["market_type"] for x in body["actionable_unmodeled_markets"]} == {"unknown_prop", "most_picked_champion"}
 
     radar = body["active_meta_radar"]
@@ -155,4 +170,12 @@ async def test_daily_review_meta_radar_settlement_clv_and_discovery(review_clien
     disc = body["raybet_schema_discovery"]
     assert {w["market_name_en"] for w in disc["exotic_and_outright_wire_samples"]} == {"First Elder Dragon", "Most Picked Champion"}
     assert len(disc["unresolved_champion_selections"]) == 1 and disc["unresolved_champion_selections"][0]["raw_name"] == "Azir"
-    assert {t["en_key"] for t in disc["unmapped_i18n_lol_templates"]} == {"First Voidgrub Slain", "First Pentakill"}
+    assert {t["en_key"] for t in disc["unmapped_i18n_lol_templates"]} == {"First Voidgrub Slain", "First Pentakill", "Champion Ban Phase"}
+
+
+def test_fetch_vps_metrics_preserves_empty_actionable_unmodeled_list() -> None:
+    from scripts.fetch_vps_metrics import _select_actionable_unmodeled
+
+    sample = [{"market_type": "dragon_attribute_rng", "count": 5}, {"market_type": "kills_odd_even", "count": 3}]
+    assert _select_actionable_unmodeled({"actionable_unmodeled_markets": [], "unmodelable_markets_sample": sample}) == []
+    assert _select_actionable_unmodeled({"unmodelable_markets_sample": sample}) == [{"market_type": "dragon_attribute_rng", "count": 5}]
