@@ -15,7 +15,7 @@
 ### GET /api/system/status
 Returns account balance, provider health, scheduler state, safety defaults, and KPIs.
 - account: `{ username, balance_k, currency: "VND_K", session_valid, token_expires_in_sec, last_synced_at }`
-- providers: `{ raybet, lol_stats, jev, llm }`, each `{ status: "healthy" | "degraded" | "offline" | "unconfigured", latency_ms, message, last_check_at }`
+- providers: `{ raybet, lol_stats, jev, llm }`, each `{ status: "healthy" | "degraded" | "offline" | "unconfigured", latency_ms, message, last_check_at }` (`llm` remains `healthy` when `PredictionEngine` intentionally skips it for cost control on `low_reliability` or `no_actionable_candidate` matches, transitioning to `degraded` only when an attempted call fails/falls back)
 - scheduler: `{ enabled, running, interval_minutes, last_run_at, next_run_at, resume_at, auto_resume_before_match_enabled, auto_resume_before_match_hours, auto_pause_no_match_enabled, auto_pause_no_match_hours, next_upcoming_match_label, next_upcoming_match_at, current_stage: "idle" | "scraping_raybet" | "fetching_lol_stats" | "running_quant_jev_llm" | "saving_signals" | "error", progress_pct, last_run_summary }`
 - safety: `{ dry_run_default: true, allow_live_execution: false, max_single_stake_k, max_odds_drift_pct }`
 - kpis: `{ upcoming_matches, total_markets_analyzed, active_signals, tier_s_signals, avg_top_win_prob, avg_top_ev_pct }`
@@ -114,11 +114,11 @@ Auth-protected (`401` when `DASHBOARD_PASSWORD` is active). Query param: `days` 
 ```
 
 Additive diagnostics field notes:
-- `actionable_unmodeled_markets`: Top 20 unmodeled market pairs (`stat_prob IS NULL`), excluding intentional non-modelable RNG/exotic props (`kills_odd_even`, `dragon_attribute_rng`, `baron_form_rng`, `baron_buff_prop`, `baron_stolen_prop`, `both_teams_first_2_towers`, `both_teams_first_2_dragons`, `both_teams_rift_herald`, `first_blood_role_prop`, `first_blood_assists_prop`, `triple_kill_occur`) and side-gated Blue/Red first-objective selections pending side confirmation.
+- `actionable_unmodeled_markets`: Top 20 unmodeled market pairs (`stat_prob IS NULL`), excluding intentional non-modelable RNG/exotic props (`kills_odd_even`, `dragon_attribute_rng`, `baron_form_rng`, `baron_buff_prop`, `baron_stolen_prop`, `dragon_stolen_prop`, `atakhan_form_rng`, `atakhan_location_rng`, `atakhan_slain_time_prop`, `elder_dragon_prop`, `first_dragon_time_prop`, `first_high_ground_tower_location_prop`, `first_inhibitor_location_prop`, `both_teams_first_2_towers`, `both_teams_first_2_dragons`, `both_teams_rift_herald`, `first_blood_role_prop`, `first_blood_assists_prop`, `triple_kill_occur`) and side-gated Blue/Red first-objective selections pending side confirmation.
 - `active_meta_radar`: Summarizes active `pre_match` patch lock coverage, stage distribution, mean `main_reliability` vs `prop_reliability`, up to 10 `unknown_patch_tournaments`, and up to 10 `cold_start_matches` (`main_rel >= 0.50` while `prop_rel < 0.45`).
 - `settlement_health`: Separates pending `outright` futures from stale regular bets (`> 12h` post-`start_time`, falling back to `> 18h` post-`placed_at` only when `start_time` is unknown), listing up to 10 `stale_regular_pending_items` with `start_time`.
 - `quant_family_clv`: Unbounded window aggregation over non-cancelled bets; each bucket contains `{ decided, won, lost, hit_rate, staked_k, profit_k, roi_pct, avg_clv_pct, clv_samples, brier_score }`. Vig-band classification reads `BetLedgerRecord.overround_pct_at_bet`, falling back to `PredictionRecord.overround_pct` and persisted `MarketSnapshotRecord.overround` nearest `placed_at` so archived matches do not collapse into `unknown_vig`.
-- `raybet_schema_discovery`: Captures up to 15 unique exotic/outright wire templates (`exotic_and_outright_wire_samples`, up to 5 `sample_selections` each), up to 20 `unresolved_champion_selections`, and up to 30 `unmapped_i18n_lol_templates` from `get_cached_i18n_vi()`, excluding Dota 2 / Honor of Kings / daytime noise (`hero`, `dire`, `radiant`, `safelane`, `primary attribute`, `Ban ngày` / `Daytime`) and matching LoL keywords like `ban` on English word boundaries.
+- `raybet_schema_discovery`: Captures up to 15 unique exotic/outright wire templates (`exotic_and_outright_wire_samples`, up to 5 `sample_selections` each), up to 20 `unresolved_champion_selections`, and up to 30 `unmapped_i18n_lol_templates` from `get_cached_i18n_vi()` (comparing whitespace-stripped keys `k.strip()` against mapped catalogs), excluding Dota 2 / Honor of Kings / AoV-Wild Rift / daytime noise (`hero`, `dire`, `radiant`, `safelane`, `primary attribute`, `abyssal dragon`, `dark dragon`, `Ban ngày` / `Daytime`) and matching LoL keywords like `ban` on English word boundaries.
 
 ---
 
@@ -259,7 +259,7 @@ Returns full match detail across rounds (`Toàn trận` / `full`, `Chung cuộc`
         "avg_kills_for": 14.6, "avg_kills_against": 10.1, "avg_total_kills": 24.7,
         "pre_10m_kills": 3.1, "first_to_5_kills_rate": 0.64, "first_to_10_kills_rate": 0.68,
         "avg_game_duration_min": 30.4, "support_avg_kills": 1.1, "max_player_kills_avg": 7.2, "max_player_deaths_avg": 4.3,
-        "patch_version": "16.18", "patch_games_count": 6, "in_tournament_games": 4,
+        "patch_version": "16.18", "patch_games_count": 6, "in_tournament_games": 4, "effective_sample_size": 21.4,
         "region_code": "LCK", "region_elo_offset": 85.0, "champion_pool_depth": 0.86,
         "support_kill_aggression": 1.12, "early_agency_score": 0.67,
         "avg_dragons_for": 2.9, "avg_dragons_against": 1.9, "first_dragon_rate": 0.62,

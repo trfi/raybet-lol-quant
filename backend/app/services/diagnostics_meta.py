@@ -25,6 +25,14 @@ _NON_ACTIONABLE_UNMODELED_TYPES = (
     "baron_form_rng",
     "baron_buff_prop",
     "baron_stolen_prop",
+    "dragon_stolen_prop",
+    "atakhan_form_rng",
+    "atakhan_location_rng",
+    "atakhan_slain_time_prop",
+    "elder_dragon_prop",
+    "first_dragon_time_prop",
+    "first_high_ground_tower_location_prop",
+    "first_inhibitor_location_prop",
     "both_teams_first_2_towers",
     "both_teams_first_2_dragons",
     "both_teams_rift_herald",
@@ -37,7 +45,8 @@ _BLUE_RED_SIDE_LABELS = ("Blue Side", "Red Side", "Bên xanh", "Bên đỏ", "Đ
 _NON_LOL_I18N_RE = re.compile(
     r"(?:\b(?:hero|heroes|dire|radiant|safelane|safe lane|offlane|off lane|farm lane|clash lane|"
     r"primary attribute|strength|agility|intelligence|roshan|aegis|barracks|buyback|courier|"
-    r"tormentor|wisdom rune|aghanim|tyrant|overlord|tempest dragon|daytime|nighttime)\b|"
+    r"tormentor|wisdom rune|aghanim|tyrant|overlord|tempest dragon|abyssal dragons?|dark dragons?|"
+    r"daytime|nighttime)\b|"
     r"\bpos(?:ition)?\s*[1-5]\b|ban ngày|ban đêm|anh hùng|thuộc tính chính)",
     re.I,
 )
@@ -268,6 +277,15 @@ async def aggregate_raybet_schema_discovery(session: AsyncSession, scrub_fn: Cal
                     if ck not in seen_c:
                         seen_c.add(ck)
                         champs.append({"tournament_name": scrub_fn(m.tournament_name), "market_name_en": scrub_fn(en), "market_type": scrub_fn(mtype), "raw_name": scrub_fn(rn), "name_vi": scrub_fn(nv)})
-    mapped = set(_PROP_MARKET_TYPES) | _MAIN_EN
-    unmapped = [{"en_key": scrub_fn(k), "vi_value": scrub_fn(v)} for k, v in sorted(get_cached_i18n_vi().items()) if k not in mapped and _is_lol_i18n_template(k, v)][:30]
+    mapped = {m.strip() for m in _PROP_MARKET_TYPES} | _MAIN_EN
+    seen_i18n: set[str] = set()
+    unmapped: list[dict[str, str]] = []
+    for k, v in sorted(get_cached_i18n_vi().items(), key=lambda kv: kv[0].strip()):
+        k_clean = k.strip()
+        if not k_clean or k_clean in seen_i18n or k_clean in mapped or not _is_lol_i18n_template(k_clean, v):
+            continue
+        seen_i18n.add(k_clean)
+        unmapped.append({"en_key": scrub_fn(k_clean), "vi_value": scrub_fn(v)})
+        if len(unmapped) >= 30:
+            break
     return {"exotic_and_outright_wire_samples": wire, "unresolved_champion_selections": champs, "unmapped_i18n_lol_templates": unmapped}

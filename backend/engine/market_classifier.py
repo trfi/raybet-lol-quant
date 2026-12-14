@@ -63,12 +63,28 @@ def classify_market(
         return ParsedMarketSpec(r_key, r_lbl, r_idx, "kills_odd_even", "prop", False)
     if ("thuoc tinh" in f or "attribute" in f or "attribute" in rt) and ("rong" in f or "dragon" in f or "dragon" in rt):
         return ParsedMarketSpec(r_key, r_lbl, r_idx, "dragon_attribute_rng", "prop", False)
+    if rt == "atakhan_form_rng" or ("atakhan" in f and any(k in f for k in ("form", "hinh thai"))):
+        return ParsedMarketSpec(r_key, r_lbl, r_idx, "atakhan_form_rng", "prop", False)
+    if rt == "atakhan_location_rng" or ("atakhan" in f and any(k in f for k in ("location", "spawn", "vi tri", "xuat hien"))):
+        return ParsedMarketSpec(r_key, r_lbl, r_idx, "atakhan_location_rng", "prop", False)
+    if rt == "atakhan_slain_time_prop" or ("atakhan" in f and any(k in f for k in ("time", "thoi gian", "minute", "phut", "slain"))):
+        return ParsedMarketSpec(r_key, r_lbl, r_idx, "atakhan_slain_time_prop", "prop", False)
     if "hinh thai" in f or "baron's form" in f or "baron form" in f or "barons form" in f or "baron_s_form" in rt or "baron_form" in rt:
         return ParsedMarketSpec(r_key, r_lbl, r_idx, "baron_form_rng", "prop", False)
     if any(k in f or k in rt for k in _BARON_BUFF_TOKS):
         return ParsedMarketSpec(r_key, r_lbl, r_idx, "baron_buff_prop", "prop", False)
     if rt == "baron_stolen_prop" or ("baron" in f and any(k in f for k in ("stolen", "steal", "cuop"))):
         return ParsedMarketSpec(r_key, r_lbl, r_idx, "baron_stolen_prop", "prop", False)
+    if rt == "dragon_stolen_prop" or (("drake" in f or "dragon" in f or "rong" in f) and any(k in f for k in ("stolen", "steal", "cuop"))):
+        return ParsedMarketSpec(r_key, r_lbl, r_idx, "dragon_stolen_prop", "prop", False)
+    if rt == "elder_dragon_prop" or "elder dragon" in f or "rong ngan tuoi" in f:
+        return ParsedMarketSpec(r_key, r_lbl, r_idx, "elder_dragon_prop", "prop", False)
+    if rt == "first_dragon_time_prop" or (("dragon" in f or "drake" in f or "rong" in f) and any(k in f for k in ("time", "thoi gian", "minute", "phut"))):
+        return ParsedMarketSpec(r_key, r_lbl, r_idx, "first_dragon_time_prop", "prop", False)
+    if rt == "first_high_ground_tower_location_prop" or (("high ground" in f or "tru nha linh" in f or "tru cao" in f or "tru" in f or "tower" in f or "turret" in f) and any(k in f for k in ("location", "vi tri"))):
+        return ParsedMarketSpec(r_key, r_lbl, r_idx, "first_high_ground_tower_location_prop", "prop", False)
+    if rt == "first_inhibitor_location_prop" or (("nha linh" in f or "inhibitor" in f or "barrack" in f) and any(k in f for k in ("location", "vi tri"))):
+        return ParsedMarketSpec(r_key, r_lbl, r_idx, "first_inhibitor_location_prop", "prop", False)
     if rt == "both_teams_first_2_towers" or (("both team" in f or "ca hai doi" in f or "ca 2 doi" in f) and ("tru" in f or "tower" in f or "turret" in f)):
         return ParsedMarketSpec(r_key, r_lbl, r_idx, "both_teams_first_2_towers", "prop", False)
     if rt == "both_teams_first_2_dragons" or (("both team" in f or "ca hai doi" in f or "ca 2 doi" in f) and ("rong" in f or "dragon" in f)):
@@ -107,6 +123,8 @@ def classify_market(
 
     if rt == "dragon_soul" or "long hon" in f or "dragon soul" in f:
         return ParsedMarketSpec(r_key, r_lbl, r_idx, "dragon_soul", "prop", True)
+    if rt == "dragon_handicap" or (("rong" in f or "dragon" in f) and ("diem chap" in f or "handicap" in f)):
+        return ParsedMarketSpec(r_key, r_lbl, r_idx, "dragon_handicap", "prop", False)
     if rt == "first_dragon" or (("rong" in f or "dragon" in f) and ("dau tien" in f or "first" in f)):
         return ParsedMarketSpec(r_key, r_lbl, r_idx, "first_dragon", "prop", True)
     if rt == "total_dragons_ou" or (("rong" in f or "dragon" in f) and any(k in f for k in ("tong so", "total", "lon nho", "bi giet", "slain"))):
@@ -121,7 +139,7 @@ def classify_market(
         return ParsedMarketSpec(r_key, r_lbl, r_idx, "first_tower", "prop", False)
     if rt == "total_towers_ou" or (("tru" in f or "tower" in f or "turret" in f) and any(k in f for k in ("tong so", "total", "pha huy", "destroyed", "lon nho"))):
         return ParsedMarketSpec(r_key, r_lbl, r_idx, "total_towers_ou", "prop", True)
-    if rt == "first_inhibitor" or (("nha linh" in f or "inhibitor" in f) and ("dau tien" in f or "first" in f)):
+    if rt == "first_inhibitor" or (("nha linh" in f or "inhibitor" in f or "barrack" in f) and ("dau tien" in f or "first" in f)):
         return ParsedMarketSpec(r_key, r_lbl, r_idx, "first_inhibitor", "prop", False)
     if rt == "total_inhibitors_ou" or (("nha linh" in f or "inhibitor" in f) and any(k in f for k in ("tong so", "total", "pha huy", "destroy", "lon nho"))):
         return ParsedMarketSpec(r_key, r_lbl, r_idx, "total_inhibitors_ou", "prop", True)
@@ -137,7 +155,7 @@ def classify_market(
             return ParsedMarketSpec(r_key, r_lbl, r_idx, "race_to_kills_total_ou", "prop", True, k_val)
         return ParsedMarketSpec(r_key, r_lbl, r_idx, "race_to_kills_winner", "prop", True, k_val)
 
-    if ("thoi gian" in f or "duration" in rt) and "baron" not in f and "baron" not in rt:
+    if ("thoi gian" in f or "duration" in rt) and not any(k in f or k in rt for k in ("baron", "atakhan", "dragon", "drake", "rong")):
         return ParsedMarketSpec(r_key, r_lbl, r_idx, "game_duration_ou", "prop", True)
     if (f == "giet mang dau tien" or rt in {"draw_first_blood", "first_blood"} or "first blood" in f) and "tro cong" not in f and "vi tri" not in f:
         return ParsedMarketSpec(r_key, r_lbl, r_idx, "first_blood", "prop", True)

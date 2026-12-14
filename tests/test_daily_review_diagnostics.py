@@ -53,6 +53,7 @@ async def test_cached_i18n_vi_snapshot_and_unmapped_lol_templates(tmp_path: Path
             if req.url.path == "/v2/i18n":
                 return httpx.Response(200, json={"code": 200, "result": {
                     "Total Kills": "Giết địch tổng số",
+                    " 1st Elemental Dragon Attribute ": "Thuộc tính rồng nguyên tố đầu tiên là",
                     "First Voidgrub Slain": "Sâu Hư Không đầu tiên",
                     "Random Tennis Ace": "Giao bóng ăn điểm",
                 }})
@@ -62,6 +63,7 @@ async def test_cached_i18n_vi_snapshot_and_unmapped_lol_templates(tmp_path: Path
             client = RaybetClient(data_dir=tmp_path, http_client=http, lang="vi_VN")
             fetched = await client.get_i18n()
             assert fetched["First Voidgrub Slain"] == "Sâu Hư Không đầu tiên"
+            assert fetched["1st Elemental Dragon Attribute"] == "Thuộc tính rồng nguyên tố đầu tiên là"
         cached = get_cached_i18n_vi()
         assert cached["First Voidgrub Slain"] == "Sâu Hư Không đầu tiên"
         assert cached is not _LAST_I18N_VI
@@ -76,6 +78,24 @@ async def test_daily_review_meta_radar_settlement_clv_and_discovery(review_clien
     _LAST_I18N_VI.update({
         "Winner": "Đội thắng",
         "Total Kills": "Giết địch tổng số",
+        " 1st Elemental Dragon Attribute ": "Thuộc tính rồng nguyên tố đầu tiên là",
+        "2nd Elemental Dragon Attribute ": "Thuộc tính rồng nguyên tố thứ 2 là",
+        "Abyssal Dragon": "Rồng Hắc Ám",
+        "Dark Dragon": "Rồng Tối",
+        "Destroy First Barrack": "Phá hủy nhà lính đầu tiên",
+        "Destroyed the First Tower (Fight for Side)": "Phá hủy trụ đầu tiên (tranh chấp phe)",
+        "Dragons Slain Handicap": "Điểm chấp số rồng bị giết",
+        "Atakhan's Form": "Hình thái Atakhan",
+        "Atakhan Spawn Location": "Vị trí xuất hiện Atakhan",
+        "Atakhan Slain Time (minutes)": "Thời gian giết Atakhan (phút)",
+        "Elder Dragon Spawned": "Rồng Ngàn Tuổi xuất hiện",
+        "Elder Dragon To Be Slayed": "Rồng Ngàn Tuổi bị giết",
+        "Drake to Be Stolen": "Rồng bị cướp",
+        "Baron Nashor NashorNashorNashor to Be Stolen": "Baron Nashor bị cướp",
+        "First Dragon Slain Time (Minutes)": "Thời gian giết rồng đầu tiên (phút)",
+        "First High Ground Tower Destroy Location": "Vị trí phá hủy trụ nhà lính đầu tiên",
+        "First High GRound Tower Destroy Location": "Vị trí phá hủy trụ nhà lính đầu tiên",
+        "First Inhibitor Destroy Location": "Vị trí phá hủy nhà lính đầu tiên",
         "First Voidgrub Slain": "Sâu Hư Không đầu tiên Bearer secret_i18n_tok",
         "First Pentakill": "Pentakill đầu tiên",
         "Champion Ban Phase": "Giai đoạn cấm tướng",
@@ -123,6 +143,14 @@ async def test_daily_review_meta_radar_settlement_clv_and_discovery(review_clien
             PredictionRecord(signal_id="sig_b2t", match_id="m_cold", market_id="mk_b2t", selection_id="s_b2t", market_type="both_teams_first_2_towers", market_name_vi="Cả hai đội phá hủy 2 trụ đầu tiên", stat_prob=None),
             PredictionRecord(signal_id="sig_b2d", match_id="m_cold", market_id="mk_b2d", selection_id="s_b2d", market_type="both_teams_first_2_dragons", market_name_vi="Cả hai đội giết 2 rồng đầu tiên", stat_prob=None),
             PredictionRecord(signal_id="sig_bher", match_id="m_cold", market_id="mk_bher", selection_id="s_bher", market_type="both_teams_rift_herald", market_name_vi="Cả hai đội giết Sứ giả khe nứt", stat_prob=None),
+            PredictionRecord(signal_id="sig_atkf", match_id="m_cold", market_id="mk_atkf", selection_id="s_atkf", market_type="atakhan_form_rng", market_name_vi="Hình thái Atakhan", stat_prob=None),
+            PredictionRecord(signal_id="sig_atkl", match_id="m_cold", market_id="mk_atkl", selection_id="s_atkl", market_type="atakhan_location_rng", market_name_vi="Vị trí xuất hiện Atakhan", stat_prob=None),
+            PredictionRecord(signal_id="sig_atkt", match_id="m_cold", market_id="mk_atkt", selection_id="s_atkt", market_type="atakhan_slain_time_prop", market_name_vi="Thời gian giết Atakhan (phút)", stat_prob=None),
+            PredictionRecord(signal_id="sig_eld", match_id="m_cold", market_id="mk_eld", selection_id="s_eld", market_type="elder_dragon_prop", market_name_vi="Rồng Ngàn Tuổi xuất hiện", stat_prob=None),
+            PredictionRecord(signal_id="sig_dst", match_id="m_cold", market_id="mk_dst", selection_id="s_dst", market_type="dragon_stolen_prop", market_name_vi="Rồng bị cướp", stat_prob=None),
+            PredictionRecord(signal_id="sig_fdt", match_id="m_cold", market_id="mk_fdt", selection_id="s_fdt", market_type="first_dragon_time_prop", market_name_vi="Thời gian giết rồng đầu tiên (phút)", stat_prob=None),
+            PredictionRecord(signal_id="sig_hgl", match_id="m_cold", market_id="mk_hgl", selection_id="s_hgl", market_type="first_high_ground_tower_location_prop", market_name_vi="Vị trí phá hủy trụ nhà lính đầu tiên", stat_prob=None),
+            PredictionRecord(signal_id="sig_inl", match_id="m_cold", market_id="mk_inl", selection_id="s_inl", market_type="first_inhibitor_location_prop", market_name_vi="Vị trí phá hủy nhà lính đầu tiên", stat_prob=None),
             PredictionRecord(signal_id="sig_fd_side", match_id="m_cold", market_id="mk_fd", selection_id="s_fd", market_type="first_dragon", market_name_vi="Giết rồng đầu tiên", selection_name_vi="Blue Side", stat_prob=None),
             PredictionRecord(signal_id="sig_unk", match_id="m_cold", market_id="mk_unk", selection_id="s_unk", market_type="unknown_prop", market_name_vi="Rồng Ngàn Tuổi", stat_prob=None),
             PredictionRecord(signal_id="sig_ch", match_id="m_out", market_id="mk_ch", selection_id="s_ch", market_type="most_picked_champion", market_name_vi="Tướng chọn nhiều nhất", stat_prob=None),
@@ -144,6 +172,9 @@ async def test_daily_review_meta_radar_settlement_clv_and_discovery(review_clien
     assert {x["market_type"] for x in body["unmodelable_markets_sample"]} == {
         "kills_odd_even", "baron_form_rng", "baron_stolen_prop",
         "both_teams_first_2_towers", "both_teams_first_2_dragons", "both_teams_rift_herald",
+        "atakhan_form_rng", "atakhan_location_rng", "atakhan_slain_time_prop",
+        "elder_dragon_prop", "dragon_stolen_prop", "first_dragon_time_prop",
+        "first_high_ground_tower_location_prop", "first_inhibitor_location_prop",
         "first_dragon", "unknown_prop", "most_picked_champion",
     }
     assert {x["market_type"] for x in body["actionable_unmodeled_markets"]} == {"unknown_prop", "most_picked_champion"}

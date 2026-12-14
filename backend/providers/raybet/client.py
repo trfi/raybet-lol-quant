@@ -218,7 +218,7 @@ class RaybetClient:
         try:
             body = await self._get_game_api("/i18n", params={"lang": target_lang})
             res = body.get("result")
-            mapping = {str(k): str(v) for k, v in res.items()} if isinstance(res, dict) else {}
+            mapping = {str(k).strip(): str(v) for k, v in res.items() if str(k).strip()} if isinstance(res, dict) else {}
         except Exception:
             mapping = {}
         if target_lang == self.lang:

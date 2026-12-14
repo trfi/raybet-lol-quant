@@ -45,15 +45,29 @@ FALLBACK_VI_NAMES: dict[str, str] = {
     "Total Inhibitors Destroy": "Tổng số nhà lính bị phá hủy",
     "Destroy First Tower": "Phá hủy trụ đầu tiên",
     "Destroyed the First Tower": "Phá hủy trụ đầu tiên",
+    "Destroyed the First Tower (Fight for Side)": "Phá hủy trụ đầu tiên (tranh chấp phe)",
     "Destroyed the First Inhibitor": "Phá hủy nhà lính đầu tiên",
+    "Destroy First Barrack": "Phá hủy nhà lính đầu tiên",
+    "Dragons Slain Handicap": "Điểm chấp số rồng bị giết",
     "1st Elemental Dragon Attribute": "Thuộc tính rồng nguyên tố đầu tiên là",
     "First Elemental Dragon Attribute": "Thuộc tính rồng nguyên tố đầu tiên là",
     "2nd Elemental Dragon Attribute": "Thuộc tính rồng nguyên tố thứ 2 là",
     "3rd Elemental Dragon Attribute": "Thuộc tính rồng nguyên tố thứ 3 là",
+    "First Dragon Slain Time (Minutes)": "Thời gian giết rồng đầu tiên (phút)",
+    "Elder Dragon Spawned": "Rồng Ngàn Tuổi xuất hiện",
+    "Elder Dragon To Be Slayed": "Rồng Ngàn Tuổi bị giết",
+    "Drake to Be Stolen": "Rồng bị cướp",
     "First Baron's Form": "Hình thái Baron đầu tiên",
+    "Atakhan's Form": "Hình thái Atakhan",
+    "Atakhan Spawn Location": "Vị trí xuất hiện Atakhan",
+    "Atakhan Slain Time (minutes)": "Thời gian giết Atakhan (phút)",
+    "First High Ground Tower Destroy Location": "Vị trí phá hủy trụ nhà lính đầu tiên",
+    "First High GRound Tower Destroy Location": "Vị trí phá hủy trụ nhà lính đầu tiên",
+    "First Inhibitor Destroy Location": "Vị trí phá hủy nhà lính đầu tiên",
     "Total Members to Gain Hand of Baron Buff upon Slaying the First Baron": "Tổng số người nhận được bùa lợi Baron Nashor đầu tiên",
     "Nexus Destroyed within Baron Buff Duration": "Phá hủy nhà chính khi đang có Buff của Baron",
     "Baron Nashor to Be Stolen": "Baron Nashor bị cướp",
+    "Baron Nashor NashorNashorNashor to Be Stolen": "Baron Nashor bị cướp",
     "Both Team Destroyed First 2 Tower": "Cả hai đội phá hủy 2 trụ đầu tiên",
     "Both Team Killed First 2 Dragon": "Cả hai đội giết 2 rồng đầu tiên",
     "Both Team Kills the Rift Herald": "Cả hai đội giết Sứ giả khe nứt",
@@ -103,17 +117,31 @@ _PROP_MARKET_TYPES: dict[str, str] = {
     "Total Inhibitors Destroy": "total_inhibitors_ou",
     "Destroy First Tower": "first_tower",
     "Destroyed the First Tower": "first_tower",
+    "Destroyed the First Tower (Fight for Side)": "first_tower",
     "Destroyed the First Inhibitor": "first_inhibitor",
+    "Destroy First Barrack": "first_inhibitor",
+    "Dragons Slain Handicap": "dragon_handicap",
     "Duration (Minutes)": "game_duration_ou",
     "Draw First Blood": "first_blood",
     "1st Elemental Dragon Attribute": "dragon_attribute_rng",
     "First Elemental Dragon Attribute": "dragon_attribute_rng",
     "2nd Elemental Dragon Attribute": "dragon_attribute_rng",
     "3rd Elemental Dragon Attribute": "dragon_attribute_rng",
+    "First Dragon Slain Time (Minutes)": "first_dragon_time_prop",
+    "Elder Dragon Spawned": "elder_dragon_prop",
+    "Elder Dragon To Be Slayed": "elder_dragon_prop",
+    "Drake to Be Stolen": "dragon_stolen_prop",
     "First Baron's Form": "baron_form_rng",
+    "Atakhan's Form": "atakhan_form_rng",
+    "Atakhan Spawn Location": "atakhan_location_rng",
+    "Atakhan Slain Time (minutes)": "atakhan_slain_time_prop",
+    "First High Ground Tower Destroy Location": "first_high_ground_tower_location_prop",
+    "First High GRound Tower Destroy Location": "first_high_ground_tower_location_prop",
+    "First Inhibitor Destroy Location": "first_inhibitor_location_prop",
     "Total Members to Gain Hand of Baron Buff upon Slaying the First Baron": "baron_buff_prop",
     "Nexus Destroyed within Baron Buff Duration": "baron_buff_prop",
     "Baron Nashor to Be Stolen": "baron_stolen_prop",
+    "Baron Nashor NashorNashorNashor to Be Stolen": "baron_stolen_prop",
     "Both Team Destroyed First 2 Tower": "both_teams_first_2_towers",
     "Both Team Killed First 2 Dragon": "both_teams_first_2_dragons",
     "Both Team Kills the Rift Herald": "both_teams_rift_herald",
@@ -141,6 +169,7 @@ _PROP_MARKET_TYPES: dict[str, str] = {
     "Đội vô địch giải đấu": "outright_winner",
     "Đội vô địch chung cuộc": "outright_winner",
 }
+_PROP_MARKET_TYPES_LOWER: dict[str, str] = {k.strip().lower(): v for k, v in _PROP_MARKET_TYPES.items()}
 
 
 def parse_raybet_time(raw: str | None) -> datetime | None:
@@ -234,6 +263,8 @@ def resolve_market_type_and_category(en_template: str, round_key: str, tag: str)
         return _PROP_MARKET_TYPES[en], "prop"
 
     low = en.lower()
+    if low in _PROP_MARKET_TYPES_LOWER:
+        return _PROP_MARKET_TYPES_LOWER[low], "prop"
     if ("most picked" in low and "champion" in low) or ("tướng" in low and "chọn nhiều nhất" in low):
         return "most_picked_champion", "prop"
     if ("most banned" in low and "champion" in low) or ("tướng" in low and "cấm nhiều nhất" in low):
