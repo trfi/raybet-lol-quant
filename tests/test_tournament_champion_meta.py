@@ -258,3 +258,146 @@ async def test_leaguepedia_canonical_tournament_fallback_and_pool_depth_discrimi
     assert 0.45 < d5 < 0.65
     assert 0.78 < d12 < 0.95
     assert (d12 - d5) > 0.25
+
+
+def test_stale_team_history_decays_reliability_and_caps_in_tournament_games() -> None:
+    from datetime import timedelta
+
+    now = datetime(2026, 12, 14, 12, 0, tzinfo=timezone.utc)
+    res_kanji = EntityResolutionResult(
+        raw_name="Kanji Esports AKA",
+        canonical_name="Kanji Esports",
+        leaguepedia_page="Kanji Esports",
+        leaguepedia_aliases=["Kanji Esports", "Kanji Esports AKA"],
+        confidence=0.94,
+        method="fuzzy_trigram",
+        is_low_data=False,
+    )
+    res_active = EntityResolutionResult(
+        raw_name="BvP",
+        canonical_name="BvP",
+        leaguepedia_page="BvP",
+        leaguepedia_aliases=["BvP"],
+        confidence=0.95,
+        method="exact_alias",
+        is_low_data=False,
+    )
+
+    # 1. Regression for match 38486947: 28 games from 396 days ago (>180d & >90d)
+    stale_dt = (now - timedelta(days=396)).strftime("%Y-%m-%d %H:%M:%S")
+    stale_games_a = [
+        _g(
+            f"STALE_{i}",
+            tournament="PRM 2nd Division 2025 Fall Relegation",
+            league="PRM",
+            tier=2,
+            date_utc=stale_dt,
+            patch="15.20",
+            blue_team="Kanji Esports",
+            red_team=f"Opp{i}",
+        )
+        for i in range(28)
+    ]
+    recent_games_b = [
+        _g(
+            f"ACT_{i}",
+            tournament="PRM 2nd Division 2026 Fall Relegation",
+            league="PRM",
+            tier=2,
+            date_utc=(now - timedelta(days=2 + (i % 10))).strftime("%Y-%m-%d %H:%M:%S"),
+            patch="26.23",
+            blue_team="BvP",
+            red_team=f"Rival{i}",
+        )
+        for i in range(18)
+    ]
+    tourn_games = recent_games_b[:4]
+    ctx_stale = build_match_historical_context(
+        match_id="38486947",
+        tournament="Prime League 2nd Division Fall Relegation",
+        bo_format="BO3",
+        res_a=res_kanji,
+        res_b=res_active,
+        games_a=stale_games_a,
+        games_b=recent_games_b,
+        players_a=[],
+        players_b=[],
+        tournament_games=tourn_games,
+        canonical_tournament="PRM 2nd Division 2026 Fall Relegation",
+        now=now,
+    )
+    assert ctx_stale.team_a.games_played == 28
+    assert ctx_stale.team_a.rest_hours is not None and ctx_stale.team_a.rest_hours > 9000.0
+    assert ctx_stale.team_a.in_tournament_games == 0
+    assert ctx_stale.team_a.effective_sample_size <= 0.1
+    assert ctx_stale.data_reliability <= 0.20
+    assert ctx_stale.data_reliability_label == "low"
+    assert ctx_stale.is_low_data_warning is True
+    assert any("180 ngày" in w for w in ctx_stale.warnings)
+
+    # 2. Mid-stale window (120 days: > 90d/2160h, <= 180d): in_tournament_games counts, but reliability capped < 0.40
+    mid_stale_dt = (now - timedelta(days=120)).strftime("%Y-%m-%d %H:%M:%S")
+    mid_games_a = [
+        _g(
+            f"MID_{i}",
+            tournament="PRM 2nd Division 2026 Summer",
+            league="PRM",
+            tier=2,
+            date_utc=mid_stale_dt,
+            patch="26.20",
+            blue_team="Kanji Esports",
+            red_team=f"Opp{i}",
+        )
+        for i in range(20)
+    ]
+    ctx_mid = build_match_historical_context(
+        match_id="m_mid_stale",
+        tournament="Prime League 2nd Division Fall Relegation",
+        bo_format="BO3",
+        res_a=res_kanji,
+        res_b=res_active,
+        games_a=mid_games_a,
+        games_b=recent_games_b,
+        players_a=[],
+        players_b=[],
+        tournament_games=tourn_games,
+        canonical_tournament="PRM 2nd Division 2026 Summer",
+        now=now,
+    )
+    assert ctx_mid.team_a.in_tournament_games == 20
+    assert ctx_mid.data_reliability <= 0.35
+    assert ctx_mid.is_low_data_warning is True
+    assert any("90 ngày" in w for w in ctx_mid.warnings)
+
+    # 3. Both teams active recently -> high reliability & recent in_tournament_games preserved
+    recent_games_a = [
+        _g(
+            f"ACTA_{i}",
+            tournament="PRM 2nd Division 2026 Fall Relegation",
+            league="PRM",
+            tier=2,
+            date_utc=(now - timedelta(days=2 + (i % 10))).strftime("%Y-%m-%d %H:%M:%S"),
+            patch="26.23",
+            blue_team="Kanji Esports",
+            red_team=f"RivalA{i}",
+        )
+        for i in range(18)
+    ]
+    ctx_fresh = build_match_historical_context(
+        match_id="m_fresh",
+        tournament="Prime League 2nd Division Fall Relegation",
+        bo_format="BO3",
+        res_a=res_kanji,
+        res_b=res_active,
+        games_a=recent_games_a,
+        games_b=recent_games_b,
+        players_a=[],
+        players_b=[],
+        tournament_games=tourn_games,
+        canonical_tournament="PRM 2nd Division 2026 Fall Relegation",
+        now=now,
+    )
+    assert ctx_fresh.team_a.in_tournament_games == 18
+    assert ctx_fresh.team_a.effective_sample_size > 14.0
+    assert ctx_fresh.data_reliability >= 0.72
+    assert ctx_fresh.data_reliability_label == "high"

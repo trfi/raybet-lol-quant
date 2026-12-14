@@ -317,8 +317,14 @@ class TeamEntityResolver:
         except Exception:
             redirects = []
 
-        redirect_pages = [str(r.get("PageName") or "").strip() for r in redirects if str(r.get("PageName") or "").strip()]
-        dir_patterns = list(dict.fromkeys([*search_patterns, *redirect_pages]))[:8]
+        exact_redirect_pages = [
+            str(r.get("PageName") or "").strip()
+            for r in redirects
+            if str(r.get("PageName") or "").strip()
+            and any(normalize_name(str(r.get(col) or "")) == raw_norm for col in ("PageName", "AllName", "OtherName"))
+        ]
+        other_redirect_pages = [str(r.get("PageName") or "").strip() for r in redirects if str(r.get("PageName") or "").strip()]
+        dir_patterns = list(dict.fromkeys([*search_patterns, *exact_redirect_pages, *other_redirect_pages]))[:8]
         dir_rows: list[dict[str, Any]] = []
         try:
             dir_rows = await self.leaguepedia.search_teams_directory(dir_patterns)

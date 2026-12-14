@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+from datetime import datetime
 import re
 import time
 from pathlib import Path
@@ -158,6 +159,7 @@ class LolStatsService:
         bo_format: str = "BO3",
         match_id: str = "",
         force_refresh: bool = False,
+        now: datetime | None = None,
     ) -> MatchHistoricalContext:
         if str(bo_format).strip().upper() == "OUTRIGHT":
             tourn_query = tournament or team_a
@@ -201,6 +203,7 @@ class LolStatsService:
                 players_b=[],
                 sources_used=sources_used,
                 tournament_games=tourn_games,
+                now=now,
             )
 
         tourn_hint: list[str] = []
@@ -316,6 +319,7 @@ class LolStatsService:
             sources_used=sources_used,
             tournament_games=tourn_games,
             canonical_tournament=canonical_tournament,
+            now=now,
         )
 
     async def _fetch_gol_safe(self, res: EntityResolutionResult) -> GolTeamSummary | None:

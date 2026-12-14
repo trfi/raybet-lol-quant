@@ -200,6 +200,7 @@ class TeamAggregateStats(BaseModel):
     patch_version: str = ""
     patch_games_count: int = 0
     in_tournament_games: int = 0
+    effective_sample_size: float = 0.0
     region_code: str = ""
     region_elo_offset: float = 0.0
     champion_pool_depth: float = 0.5
@@ -287,6 +288,7 @@ class MatchHistoricalContext(BaseModel):
             "patch_version": team.patch_version,
             "patch_games_count": team.patch_games_count,
             "in_tournament_games": team.in_tournament_games,
+            "effective_sample_size": round(team.effective_sample_size, 2),
             "region_code": team.region_code,
             "region_elo_offset": round(team.region_elo_offset, 1),
             "champion_pool_depth": round(team.champion_pool_depth, 3),

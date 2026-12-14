@@ -332,3 +332,25 @@ async def test_entity_resolver_blocks_disbanded_or_foreign_short_tags_and_strips
     # 4. Kanji Esports AKA strips "aka" and resolves to Kanji Esports even without tournament_teams_hint
     kanji_res = await res_disbanded.resolve_team("Kanji Esports AKA", tournament=prm)
     assert kanji_res.canonical_name == "Kanji Esports" and kanji_res.leaguepedia_page == "Kanji Esports" and kanji_res.confidence >= 0.90
+
+    # 5. Exact TeamRedirects match beyond top-8 LIKE hits still triggers Teams directory disbanded/foreign check
+    class _CrowdedRedirectsLeaguepedia(_Match38486291Leaguepedia):
+        async def search_team_redirects(self, patterns):
+            noise = [{"AllName": f"BvP Clone {i}", "OtherName": "", "PageName": f"BvP Clone {i}"} for i in range(10)]
+            return [*noise, {"AllName": "BvP", "OtherName": "BvP", "PageName": "Bilibili Vici Phoenix"}]
+
+        async def search_teams_directory(self, patterns):
+            rows = await super().search_teams_directory(patterns)
+            if any("bilibili vici phoenix" in p.lower() for p in patterns):
+                rows.append({
+                    "Name": "Bilibili Vici Phoenix",
+                    "Short": "BvP",
+                    "OverviewPage": "Bilibili Vici Phoenix",
+                    "Region": "China",
+                    "IsDisbanded": "Yes",
+                })
+            return rows
+
+    res_crowded = TeamEntityResolver(_CrowdedRedirectsLeaguepedia(http), _StubGolGG(http), oe)
+    bvp_res = await res_crowded.resolve_team("BvP", tournament=prm, tournament_teams_hint=["Kanji Esports"])
+    assert bvp_res.method == "unresolved" and bvp_res.leaguepedia_page is None

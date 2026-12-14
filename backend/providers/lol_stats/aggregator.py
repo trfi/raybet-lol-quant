@@ -30,6 +30,7 @@ from .region_priors import (
     is_marquee_brand,
 )
 from .tournament_meta import (
+    _is_recent_game,
     build_tournament_meta_snapshot,
     compute_patch_decay_weight,
     parse_utc,
@@ -131,7 +132,7 @@ def aggregate_team_stats(
     canonical_tournament: str = "",
     is_showmatch: bool = False,
 ) -> TeamAggregateStats:
-    ref_now = now or datetime.now(timezone.utc)
+    ref_now = (now if now.tzinfo else now.replace(tzinfo=timezone.utc)) if now is not None else datetime.now(timezone.utc)
     aliases = list(dict.fromkeys([resolution.canonical_name, resolution.raw_name, *resolution.leaguepedia_aliases]))
     games = _dedupe_games(
         [g for g in raw_games if _matches_alias(g.blue_team, aliases) or _matches_alias(g.red_team, aliases)]
@@ -156,6 +157,7 @@ def aggregate_team_stats(
             team_name=resolution.raw_name,
             resolved_name=resolution.canonical_name,
             games_played=gol_summary.games_played,
+            effective_sample_size=round(float(gol_summary.games_played), 2),
             decayed_win_rate=p,
             win_rate_last_10=p,
             blue_side_wr=min(0.95, p + 0.03),
@@ -191,8 +193,11 @@ def aggregate_team_stats(
     in_tournament_games = sum(
         1
         for g in games
-        if _matches_tournament(g.tournament, tournament_name)
-        or (canonical_tournament and _matches_tournament(g.tournament, canonical_tournament))
+        if _is_recent_game(g, ref_now, 180.0)
+        and (
+            _matches_tournament(g.tournament, tournament_name)
+            or (canonical_tournament and _matches_tournament(g.tournament, canonical_tournament))
+        )
     )
 
     wins: list[float] = []
@@ -274,6 +279,7 @@ def aggregate_team_stats(
 
     decayed_wr, _ = _weighted_mean_std(wins, weights, 0.5, 0.2)
     n = len(games)
+    effective_sample_size = round(max(0.01, sum(weights)), 2) if n > 0 else 0.0
     shrunk_wr = (decayed_wr * n + 0.5 * 6.0) / (n + 6.0) if n > 0 else 0.5
     last10 = float(np.mean(wins[:10])) if wins else 0.5
     blue_wr = float(np.mean(blue_wins)) if blue_wins else min(0.95, shrunk_wr + 0.025)
@@ -404,6 +410,7 @@ def aggregate_team_stats(
         patch_version=resolved_patch,
         patch_games_count=patch_games_count,
         in_tournament_games=in_tournament_games,
+        effective_sample_size=effective_sample_size,
         region_code=region_code,
         region_elo_offset=region_offset,
         champion_pool_depth=champ_metrics["champion_pool_depth"],
@@ -740,12 +747,26 @@ def build_match_historical_context(
             )
     else:
         min_sample = min(sample_a, sample_b)
-        sample_factor = min(1.0, min_sample / 15.0)
+        min_eff_sample = min(stats_a.effective_sample_size, stats_b.effective_sample_size)
+        sample_factor = min(1.0, min_eff_sample / 15.0)
         conf_factor = min(res_a.confidence, res_b.confidence)
         reliability = round(max(0.05, min(0.98, 0.70 * sample_factor + 0.30 * conf_factor)), 3)
         if is_showmatch:
             reliability = min(reliability, 0.58)
         for res_team, team_stats in ((res_a, stats_a), (res_b, stats_b)):
+            if team_stats.rest_hours is not None and team_stats.rest_hours > 2160.0:
+                days_stale = team_stats.rest_hours / 24.0
+                if team_stats.rest_hours > 4320.0:
+                    reliability = round(min(reliability, 0.20), 3)
+                    warnings.append(
+                        f"{res_team.raw_name}: Không có dữ liệu thi đấu trong {days_stale:.0f} ngày gần đây (>180 ngày), hạ mạnh độ tin cậy mô hình."
+                    )
+                else:
+                    stale_cap = round(0.38 - 0.18 * ((team_stats.rest_hours - 2160.0) / 2160.0), 3)
+                    reliability = round(min(reliability, stale_cap), 3)
+                    warnings.append(
+                        f"{res_team.raw_name}: Thiếu dữ liệu thi đấu gần đây (nghỉ {days_stale:.0f} ngày > 90 ngày), giảm độ tin cậy mô hình."
+                    )
             if team_stats.roster_continuity < 0.70:
                 mult = max(0.55, 0.55 + 0.45 * (team_stats.roster_continuity / 0.70))
                 reliability = round(max(0.05, reliability * mult), 3)
