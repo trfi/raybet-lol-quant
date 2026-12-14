@@ -7,7 +7,7 @@ import time
 from pathlib import Path
 from typing import Any
 
-from .aggregator import _matches_alias, _matches_tournament, build_match_historical_context
+from .aggregator import _matches_alias, _matches_tournament, attach_players_to_games, build_match_historical_context
 from .cache import DiskCache, RateLimitedHttpClient
 from .entity_resolver import LLMDisambiguator, TeamEntityResolver, is_showmatch_tournament
 from .tournament_meta import parse_utc
@@ -33,6 +33,53 @@ _TOURN_STOPWORDS = frozenset({
 _INTL_TAGS = frozenset({"worlds", "world", "msi"})
 _REGIONAL_TAGS = frozenset({"lck", "lpl", "lec", "lcs", "lta", "pcs", "vcs", "cblol", "lla", "prm", "prime", "lfl", "nlc"})
 _BO_STRIP_RE = re.compile(r"/\s*(BO\d|OUTRIGHT)\b.*$", re.I)
+
+_OE_LEAGUE_MAP_RULES: tuple[tuple[re.Pattern[str], list[str]], ...] = (
+    (re.compile(r"\blck\s*(?:challengers|cl\b|academy)|\blckc\b", re.I), ["LCKC"]),
+    (re.compile(r"\bldl\b", re.I), ["LDL"]),
+    (re.compile(r"demacia\s*cup|\bdcup\b", re.I), ["DCup"]),
+    (re.compile(r"kespa\s*cup", re.I), ["KeSPA Cup"]),
+    (re.compile(r"\bnacl\b|north\s+american?\s+challengers", re.I), ["NACL"]),
+    (re.compile(r"cblol\s+academy|\bcblola\b", re.I), ["CBLOLA"]),
+    (re.compile(r"prime\s+league|\bprmp?\b", re.I), ["PRM", "PRMP"]),
+    (re.compile(r"(?:emea|eu)\s+masters|\bem\b", re.I), ["EM"]),
+    (re.compile(r"\blfl\b.*(?:div(?:ision)?\s*2)|\blfl2\b", re.I), ["LFL2"]),
+    (re.compile(r"\blfl\b", re.I), ["LFL"]),
+    (re.compile(r"\bnlc\b", re.I), ["NLC"]),
+    (re.compile(r"superliga|\blvp\b", re.I), ["SL"]),
+    (re.compile(r"ultraliga", re.I), ["UL"]),
+    (re.compile(r"\btcl\b|turkish\s+championship", re.I), ["TCL"]),
+    (re.compile(r"arabian\s+league", re.I), ["AL"]),
+    (re.compile(r"hitpoint", re.I), ["HPM"]),
+    (re.compile(r"\blit\b", re.I), ["LIT"]),
+    (re.compile(r"\blplol\b", re.I), ["LPLOL"]),
+    (re.compile(r"\bpcs\b|pacific\s+championship", re.I), ["PCS"]),
+    (re.compile(r"\bvcs\b|vietnam\s+championship", re.I), ["VCS"]),
+    (re.compile(r"\bljl\b|japan\s+league", re.I), ["LJL"]),
+    (re.compile(r"worlds|world\s+championship|\bwlds\b", re.I), ["WLDs"]),
+    (re.compile(r"\bmsi\b|mid[\s\-]?season\s+invitational", re.I), ["MSI"]),
+    (re.compile(r"first\s+stand|\bfst\b", re.I), ["FST"]),
+    (re.compile(r"esports\s+world\s+cup|\bewc\b", re.I), ["EWC"]),
+    (re.compile(r"\blta\s*(?:north|\bn\b)", re.I), ["LTA N", "LTA"]),
+    (re.compile(r"\blta\s*(?:south|\bs\b)", re.I), ["LTA S", "LTA"]),
+    (re.compile(r"\blta\b", re.I), ["LTA", "LTA N", "LTA S"]),
+    (re.compile(r"\blck\b|champions\s+korea", re.I), ["LCK"]),
+    (re.compile(r"\blpl\b|lol\s+pro\s+league", re.I), ["LPL"]),
+    (re.compile(r"\blec\b|emea\s+championship", re.I), ["LEC"]),
+    (re.compile(r"\blcs\b|championship\s+series", re.I), ["LCS"]),
+    (re.compile(r"\bcblol\b", re.I), ["CBLOL"]),
+    (re.compile(r"\blcp\b", re.I), ["LCP"]),
+)
+
+
+def map_tournament_to_oe_leagues(tournament: str) -> list[str]:
+    clean = _BO_STRIP_RE.sub("", tournament or "").strip()
+    if not clean or is_showmatch_tournament(clean):
+        return []
+    for pat, codes in _OE_LEAGUE_MAP_RULES:
+        if pat.search(clean):
+            return list(codes)
+    return []
 
 
 def _tournament_tokens(name: str) -> set[str]:
@@ -128,13 +175,22 @@ class LolStatsService:
         cache_db_path: Path | str | None = None,
         oe_csv_dir: Path | str | None = None,
         llm_disambiguator: LLMDisambiguator | None = None,
+        oe_api_url: str = "",
+        oe_api_key: str = "",
+        oe_api_timeout_sec: float = 2.5,
     ) -> None:
         self.cache = DiskCache(cache_db_path)
         self.http = RateLimitedHttpClient(cache=self.cache, proxy_url=proxy_url)
         self.leaguepedia = LeaguepediaClient(self.http)
         self.golgg = GolGGClient(self.http)
         self.lolesports = LoLEsportsClient(self.http)
-        self.oe_source = OraclesElixirSource(self.http, csv_dir=oe_csv_dir)
+        self.oe_source = OraclesElixirSource(
+            self.http,
+            csv_dir=oe_csv_dir,
+            oe_api_url=oe_api_url,
+            oe_api_key=oe_api_key,
+            oe_api_timeout_sec=oe_api_timeout_sec,
+        )
         self.liquipedia = LiquipediaClient(self.http)
         self.resolver = TeamEntityResolver(
             leaguepedia=self.leaguepedia,
@@ -147,8 +203,44 @@ class LolStatsService:
     def set_proxy_url(self, proxy_url: str | None) -> None:
         self.http.proxy_url = proxy_url or None
 
+    def configure_oe_api(
+        self,
+        *,
+        oe_api_url: str = "",
+        oe_api_key: str = "",
+        oe_api_timeout_sec: float = 2.5,
+    ) -> None:
+        self.oe_source.configure_api(
+            oe_api_url=oe_api_url,
+            oe_api_key=oe_api_key,
+            oe_api_timeout_sec=oe_api_timeout_sec,
+        )
+
+    async def aclose(self) -> None:
+        await self.oe_source.aclose()
+
     def set_llm_disambiguator(self, llm_disambiguator: LLMDisambiguator | None) -> None:
         self.resolver.llm_disambiguator = llm_disambiguator
+
+    @staticmethod
+    def _supplement_tournament_games(
+        lp_tourn_games: list[GameRecord],
+        oe_tourn_games: list[GameRecord],
+        target_tournament: str,
+    ) -> list[GameRecord]:
+        if not oe_tourn_games:
+            return lp_tourn_games
+        matched_oe = (
+            [g for g in oe_tourn_games if _matches_tournament(g.tournament, target_tournament)]
+            if target_tournament
+            else []
+        )
+        candidate_oe = matched_oe or oe_tourn_games
+        if not lp_tourn_games:
+            return list(candidate_oe)
+        if any(not (g.blue_bans or g.red_bans) for g in lp_tourn_games):
+            return list(lp_tourn_games) + list(candidate_oe)
+        return lp_tourn_games
 
     async def get_match_context(
         self,
@@ -164,6 +256,7 @@ class LolStatsService:
         if str(bo_format).strip().upper() == "OUTRIGHT":
             tourn_query = tournament or team_a
             showmatch = is_showmatch_tournament(tourn_query)
+            league_codes = map_tournament_to_oe_leagues(tourn_query)
             sources_used: list[str] = []
             tourn_games: list[GameRecord] = []
             if tourn_query:
@@ -175,6 +268,22 @@ class LolStatsService:
                         sources_used.append("leaguepedia")
                 except Exception:
                     tourn_games = []
+
+            oe_bundle = await self.oe_source.fetch_match_bundle(
+                team_a_aliases=[],
+                team_b_aliases=[],
+                league_codes=league_codes or None,
+                include_players=False,
+                include_tournament_games=bool(league_codes),
+                include_patch_priors=True,
+                tournament_limit=160,
+            )
+            oe_tourn_games = oe_bundle["tournament_games"]
+            oe_priors = oe_bundle["patch_champion_priors"]
+            tourn_games = self._supplement_tournament_games(tourn_games, oe_tourn_games, tourn_query)
+            if oe_bundle["available"] and (oe_tourn_games or oe_priors):
+                sources_used.append("oracles_elixir")
+
             res_a = EntityResolutionResult(
                 raw_name=team_a or tourn_query,
                 canonical_name=team_a or tourn_query,
@@ -203,13 +312,19 @@ class LolStatsService:
                 players_b=[],
                 sources_used=sources_used,
                 tournament_games=tourn_games,
+                oe_patch_prior_counts=oe_priors,
                 now=now,
             )
+
+        if self.oe_source.needs_teams_refresh():
+            try:
+                await self.oe_source.refresh_known_teams_cache()
+            except Exception:
+                pass
 
         tourn_hint: list[str] = []
         if tournament:
             keyword = tournament.split("/")[0].strip()
-            # Keep meaningful prefix for Cargo LIKE query (e.g. "Caster" or "Prime League")
             is_prime_league = "prime league" in keyword.lower()
             if "caster" in keyword.lower():
                 keyword = "Caster"
@@ -228,6 +343,32 @@ class LolStatsService:
             self.resolver.resolve_team(team_b, tournament=tournament, tournament_teams_hint=tourn_hint),
         )
 
+        aliases_a = list(
+            dict.fromkeys(
+                n
+                for n in (
+                    res_a.canonical_name,
+                    res_a.raw_name,
+                    res_a.leaguepedia_page,
+                    res_a.gol_team_name,
+                    *res_a.leaguepedia_aliases,
+                )
+                if n
+            )
+        )
+        aliases_b = list(
+            dict.fromkeys(
+                n
+                for n in (
+                    res_b.canonical_name,
+                    res_b.raw_name,
+                    res_b.leaguepedia_page,
+                    res_b.gol_team_name,
+                    *res_b.leaguepedia_aliases,
+                )
+                if n
+            )
+        )
         query_names = list(
             dict.fromkeys(
                 n
@@ -242,62 +383,86 @@ class LolStatsService:
                 if n
             )
         )
+        league_codes = map_tournament_to_oe_leagues(tournament)
 
         sources_used: list[str] = []
         lp_games: list[GameRecord] = []
         lp_players: list[PlayerGameStat] = []
         tourn_games: list[GameRecord] = []
 
-        try:
-            lp_games = await self.leaguepedia.fetch_games_for_teams(
-                query_names, limit=120, force_refresh=force_refresh
-            )
-            if lp_games:
-                sources_used.append("leaguepedia")
-        except Exception:
-            lp_games = []
-
-        try:
-            lp_players = await self.leaguepedia.fetch_players_for_teams(
-                query_names, limit=300, force_refresh=force_refresh
-            )
-        except Exception:
-            lp_players = []
-
-        canonical_tournament = ""
-        if tournament:
+        async def _safe_lp_games() -> list[GameRecord]:
             try:
-                tourn_games = await self.leaguepedia.fetch_tournament_games(
-                    tournament, limit=160, force_refresh=force_refresh
-                )
+                return await self.leaguepedia.fetch_games_for_teams(query_names, limit=120, force_refresh=force_refresh)
             except Exception:
-                tourn_games = []
-            if not tourn_games and lp_games:
-                aliases_a = list(dict.fromkeys([res_a.canonical_name, res_a.raw_name, *res_a.leaguepedia_aliases]))
-                aliases_b = list(dict.fromkeys([res_b.canonical_name, res_b.raw_name, *res_b.leaguepedia_aliases]))
-                inferred = infer_canonical_tournament(tournament, lp_games, aliases_a, aliases_b)
-                if inferred:
-                    canonical_tournament = inferred
-                    try:
-                        tourn_games = await self.leaguepedia.fetch_tournament_games(
-                            inferred, limit=160, force_refresh=force_refresh
-                        )
-                    except Exception:
-                        tourn_games = []
-                    if not tourn_games:
-                        tourn_games = [g for g in lp_games if _matches_tournament(g.tournament, inferred)]
-            if tourn_games and "leaguepedia" not in sources_used:
-                sources_used.append("leaguepedia")
+                return []
 
-        oe_games_a = self.oe_source.get_games_for_team(res_a.canonical_name) or self.oe_source.get_games_for_team(res_a.raw_name)
-        oe_games_b = self.oe_source.get_games_for_team(res_b.canonical_name) or self.oe_source.get_games_for_team(res_b.raw_name)
-        if oe_games_a or oe_games_b:
-            sources_used.append("oracles_elixir")
+        async def _safe_lp_players() -> list[PlayerGameStat]:
+            try:
+                return await self.leaguepedia.fetch_players_for_teams(query_names, limit=300, force_refresh=force_refresh)
+            except Exception:
+                return []
 
-        gol_a, gol_b = await asyncio.gather(
+        async def _safe_lp_tourn() -> list[GameRecord]:
+            if not tournament:
+                return []
+            try:
+                return await self.leaguepedia.fetch_tournament_games(tournament, limit=160, force_refresh=force_refresh)
+            except Exception:
+                return []
+
+        lp_games, lp_players, tourn_games, oe_bundle, gol_a, gol_b = await asyncio.gather(
+            _safe_lp_games(),
+            _safe_lp_players(),
+            _safe_lp_tourn(),
+            self.oe_source.fetch_match_bundle(
+                team_a_aliases=aliases_a,
+                team_b_aliases=aliases_b,
+                league_codes=league_codes or None,
+                include_players=True,
+                include_tournament_games=bool(league_codes),
+                include_patch_priors=True,
+                limit_per_team=60,
+                tournament_limit=160,
+            ),
             self._fetch_gol_safe(res_a),
             self._fetch_gol_safe(res_b),
         )
+
+        if lp_games:
+            lp_games = attach_players_to_games(lp_games, lp_players)
+            sources_used.append("leaguepedia")
+
+        oe_games_a: list[GameRecord] = oe_bundle["team_a_games"]
+        oe_games_b: list[GameRecord] = oe_bundle["team_b_games"]
+        oe_tourn_games: list[GameRecord] = oe_bundle["tournament_games"]
+        oe_priors = oe_bundle["patch_champion_priors"]
+
+        combined_for_infer = lp_games + oe_games_a + oe_games_b
+        canonical_tournament = ""
+        if tournament:
+            if not tourn_games and combined_for_infer:
+                inferred = infer_canonical_tournament(tournament, combined_for_infer, aliases_a, aliases_b)
+                if inferred:
+                    canonical_tournament = inferred
+                    if lp_games:
+                        try:
+                            tourn_games = await self.leaguepedia.fetch_tournament_games(
+                                inferred, limit=160, force_refresh=force_refresh
+                            )
+                        except Exception:
+                            tourn_games = []
+                    if not tourn_games:
+                        tourn_games = [g for g in combined_for_infer if _matches_tournament(g.tournament, inferred)]
+            if tourn_games and any(g.source == "leaguepedia" for g in tourn_games) and "leaguepedia" not in sources_used:
+                sources_used.append("leaguepedia")
+            tourn_games = self._supplement_tournament_games(
+                tourn_games,
+                oe_tourn_games,
+                canonical_tournament or tournament,
+            )
+
+        if oe_bundle["available"] and (oe_games_a or oe_games_b or oe_tourn_games or oe_priors):
+            sources_used.append("oracles_elixir")
         if gol_a or gol_b:
             sources_used.append("golgg")
 
@@ -319,6 +484,7 @@ class LolStatsService:
             sources_used=sources_used,
             tournament_games=tourn_games,
             canonical_tournament=canonical_tournament,
+            oe_patch_prior_counts=oe_priors,
             now=now,
         )
 
@@ -330,17 +496,22 @@ class LolStatsService:
         except Exception:
             return None
 
-    async def get_historical_games_for_backtest(self, limit: int = 80) -> list[GameRecord]:
-        """Fetch recent finished matches from local OE CSVs + Leaguepedia for calibration backtesting."""
-        self.oe_source.load_local_csvs()
-        oe_games: list[GameRecord] = []
-        for team_games in self.oe_source._team_index.values():
-            oe_games.extend(team_games)
+    async def get_historical_games_for_backtest(
+        self,
+        limit: int = 80,
+        *,
+        leagues: list[str] | None = None,
+    ) -> list[GameRecord]:
+        oe_games = await self.oe_source.iter_all_games(
+            limit=limit,
+            leagues=leagues,
+            include_players=False,
+        )
         deduped: dict[str, GameRecord] = {g.game_id: g for g in oe_games}
 
         if len(deduped) < limit:
             try:
-                lp_recent = await self.leaguepedia.fetch_recent_games(limit=limit)
+                lp_recent = await self.leaguepedia.fetch_recent_games(limit=min(limit, 500))
                 for g in lp_recent:
                     deduped.setdefault(g.game_id, g)
             except Exception:
@@ -415,15 +586,26 @@ class LolStatsService:
             riot_ok = False
             riot_err = self._format_source_error(exc)
 
-        self.oe_source.load_local_csvs()
+        oe_health = await self.oe_source.check_api_health()
+        oe_ok = bool(oe_health.get("ok"))
+        oe_configured = bool(oe_health.get("configured"))
+        oe_label = str(oe_health.get("label") or self.oe_source.last_status)
         latency_ms = int((time.monotonic() - t0) * 1000)
 
-        if lp_ok and (gol_ok or riot_ok):
-            status = "healthy"
-        elif lp_ok or gol_ok or riot_ok:
-            status = "degraded"
+        if oe_configured:
+            if oe_ok and (lp_ok or gol_ok or riot_ok):
+                status = "healthy"
+            elif lp_ok or gol_ok or riot_ok or oe_ok:
+                status = "degraded"
+            else:
+                status = "offline"
         else:
-            status = "offline"
+            if (lp_ok and (gol_ok or riot_ok or oe_ok)) or (oe_ok and (gol_ok or riot_ok)):
+                status = "healthy"
+            elif lp_ok or gol_ok or riot_ok or oe_ok:
+                status = "degraded"
+            else:
+                status = "offline"
 
         lp_lbl = "OK" if lp_ok else f"ERR({lp_err or 'unknown'})"
         gol_lbl = "OK" if gol_ok else f"ERR({gol_err or 'unknown'})"
@@ -435,12 +617,12 @@ class LolStatsService:
                 "leaguepedia": "ok" if lp_ok else f"error:{lp_err or 'unknown'}",
                 "golgg": "ok" if gol_ok else f"error:{gol_err or 'unknown'}",
                 "lolesports": "ok" if riot_ok else f"error:{riot_err or 'unknown'}",
-                "oracles_elixir": self.oe_source.last_status,
+                "oracles_elixir": oe_label,
             },
             "message": (
                 f"Leaguepedia={lp_lbl}, "
                 f"Gol.gg={gol_lbl}, "
                 f"LoLEsports={riot_lbl}, "
-                f"OE={self.oe_source.last_status}"
+                f"OE={oe_label}"
             ),
         }

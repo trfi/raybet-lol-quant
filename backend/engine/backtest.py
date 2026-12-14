@@ -135,11 +135,17 @@ async def run_walk_forward_backtest(
 
 async def _load_provider_games(limit: int) -> list[Any]:
     try:
-        mod = importlib.import_module("backend.providers.lol_stats")
-        if (svc_cls := getattr(mod, "LolStatsService", None)) is not None:
-            if (fn := getattr(svc_cls(), "get_historical_games_for_backtest", None)) is not None:
-                res = fn(limit=max(40, limit))
-                return list(await res if inspect.isawaitable(res) else res)
+        adapters_mod = importlib.import_module("backend.scheduler.adapters")
+        get_svc = getattr(adapters_mod, "get_lol_stats_service", None)
+        svc = get_svc() if callable(get_svc) else None
+        if svc is None:
+            mod = importlib.import_module("backend.providers.lol_stats")
+            if (svc_cls := getattr(mod, "LolStatsService", None)) is not None:
+                svc = svc_cls()
+        if svc is not None and (fn := getattr(svc, "get_historical_games_for_backtest", None)) is not None:
+            target_limit = max(40, int(limit)) if limit > 0 else 200
+            res = fn(limit=target_limit)
+            return list(await res if inspect.isawaitable(res) else res)
     except Exception:
         pass
     return []

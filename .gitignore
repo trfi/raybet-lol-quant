@@ -28,6 +28,11 @@ frontend/node_modules/
 frontend/dist/
 frontend/.vite/
 
+# Rust oe-api build & local runtime data
+oe-api/target/
+oe-api/.data/
+oe-api/.env
+
 # OS, editor & local agent tooling files
 .agents/
 .claude/

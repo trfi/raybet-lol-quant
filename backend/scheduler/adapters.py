@@ -72,6 +72,11 @@ def get_lol_stats_service(proxy_url: str | None = None) -> Any | None:
         return None
 
     normalized_proxy = (proxy_url or "").strip() or None
+    cfg = get_config_store().settings
+    oe_api_url = (getattr(cfg, "oe_api_url", "") or "").strip()
+    oe_api_key = (getattr(cfg, "oe_api_key", "") or "").strip()
+    oe_api_timeout_sec = float(getattr(cfg, "oe_api_timeout_sec", 2.5) or 2.5)
+
     cached = _LOL_STATS_CACHE.get("default")
     if cached is not None:
         setter = getattr(cached, "set_proxy_url", None)
@@ -79,17 +84,30 @@ def get_lol_stats_service(proxy_url: str | None = None) -> Any | None:
             setter(normalized_proxy)
         elif hasattr(cached, "http"):
             cached.http.proxy_url = normalized_proxy
+        oe_cfg = getattr(cached, "configure_oe_api", None)
+        if callable(oe_cfg):
+            oe_cfg(
+                oe_api_url=oe_api_url,
+                oe_api_key=oe_api_key,
+                oe_api_timeout_sec=oe_api_timeout_sec,
+            )
         return cached
 
     kwargs: dict[str, Any] = {"proxy_url": normalized_proxy}
     disambiguator = _build_llm_disambiguator()
-    if disambiguator is not None:
-        try:
-            sig = inspect.signature(svc_cls.__init__)
-            if "llm_disambiguator" in sig.parameters:
-                kwargs["llm_disambiguator"] = disambiguator
-        except Exception:
-            pass
+    try:
+        sig = inspect.signature(svc_cls.__init__)
+        params = sig.parameters
+        if disambiguator is not None and "llm_disambiguator" in params:
+            kwargs["llm_disambiguator"] = disambiguator
+        if "oe_api_url" in params:
+            kwargs["oe_api_url"] = oe_api_url
+        if "oe_api_key" in params:
+            kwargs["oe_api_key"] = oe_api_key
+        if "oe_api_timeout_sec" in params:
+            kwargs["oe_api_timeout_sec"] = oe_api_timeout_sec
+    except Exception:
+        pass
 
     svc = svc_cls(**kwargs)
     _LOL_STATS_CACHE["default"] = svc

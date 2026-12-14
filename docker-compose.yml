@@ -24,6 +24,9 @@ services:
       TYPESAFE_API_KEY: ${TYPESAFE_API_KEY:-}
       JEV_BASE_URL: ${JEV_BASE_URL:-https://api.typesafe.ai}
       JEV_MODEL: ${JEV_MODEL:-jev-latest}
+      OE_API_URL: ${OE_API_URL:-}
+      OE_API_KEY: ${OE_API_KEY:-}
+      OE_API_TIMEOUT_SEC: ${OE_API_TIMEOUT_SEC:-2.5}
       PROXY_ENABLED: ${PROXY_ENABLED:-false}
       PROXY_URL: ${PROXY_URL:-}
       TELEGRAM_ENABLED: ${TELEGRAM_ENABLED:-false}

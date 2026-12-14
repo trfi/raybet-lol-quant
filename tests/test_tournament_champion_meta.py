@@ -57,13 +57,13 @@ def test_tournament_patch_stage_playin_discount_and_patch_decay() -> None:
     now = datetime(2026, 10, 20, 12, 0, tzinfo=timezone.utc)
     newer = [_g("P1", tournament="LCK 2026 Summer", tier=1, patch="16.20", date_utc="2026-10-19 10:00:00"),
              _g("P2", tournament="ERL Cup", tier=2, patch="16.21", date_utc="2026-10-20 10:00:00")]
-    assert resolve_tournament_patch([_g("T1", patch="16.18")], newer, now=now) == ("16.18", "tournament_games")
-    assert resolve_tournament_patch([], newer, now=now) == ("16.20", "recent_pro")
+    assert resolve_tournament_patch([_g("T1", patch="16.18")], newer, now=now) == ("26.18", "tournament_games")
+    assert resolve_tournament_patch([], newer, now=now) == ("26.20", "recent_pro")
     stale_msi_2019 = [_g("MSI19", tournament="MSI 2019 Main Event", tier=1, patch="9.8", date_utc="2019-05-12 10:00:00")]
     stale_erl_2025 = [_g("ERL25", tournament="PRM 2025", tier=2, patch="15.4", date_utc="2025-11-01 10:00:00")]
     assert resolve_tournament_patch([], stale_msi_2019, now=now) == ("", "fallback")
     assert resolve_tournament_patch([], stale_erl_2025, now=now) == ("", "fallback")
-    assert resolve_tournament_patch([], stale_msi_2019 + newer, now=now) == ("16.20", "recent_pro")
+    assert resolve_tournament_patch([], stale_msi_2019 + newer, now=now) == ("26.20", "recent_pro")
     assert classify_tournament_stage("Worlds 2026 Play-In", 6, "BO3") == ("play_in", True)
     assert classify_tournament_stage("Worlds 2026 Swiss Stage", 8, "BO1") == ("early_swiss_group", False)
     assert classify_tournament_stage("Worlds 2026 Swiss Stage", 24, "BO3") == ("mid_late_swiss_group", True)

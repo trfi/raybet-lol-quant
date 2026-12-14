@@ -4,11 +4,12 @@ import math
 import re
 from collections import defaultdict
 from datetime import datetime, timezone
+from typing import Any
 
 import numpy as np
 
 from .champion_meta import build_champion_meta, compute_team_champion_metrics
-from .entity_resolver import normalize_name
+from .entity_resolver import CURATED_ALIASES, normalize_name, strip_org_suffixes
 from .models import (
     EntityResolutionResult,
     GameRecord,
@@ -33,6 +34,7 @@ from .tournament_meta import (
     _is_recent_game,
     build_tournament_meta_snapshot,
     compute_patch_decay_weight,
+    is_play_in_game,
     parse_utc,
     patch_prefix,
     resolve_tournament_patch,
@@ -51,6 +53,7 @@ CANONICAL_ROLES: tuple[RoleType, ...] = ("TOP", "JUNGLE", "MID", "BOT", "SUPPORT
 ROLE_KILL_PRIORS: tuple[float, ...] = (0.21, 0.22, 0.27, 0.25, 0.05)
 ROLE_DEATH_PRIORS: tuple[float, ...] = (0.21, 0.21, 0.18, 0.17, 0.23)
 _BO_CLEAN_RE = re.compile(r"/\s*(BO\d|OUTRIGHT)\b.*$", re.I)
+_RIOT_ID_RE = re.compile(r"^(?:LOLTMNT|ESPORTSTMNT)", re.I)
 
 
 def _matches_tournament(game_tournament: str, target_tournament: str) -> bool:
@@ -108,17 +111,284 @@ def _bo5_win_prob(p: float) -> float:
 
 def _matches_alias(team_name: str, aliases: list[str]) -> bool:
     t_norm = normalize_name(team_name)
+    if not t_norm:
+        return False
     return any(t_norm == normalize_name(a) for a in aliases if a)
 
 
-def _dedupe_games(games: list[GameRecord]) -> list[GameRecord]:
-    by_key: dict[str, GameRecord] = {}
+def _build_alias_map(*resolutions: EntityResolutionResult) -> dict[str, str]:
+    alias_map: dict[str, str] = {}
+    for res in resolutions:
+        canon_norm = normalize_name(res.canonical_name)
+        canon = strip_org_suffixes(canon_norm) or canon_norm
+        if not canon:
+            continue
+        names = [res.canonical_name, res.raw_name, res.leaguepedia_page, res.gol_team_name, *res.leaguepedia_aliases]
+        for raw in names:
+            if not raw:
+                continue
+            if n := normalize_name(raw):
+                alias_map[n] = canon
+                if s := strip_org_suffixes(n):
+                    alias_map.setdefault(s, canon)
+    return alias_map
+
+
+def _canonical_team_key(team_name: str, alias_map: dict[str, str] | None = None) -> str:
+    norm = normalize_name(team_name)
+    if not norm:
+        return ""
+    if alias_map and norm in alias_map:
+        return alias_map[norm]
+    if curated := CURATED_ALIASES.get(norm):
+        norm = normalize_name(curated)
+        if alias_map and norm in alias_map:
+            return alias_map[norm]
+    stripped = strip_org_suffixes(norm)
+    if alias_map and stripped in alias_map:
+        return alias_map[stripped]
+    return stripped
+
+
+def _effective_riot_id(game: GameRecord) -> str | None:
+    rid = (game.riot_platform_game_id or "").strip()
+    if rid:
+        return rid.upper()
+    gid = (game.game_id or "").strip()
+    if gid and _RIOT_ID_RE.match(gid):
+        return gid.upper()
+    return None
+
+
+def _within_one_day(date_a: str, date_b: str) -> bool:
+    dt_a = parse_utc(date_a)
+    dt_b = parse_utc(date_b)
+    if dt_a is not None and dt_b is not None:
+        return abs((dt_a.date() - dt_b.date()).days) <= 1
+    return (date_a or "")[:10] == (date_b or "")[:10]
+
+
+def _merge_players(
+    primary_players: list[PlayerGameStat],
+    secondary_players: list[PlayerGameStat],
+    surviving_game_id: str,
+) -> list[PlayerGameStat]:
+    merged: list[PlayerGameStat] = []
+    by_name: dict[tuple[str, str], int] = {}
+    by_role: dict[tuple[str, RoleType], int] = {}
+
+    for p in (*primary_players, *secondary_players):
+        norm_p = normalize_name(p.player_name)
+        side_key = p.side if p.side in ("blue", "red") else ""
+        name_key = (side_key, norm_p) if norm_p else None
+        role_key = (side_key, p.role) if (side_key and p.role != "UNKNOWN") else None
+
+        idx: int | None = None
+        if name_key is not None and name_key in by_name:
+            idx = by_name[name_key]
+        elif role_key is not None and role_key in by_role:
+            idx = by_role[role_key]
+
+        if idx is None:
+            normalized_p = p.model_copy(update={"game_id": surviving_game_id})
+            idx = len(merged)
+            merged.append(normalized_p)
+        else:
+            cur = merged[idx]
+            updates: dict[str, Any] = {}
+            if cur.game_id != surviving_game_id:
+                updates["game_id"] = surviving_game_id
+            if not cur.champion and p.champion:
+                updates["champion"] = p.champion
+            if cur.role == "UNKNOWN" and p.role != "UNKNOWN":
+                updates["role"] = p.role
+            if cur.side == "unknown" and p.side != "unknown":
+                updates["side"] = p.side
+            if cur.cs == 0 and p.cs > 0:
+                updates["cs"] = p.cs
+            if cur.gold == 0 and p.gold > 0:
+                updates["gold"] = p.gold
+            if cur.damage == 0 and p.damage > 0:
+                updates["damage"] = p.damage
+            if updates:
+                merged[idx] = cur.model_copy(update=updates)
+
+        final_p = merged[idx]
+        final_side = final_p.side if final_p.side in ("blue", "red") else ""
+        if fn := normalize_name(final_p.player_name):
+            by_name[(final_side, fn)] = idx
+        if final_side and final_p.role != "UNKNOWN":
+            by_role[(final_side, final_p.role)] = idx
+
+    return merged
+
+
+def attach_players_to_games(
+    games: list[GameRecord],
+    players: list[PlayerGameStat],
+) -> list[GameRecord]:
+    if not games or not players:
+        return list(games)
+    by_gid: dict[str, list[PlayerGameStat]] = defaultdict(list)
+    for p in players:
+        if p.game_id:
+            by_gid[p.game_id].append(p)
+    out: list[GameRecord] = []
     for g in games:
-        key = f"{g.date_utc[:10]}|{normalize_name(g.blue_team)}|{normalize_name(g.red_team)}|{g.blue_kills}|{g.red_kills}"
-        existing = by_key.get(key)
-        if existing is None or (g.kills_at_10_blue is not None and existing.kills_at_10_blue is None):
-            by_key[key] = g
-    return sorted(by_key.values(), key=lambda x: x.date_utc, reverse=True)
+        extra = by_gid.get(g.game_id)
+        if extra:
+            out.append(g.model_copy(update={"players": _merge_players(g.players, extra, g.game_id)}))
+        else:
+            out.append(g)
+    return out
+
+
+def _pick_tournament_label(a: GameRecord, b: GameRecord) -> str:
+    ta, tb = (a.tournament or "").strip(), (b.tournament or "").strip()
+    if not ta:
+        return tb
+    if not tb:
+        return ta
+    if is_play_in_game(ta) and not is_play_in_game(tb):
+        return ta
+    if is_play_in_game(tb) and not is_play_in_game(ta):
+        return tb
+    if a.source == "leaguepedia" and b.source != "leaguepedia":
+        return ta
+    if b.source == "leaguepedia" and a.source != "leaguepedia":
+        return tb
+    return ta if len(ta) >= len(tb) else tb
+
+
+def _pick_draft_list(primary: list[str], secondary: list[str]) -> list[str]:
+    p_clean = [c.strip() for c in primary if c and c.strip()]
+    s_clean = [c.strip() for c in secondary if c and c.strip()]
+    return p_clean if len(p_clean) >= len(s_clean) else s_clean
+
+
+def _merge_game_records(existing: GameRecord, incoming: GameRecord) -> GameRecord:
+    prefer_incoming = (
+        (incoming.source == "oracles_elixir" and existing.source != "oracles_elixir")
+        or (
+            incoming.source == existing.source
+            and incoming.kills_at_10_blue is not None
+            and existing.kills_at_10_blue is None
+        )
+    )
+    primary, secondary = (incoming, existing) if prefer_incoming else (existing, incoming)
+    surviving_id = primary.game_id or secondary.game_id
+    primary_players, secondary_players = (
+        (primary.players, secondary.players)
+        if len(primary.players) >= len(secondary.players)
+        else (secondary.players, primary.players)
+    )
+    merged_players = _merge_players(primary_players, secondary_players, surviving_id)
+    tier = 3 if (existing.tier == 3 or incoming.tier == 3) else (primary.tier if primary.league else secondary.tier)
+    canon_patch = patch_prefix(primary.patch) or patch_prefix(secondary.patch) or primary.patch or secondary.patch
+    date_utc = primary.date_utc if len(primary.date_utc) >= len(secondary.date_utc) else secondary.date_utc
+
+    return GameRecord(
+        game_id=surviving_id,
+        source=primary.source,
+        tournament=_pick_tournament_label(existing, incoming),
+        league=primary.league or secondary.league,
+        tier=tier,
+        date_utc=date_utc,
+        patch=canon_patch,
+        best_of=max(primary.best_of, secondary.best_of),
+        blue_team=primary.blue_team or secondary.blue_team,
+        red_team=primary.red_team or secondary.red_team,
+        winner_side=primary.winner_side if primary.winner_side in ("blue", "red") else secondary.winner_side,
+        blue_kills=primary.blue_kills if primary.blue_kills > 0 else secondary.blue_kills,
+        red_kills=primary.red_kills if primary.red_kills > 0 else secondary.red_kills,
+        duration_min=primary.duration_min if primary.duration_min > 0 else secondary.duration_min,
+        blue_gold=primary.blue_gold if primary.blue_gold > 0 else secondary.blue_gold,
+        red_gold=primary.red_gold if primary.red_gold > 0 else secondary.red_gold,
+        blue_dragons=primary.blue_dragons if primary.blue_dragons > 0 else secondary.blue_dragons,
+        red_dragons=primary.red_dragons if primary.red_dragons > 0 else secondary.red_dragons,
+        blue_barons=primary.blue_barons if primary.blue_barons > 0 else secondary.blue_barons,
+        red_barons=primary.red_barons if primary.red_barons > 0 else secondary.red_barons,
+        blue_towers=primary.blue_towers if primary.blue_towers > 0 else secondary.blue_towers,
+        red_towers=primary.red_towers if primary.red_towers > 0 else secondary.red_towers,
+        kills_at_10_blue=primary.kills_at_10_blue if primary.kills_at_10_blue is not None else secondary.kills_at_10_blue,
+        kills_at_10_red=primary.kills_at_10_red if primary.kills_at_10_red is not None else secondary.kills_at_10_red,
+        gold_diff_at_15_blue=(
+            primary.gold_diff_at_15_blue if primary.gold_diff_at_15_blue is not None else secondary.gold_diff_at_15_blue
+        ),
+        first_blood_side=primary.first_blood_side if primary.first_blood_side in ("blue", "red") else secondary.first_blood_side,
+        first_tower_side=primary.first_tower_side if primary.first_tower_side in ("blue", "red") else secondary.first_tower_side,
+        first_dragon_side=primary.first_dragon_side if primary.first_dragon_side in ("blue", "red") else secondary.first_dragon_side,
+        first_baron_side=primary.first_baron_side if primary.first_baron_side in ("blue", "red") else secondary.first_baron_side,
+        blue_picks=_pick_draft_list(primary.blue_picks, secondary.blue_picks),
+        red_picks=_pick_draft_list(primary.red_picks, secondary.red_picks),
+        blue_bans=_pick_draft_list(primary.blue_bans, secondary.blue_bans),
+        red_bans=_pick_draft_list(primary.red_bans, secondary.red_bans),
+        riot_platform_game_id=primary.riot_platform_game_id or secondary.riot_platform_game_id,
+        players=merged_players,
+    )
+
+
+def _dedupe_games(
+    games: list[GameRecord],
+    alias_map: dict[str, str] | None = None,
+) -> list[GameRecord]:
+    merged: list[GameRecord] = []
+    by_gid: dict[str, int] = {}
+    by_riot_id: dict[str, int] = {}
+    by_tuple: dict[tuple[str, str, int, int], list[int]] = defaultdict(list)
+
+    for g in games:
+        rid = _effective_riot_id(g)
+        tkey = (
+            _canonical_team_key(g.blue_team, alias_map),
+            _canonical_team_key(g.red_team, alias_map),
+            g.blue_kills,
+            g.red_kills,
+        )
+        idx: int | None = None
+        if g.game_id and g.game_id in by_gid:
+            idx = by_gid[g.game_id]
+        elif rid and rid in by_riot_id:
+            idx = by_riot_id[rid]
+        else:
+            for cand_idx in by_tuple.get(tkey, ()):
+                cand = merged[cand_idx]
+                cand_rid = _effective_riot_id(cand)
+                if rid and cand_rid and rid != cand_rid:
+                    continue
+                if g.source != cand.source:
+                    if not _within_one_day(g.date_utc, cand.date_utc):
+                        continue
+                elif (g.date_utc or "")[:10] != (cand.date_utc or "")[:10]:
+                    continue
+                if (
+                    g.duration_min == 0.0
+                    or cand.duration_min == 0.0
+                    or round(g.duration_min) == round(cand.duration_min)
+                    or abs(g.duration_min - cand.duration_min) <= 0.5
+                ):
+                    idx = cand_idx
+                    break
+
+        if idx is not None:
+            combined = _merge_game_records(merged[idx], g)
+            merged[idx] = combined
+            if g.game_id:
+                by_gid[g.game_id] = idx
+            if combined.game_id:
+                by_gid[combined.game_id] = idx
+            if comb_rid := _effective_riot_id(combined):
+                by_riot_id[comb_rid] = idx
+        else:
+            idx = len(merged)
+            merged.append(g)
+            if g.game_id:
+                by_gid[g.game_id] = idx
+            if rid:
+                by_riot_id[rid] = idx
+            by_tuple[tkey].append(idx)
+
+    return sorted(merged, key=lambda x: x.date_utc, reverse=True)
 
 
 def aggregate_team_stats(
@@ -133,9 +403,16 @@ def aggregate_team_stats(
     is_showmatch: bool = False,
 ) -> TeamAggregateStats:
     ref_now = (now if now.tzinfo else now.replace(tzinfo=timezone.utc)) if now is not None else datetime.now(timezone.utc)
-    aliases = list(dict.fromkeys([resolution.canonical_name, resolution.raw_name, *resolution.leaguepedia_aliases]))
+    aliases = list(
+        dict.fromkeys(
+            n for n in [resolution.canonical_name, resolution.raw_name, resolution.leaguepedia_page, resolution.gol_team_name, *resolution.leaguepedia_aliases] if n
+        )
+    )
+    alias_map = _build_alias_map(resolution)
+    attached_games = attach_players_to_games(raw_games, raw_players)
     games = _dedupe_games(
-        [g for g in raw_games if _matches_alias(g.blue_team, aliases) or _matches_alias(g.red_team, aliases)]
+        [g for g in attached_games if _matches_alias(g.blue_team, aliases) or _matches_alias(g.red_team, aliases)],
+        alias_map=alias_map,
     )
     marquee = is_marquee_brand(resolution.canonical_name, aliases)
     showmatch_flag = is_showmatch or resolution.is_showmatch_or_amateur
@@ -260,6 +537,9 @@ def aggregate_team_stats(
             barons_for.append(bf)
             barons_against.append(ba)
             baron_weights.append(w)
+        if g.first_baron_side in ("blue", "red"):
+            fbaron_hits.append(1.0 if g.first_baron_side == team_side else 0.0)
+        elif (bf + ba) > 0:
             if bf > 0 and ba == 0:
                 fbaron_hits.append(1.0)
             elif ba > 0 and bf == 0:
@@ -343,7 +623,19 @@ def aggregate_team_stats(
     first_5_rate = max(0.15, min(0.88, 0.55 * kill_share + 0.25 * fb_rate + 0.20 * shrunk_wr))
     first_10_rate = max(0.15, min(0.90, 0.50 * kill_share + 0.35 * shrunk_wr + 0.15 * ft_rate))
 
-    team_players = [p for p in raw_players if _matches_alias(p.team, aliases)]
+    if any(g.players for g in games):
+        team_players: list[PlayerGameStat] = []
+        for g in games:
+            is_blue = _matches_alias(g.blue_team, aliases)
+            team_side = "blue" if is_blue else "red"
+            for p in g.players:
+                if p.side in ("blue", "red"):
+                    if p.side == team_side:
+                        team_players.append(p)
+                elif _matches_alias(p.team, aliases):
+                    team_players.append(p)
+    else:
+        team_players = [p for p in raw_players if _matches_alias(p.team, aliases)]
     roster_profiles, sup_avg, sup_std, max_k_avg, max_k_std, max_d_avg, max_d_std, role_kill_shares, role_death_shares = _aggregate_players(
         resolution.canonical_name, team_players, kf_mean, ka_mean
     )
@@ -583,8 +875,9 @@ def build_h2h_summary(
     res_b: EntityResolutionResult,
     all_games: list[GameRecord],
 ) -> H2HSummary:
-    aliases_a = [res_a.canonical_name, res_a.raw_name, *res_a.leaguepedia_aliases]
-    aliases_b = [res_b.canonical_name, res_b.raw_name, *res_b.leaguepedia_aliases]
+    aliases_a = [n for n in [res_a.canonical_name, res_a.raw_name, res_a.leaguepedia_page, res_a.gol_team_name, *res_a.leaguepedia_aliases] if n]
+    aliases_b = [n for n in [res_b.canonical_name, res_b.raw_name, res_b.leaguepedia_page, res_b.gol_team_name, *res_b.leaguepedia_aliases] if n]
+    alias_map = _build_alias_map(res_a, res_b)
 
     h2h_games = _dedupe_games(
         [
@@ -592,7 +885,8 @@ def build_h2h_summary(
             for g in all_games
             if (_matches_alias(g.blue_team, aliases_a) and _matches_alias(g.red_team, aliases_b))
             or (_matches_alias(g.blue_team, aliases_b) and _matches_alias(g.red_team, aliases_a))
-        ]
+        ],
+        alias_map=alias_map,
     )
     if not h2h_games:
         return H2HSummary()
@@ -688,10 +982,12 @@ def build_match_historical_context(
     sources_used: list[str] | None = None,
     tournament_games: list[GameRecord] | None = None,
     canonical_tournament: str = "",
+    oe_patch_prior_counts: dict[str, Any] | None = None,
     now: datetime | None = None,
 ) -> MatchHistoricalContext:
-    combined_games = _dedupe_games(games_a + games_b)
-    tourn_games = _dedupe_games(tournament_games or [])
+    alias_map = _build_alias_map(res_a, res_b)
+    combined_games = _dedupe_games(games_a + games_b, alias_map=alias_map)
+    tourn_games = _dedupe_games(tournament_games or [], alias_map=alias_map)
     target_patch, _ = resolve_tournament_patch(tourn_games, combined_games, now=now)
     is_showmatch = res_a.is_showmatch_or_amateur or res_b.is_showmatch_or_amateur
     stats_a = aggregate_team_stats(
@@ -712,7 +1008,21 @@ def build_match_historical_context(
         patch_games_b=stats_b.patch_games_count,
         now=now,
     )
-    champ_meta = build_champion_meta(tourn_games, tourn_meta.stage, patch_prior_games=combined_games)
+    if not tourn_meta.patch_version and isinstance(oe_patch_prior_counts, dict):
+        prior_p = patch_prefix(str(oe_patch_prior_counts.get("patch") or ""))
+        if prior_p:
+            tourn_meta = tourn_meta.model_copy(update={"patch_version": prior_p, "patch_source": "oracles_elixir"})
+    effective_priors = oe_patch_prior_counts
+    if isinstance(oe_patch_prior_counts, dict) and tourn_meta.patch_version:
+        prior_p = patch_prefix(str(oe_patch_prior_counts.get("patch") or ""))
+        if prior_p and prior_p != patch_prefix(tourn_meta.patch_version):
+            effective_priors = None
+    champ_meta = build_champion_meta(
+        tourn_games,
+        tourn_meta.stage,
+        patch_prior_games=combined_games,
+        prior_counts=effective_priors,
+    )
 
     # Expected combined total kills: average of both teams' attack+defense tempo
     exp_kills_mean = 0.5 * (

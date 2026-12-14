@@ -8,7 +8,7 @@ from datetime import datetime, timezone
 from .entity_resolver import is_showmatch_tournament
 from .models import GameRecord, TournamentMetaSnapshot, TournamentStage
 
-_PATCH_RE = re.compile(r"(\d+)\.(\d+)")
+_PATCH_RE = re.compile(r"(\d+)\.(?:[Ss]\d+\.)?(\d+)")
 _PLAY_IN_RE = re.compile(r"(play[\s\-]?in|qualifier|gauntlet)", re.I)
 _KNOCKOUT_RE = re.compile(r"(playoff|knockout|quarterfinal|semifinal|final|bracket|elimination)", re.I)
 _LATE_SWISS_RE = re.compile(r"(round\s*[45]|week\s*[34]|late\s*swiss|tiebreaker)", re.I)
@@ -16,15 +16,20 @@ _LATE_SWISS_RE = re.compile(r"(round\s*[45]|week\s*[34]|late\s*swiss|tiebreaker)
 
 def parse_patch_tuple(patch: str) -> tuple[int, int] | None:
     m = _PATCH_RE.search((patch or "").strip())
-    return (int(m.group(1)), int(m.group(2))) if m else None
+    if not m:
+        return None
+    major, minor = int(m.group(1)), int(m.group(2))
+    if 15 <= major <= 24:
+        major += 10
+    return (major, minor)
 
 
 def patch_prefix(patch: str) -> str:
     parsed = parse_patch_tuple(patch)
-    if parsed:
-        return f"{parsed[0]}.{parsed[1]}"
-    parts = [p for p in (patch or "").strip().split(".") if p]
-    return ".".join(parts[:2]) if len(parts) >= 2 else (patch or "").strip()
+    return f"{parsed[0]}.{parsed[1]}" if parsed else ""
+
+
+canonical_patch_prefix = patch_prefix
 
 
 def parse_utc(date_str: str) -> datetime | None:

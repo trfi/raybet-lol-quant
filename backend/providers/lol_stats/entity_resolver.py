@@ -3,13 +3,15 @@ from __future__ import annotations
 import re
 import unicodedata
 from difflib import SequenceMatcher
-from typing import Any, Awaitable, Callable
+from typing import TYPE_CHECKING, Any, Awaitable, Callable
 
 from .models import EntityResolutionResult
-from .sources.golgg import GolGGClient
-from .sources.leaguepedia import LeaguepediaClient
-from .sources.liquipedia import LiquipediaClient
-from .sources.oracles_elixir import OraclesElixirSource
+
+if TYPE_CHECKING:
+    from .sources.golgg import GolGGClient
+    from .sources.leaguepedia import LeaguepediaClient
+    from .sources.liquipedia import LiquipediaClient
+    from .sources.oracles_elixir import OraclesElixirSource
 
 
 LLMDisambiguator = Callable[[str, str, list[str]], Awaitable[str | None]]
@@ -83,11 +85,22 @@ SHOWMATCH_KEYWORDS = (
 
 
 def normalize_name(name: str) -> str:
-    nfd = unicodedata.normalize("NFD", (name or "").strip().lower()).replace("đ", "d")
+    raw = (name or "").strip().lower()
+    if not raw:
+        return ""
+    nfd = unicodedata.normalize("NFD", raw).replace("đ", "d")
     text = "".join(ch for ch in nfd if unicodedata.category(ch) != "Mn")
     text = re.sub(r"\([^)]*\)", " ", text)
-    text = re.sub(r"[^a-z0-9]+", " ", text)
-    return re.sub(r"\s+", " ", text).strip()
+    ascii_norm = re.sub(r"\s+", " ", re.sub(r"[^a-z0-9]+", " ", text)).strip()
+    if ascii_norm:
+        return ascii_norm
+    nfkc = re.sub(r"\([^)]*\)", " ", unicodedata.normalize("NFKC", raw))
+    non_latin = "".join(ch if unicodedata.category(ch)[0] in ("L", "N") else " " for ch in nfkc)
+    return re.sub(r"\s+", " ", non_latin).strip()
+
+
+def _merge_aliases(*names: str | None) -> list[str]:
+    return [n for n in dict.fromkeys((x or "").strip() for x in names) if n]
 
 
 def strip_org_suffixes(norm_name: str) -> str:
@@ -275,6 +288,7 @@ class TeamEntityResolver:
         showmatch = is_showmatch_tournament(tournament)
 
         gol_teams = await self._safe_gol_teams()
+        oe_teams = self.oe_source.list_known_teams()
 
         # 1. Exact curated alias table (with tournament-aware check for LCC tags)
         if raw_key in CURATED_ALIASES:
@@ -286,13 +300,15 @@ class TeamEntityResolver:
                     self._match_gol_team(raw_clean, gol_teams, tournament)
                     or self._match_gol_team(canonical, gol_teams, tournament)
                 )
+                gol_name = gol_match["name"] if gol_match else None
+                oe_name = self._match_oe_team([canonical, gol_name, raw_clean], oe_teams, tournament)
                 return EntityResolutionResult(
                     raw_name=raw_clean,
                     canonical_name=canonical,
                     leaguepedia_page=canonical,
-                    leaguepedia_aliases=[canonical, raw_clean],
+                    leaguepedia_aliases=_merge_aliases(canonical, raw_clean, gol_name, oe_name),
                     gol_team_id=gol_match["gol_team_id"] if gol_match else None,
-                    gol_team_name=gol_match["name"] if gol_match else None,
+                    gol_team_name=gol_name,
                     confidence=0.98,
                     method="exact_alias",
                     is_low_data=showmatch,
@@ -360,13 +376,21 @@ class TeamEntityResolver:
                 self._match_gol_team(raw_clean, gol_teams, tournament, disqualified_norms=disqualified_norms, hint_norms=hint_norms)
                 or self._match_gol_team(matched_page, gol_teams, tournament, disqualified_norms=disqualified_norms, hint_norms=hint_norms)
             )
+            gol_name = gm_hit["name"] if gm_hit else None
+            oe_name = self._match_oe_team(
+                [matched_page, matched_val, gol_name, raw_clean],
+                oe_teams,
+                tournament,
+                disqualified_norms=disqualified_norms,
+                hint_norms=hint_norms,
+            )
             return EntityResolutionResult(
                 raw_name=raw_clean,
                 canonical_name=matched_page,
                 leaguepedia_page=matched_page,
-                leaguepedia_aliases=sorted({matched_page, raw_clean, matched_val}),
+                leaguepedia_aliases=_merge_aliases(matched_page, raw_clean, matched_val, gol_name, oe_name),
                 gol_team_id=gm_hit["gol_team_id"] if gm_hit else None,
-                gol_team_name=gm_hit["name"] if gm_hit else None,
+                gol_team_name=gol_name,
                 confidence=0.95,
                 method="leaguepedia_redirect",
                 is_low_data=showmatch,
@@ -398,7 +422,7 @@ class TeamEntityResolver:
             if (row.get("Short") or "").strip().lower() == raw_key and ov:
                 candidates.insert(0, ov)
 
-        candidates.extend(self.oe_source.list_known_teams())
+        candidates.extend(oe_teams)
         candidates.extend(t["name"] for t in gol_teams)
 
         unique_cands = [
@@ -430,13 +454,17 @@ class TeamEntityResolver:
             gm = gol_match or self._match_gol_team(
                 best, gol_teams, tournament, disqualified_norms=disqualified_norms, hint_norms=hint_norms
             )
+            gol_name = gm["name"] if gm else None
+            oe_name = self._match_oe_team(
+                [best, gol_name, raw_clean], oe_teams, tournament, disqualified_norms=disqualified_norms, hint_norms=hint_norms
+            )
             return EntityResolutionResult(
                 raw_name=raw_clean,
                 canonical_name=best,
                 leaguepedia_page=best,
-                leaguepedia_aliases=sorted({best, raw_clean}),
+                leaguepedia_aliases=_merge_aliases(best, raw_clean, gol_name, oe_name),
                 gol_team_id=gm["gol_team_id"] if gm else None,
-                gol_team_name=gm["name"] if gm else None,
+                gol_team_name=gol_name,
                 confidence=best_score,
                 method="fuzzy_trigram",
                 is_low_data=showmatch or best_score < 0.85,
@@ -453,13 +481,21 @@ class TeamEntityResolver:
                     gm = gol_match or self._match_gol_team(
                         picked, gol_teams, tournament, disqualified_norms=disqualified_norms, hint_norms=hint_norms
                     )
+                    gol_name = gm["name"] if gm else None
+                    oe_name = self._match_oe_team(
+                        [picked, gol_name, raw_clean],
+                        oe_teams,
+                        tournament,
+                        disqualified_norms=disqualified_norms,
+                        hint_norms=hint_norms,
+                    )
                     return EntityResolutionResult(
                         raw_name=raw_clean,
                         canonical_name=picked,
                         leaguepedia_page=picked,
-                        leaguepedia_aliases=sorted({picked, raw_clean}),
+                        leaguepedia_aliases=_merge_aliases(picked, raw_clean, gol_name, oe_name),
                         gol_team_id=gm["gol_team_id"] if gm else None,
-                        gol_team_name=gm["name"] if gm else None,
+                        gol_team_name=gol_name,
                         confidence=0.80,
                         method="llm_disambiguated",
                         is_low_data=showmatch,
@@ -481,13 +517,17 @@ class TeamEntityResolver:
             gm = gol_match or self._match_gol_team(
                 best, gol_teams, tournament, disqualified_norms=disqualified_norms, hint_norms=hint_norms
             )
+            gol_name = gm["name"] if gm else None
+            oe_name = self._match_oe_team(
+                [best, gol_name, raw_clean], oe_teams, tournament, disqualified_norms=disqualified_norms, hint_norms=hint_norms
+            )
             return EntityResolutionResult(
                 raw_name=raw_clean,
                 canonical_name=best,
                 leaguepedia_page=best,
-                leaguepedia_aliases=sorted({best, raw_clean}),
+                leaguepedia_aliases=_merge_aliases(best, raw_clean, gol_name, oe_name),
                 gol_team_id=gm["gol_team_id"] if gm else None,
-                gol_team_name=gm["name"] if gm else None,
+                gol_team_name=gol_name,
                 confidence=best_score,
                 method="fuzzy_trigram",
                 is_low_data=True,
@@ -541,3 +581,38 @@ class TeamEntityResolver:
                 best_score = sc
                 best_item = item
         return best_item if best_score >= 0.72 else None
+
+    @staticmethod
+    def _match_oe_team(
+        names: list[str | None],
+        oe_teams: list[str],
+        tournament: str = "",
+        *,
+        disqualified_norms: set[str] | None = None,
+        hint_norms: set[str] | None = None,
+    ) -> str | None:
+        if not oe_teams:
+            return None
+        disq = disqualified_norms or set()
+        hints = hint_norms or set()
+        best_name: str | None = None
+        best_score = 0.0
+        for q in names:
+            if not q:
+                continue
+            q_norm = normalize_name(q)
+            if not q_norm:
+                continue
+            q_short = len(q_norm.replace(" ", "")) <= 3
+            q_stripped = strip_org_suffixes(q_norm)
+            for item in oe_teams:
+                cn = normalize_name(item)
+                if not cn or (cn in disq and cn not in hints):
+                    continue
+                if q_short and cn != q_norm and strip_org_suffixes(cn) != q_stripped:
+                    continue
+                sc = score_candidate(q, item, tournament)
+                if sc > best_score:
+                    best_score = sc
+                    best_name = item
+        return best_name if best_score >= 0.88 else None

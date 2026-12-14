@@ -57,6 +57,7 @@ class GameRecord(BaseModel):
     first_blood_side: SideType = "unknown"
     first_tower_side: SideType = "unknown"
     first_dragon_side: SideType = "unknown"
+    first_baron_side: SideType = "unknown"
     blue_picks: list[str] = Field(default_factory=list)
     red_picks: list[str] = Field(default_factory=list)
     blue_bans: list[str] = Field(default_factory=list)

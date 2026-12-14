@@ -143,6 +143,10 @@ class Settings(BaseSettings):
     jev_base_url: str = Field(default="https://api.typesafe.ai", alias="JEV_BASE_URL")
     jev_model: str = Field(default="jev-latest", alias="JEV_MODEL")
 
+    oe_api_url: str = Field(default="", alias="OE_API_URL")
+    oe_api_key: str = Field(default="", alias="OE_API_KEY")
+    oe_api_timeout_sec: float = Field(default=2.5, alias="OE_API_TIMEOUT_SEC")
+
     api_host: str = Field(default="127.0.0.1", alias="API_HOST")
     api_port: int = Field(default=8000, alias="API_PORT")
     cors_origins: list[str] = Field(
@@ -181,6 +185,13 @@ class Settings(BaseSettings):
         if value is None:
             return ""
         return normalize_iso_utc(str(value))
+
+    @field_validator("oe_api_url", "oe_api_key", mode="before")
+    @classmethod
+    def _coerce_oe_api_str(cls, value: Any) -> str:
+        if value is None:
+            return ""
+        return str(value).strip()
 
 
 def mask_proxy_url(url: str) -> str:

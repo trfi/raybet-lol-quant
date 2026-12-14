@@ -36,12 +36,14 @@ from .region_priors import (
     infer_region_code,
     is_marquee_brand,
 )
-from .service import LolStatsService
+from .service import LolStatsService, map_tournament_to_oe_leagues
 from .tournament_meta import (
     build_tournament_meta_snapshot,
+    canonical_patch_prefix,
     classify_tournament_stage,
     compute_meta_maturity,
     compute_patch_decay_weight,
+    patch_prefix,
     resolve_tournament_patch,
 )
 
@@ -71,6 +73,7 @@ __all__ = [
     "build_kill_distribution",
     "build_match_historical_context",
     "build_tournament_meta_snapshot",
+    "canonical_patch_prefix",
     "classify_tournament_stage",
     "compute_meta_maturity",
     "compute_patch_decay_weight",
@@ -81,7 +84,9 @@ __all__ = [
     "is_marquee_brand",
     "is_showmatch_tournament",
     "make_acronym",
+    "map_tournament_to_oe_leagues",
     "normalize_name",
+    "patch_prefix",
     "resolve_tournament_patch",
     "score_candidate",
 ]

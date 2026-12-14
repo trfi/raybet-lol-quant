@@ -46,9 +46,10 @@ def _extract_draft(game: GameRecord) -> tuple[list[tuple[str, bool]], list[str]]
     return picks, bans
 
 
-def _prior_rates(games: list[GameRecord]) -> tuple[dict[str, float], dict[str, float]]:
+def _prior_rates(games: list[GameRecord]) -> tuple[dict[str, float], dict[str, float], dict[str, str]]:
     pick_cnt: Counter[str] = Counter()
     ban_cnt: Counter[str] = Counter()
+    prior_labels: dict[str, str] = {}
     total_picks = 0
     total_bans = 0
     for g in games:
@@ -56,14 +57,42 @@ def _prior_rates(games: list[GameRecord]) -> tuple[dict[str, float], dict[str, f
         if picks:
             total_picks += 1
             for ch, _ in picks:
-                pick_cnt[_champ_key(ch)] += 1
+                if k := _champ_key(ch):
+                    prior_labels.setdefault(k, ch)
+                    pick_cnt[k] += 1
         if bans:
             total_bans += 1
             for ch in bans:
-                ban_cnt[_champ_key(ch)] += 1
+                if k := _champ_key(ch):
+                    prior_labels.setdefault(k, ch)
+                    ban_cnt[k] += 1
     return (
-        {k: v / total_picks for k, v in pick_cnt.items()} if total_picks else {},
-        {k: v / total_bans for k, v in ban_cnt.items()} if total_bans else {},
+        {k: min(1.0, v / total_picks) for k, v in pick_cnt.items()} if total_picks else {},
+        {k: min(1.0, v / total_bans) for k, v in ban_cnt.items()} if total_bans else {},
+        prior_labels,
+    )
+
+
+def _prior_rates_from_counts(prior_counts: dict[str, Any]) -> tuple[dict[str, float], dict[str, float], dict[str, str]]:
+    total_picks = max(0, int(prior_counts.get("total_pick_games") or 0))
+    total_bans = max(0, int(prior_counts.get("total_ban_games") or 0))
+    pick_cnt: Counter[str] = Counter()
+    ban_cnt: Counter[str] = Counter()
+    prior_labels: dict[str, str] = {}
+    for item in prior_counts.get("champions") or []:
+        if not isinstance(item, dict):
+            continue
+        ch = str(item.get("champion") or "").strip()
+        k = _champ_key(ch)
+        if not k:
+            continue
+        prior_labels.setdefault(k, ch)
+        pick_cnt[k] += max(0, int(item.get("picks") or 0))
+        ban_cnt[k] += max(0, int(item.get("bans") or 0))
+    return (
+        {k: min(1.0, v / total_picks) for k, v in pick_cnt.items() if v > 0} if total_picks > 0 else {},
+        {k: min(1.0, v / total_bans) for k, v in ban_cnt.items() if v > 0} if total_bans > 0 else {},
+        prior_labels,
     )
 
 
@@ -72,10 +101,17 @@ def build_champion_meta(
     current_stage: TournamentStage = "early_swiss_group",
     *,
     patch_prior_games: list[GameRecord] | None = None,
+    prior_counts: dict[str, Any] | None = None,
     prior_alpha: float = 8.0,
     top_n: int = 8,
 ) -> ChampionMetaSummary:
-    prior_pick_map, prior_ban_map = _prior_rates(patch_prior_games or [])
+    prior_pick_map: dict[str, float] = {}
+    prior_ban_map: dict[str, float] = {}
+    prior_labels: dict[str, str] = {}
+    if isinstance(prior_counts, dict) and prior_counts:
+        prior_pick_map, prior_ban_map, prior_labels = _prior_rates_from_counts(prior_counts)
+    if not prior_pick_map and not prior_ban_map:
+        prior_pick_map, prior_ban_map, prior_labels = _prior_rates(patch_prior_games or [])
     labels: dict[str, str] = {}
     raw_p, raw_b, raw_w = Counter(), Counter(), Counter()
     wp, wb, ww = defaultdict(float), defaultdict(float), defaultdict(float)
@@ -107,6 +143,11 @@ def build_champion_meta(
 
     if sample_games == 0 or (n_eff_pick <= 0.0 and n_eff_ban <= 0.0):
         return ChampionMetaSummary()
+
+    if n_eff_ban == 0.0 and prior_ban_map:
+        for k, ch in prior_labels.items():
+            if prior_ban_map.get(k, 0.0) > 0.0:
+                labels.setdefault(k, ch)
 
     entries = [
         ChampionPresenceEntry(
