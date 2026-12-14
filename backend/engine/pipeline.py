@@ -102,8 +102,22 @@ class PredictionEngine:
                         })
 
         llm_candidates.sort(key=lambda x: x["pre_ensemble_prob"] * x["odds"], reverse=True)
-        should_call_llm = use_ai and bool(llm_candidates) and main_rel >= 0.25 and has_actionable_candidate
-        llm_eval = await self.llm.evaluate_match_context(match, ctx, llm_candidates) if should_call_llm else LlmBatchEvaluation()
+        if not use_ai:
+            llm_attempted = False
+            llm_skipped_reason = "use_ai_disabled"
+        elif main_rel < 0.25:
+            llm_attempted = False
+            llm_skipped_reason = "low_reliability"
+        elif not llm_candidates:
+            llm_attempted = False
+            llm_skipped_reason = "no_candidates"
+        elif not has_actionable_candidate:
+            llm_attempted = False
+            llm_skipped_reason = "no_actionable_candidate"
+        else:
+            llm_attempted = True
+            llm_skipped_reason = ""
+        llm_eval = await self.llm.evaluate_match_context(match, ctx, llm_candidates) if llm_attempted else LlmBatchEvaluation()
 
         warnings = list(ctx.warnings)
         if llm_eval.is_anomaly and llm_eval.anomaly_warning_vi and llm_eval.anomaly_warning_vi not in warnings:
@@ -120,5 +134,7 @@ class PredictionEngine:
         if not match.is_outright:
             apply_series_coherence(interims, bundle.series.exact_scores, match.bo_format)
         return assemble_match_report(
-            match, ctx, main_rel, warnings, bundle, interims, llm_eval, bankroll_k, kelly_fraction, max_stake_k, prop_rel=prop_rel
+            match, ctx, main_rel, warnings, bundle, interims, llm_eval, bankroll_k, kelly_fraction, max_stake_k,
+            prop_rel=prop_rel, llm_attempted=llm_attempted, llm_skipped_reason=llm_skipped_reason,
+            llm_available=llm_eval.available if llm_attempted else None,
         )

@@ -96,6 +96,9 @@ def assemble_match_report(
     max_stake_k: float,
     *,
     prop_rel: float | None = None,
+    llm_attempted: bool = False,
+    llm_skipped_reason: str = "",
+    llm_available: bool | None = None,
 ) -> MatchPredictionReport:
     eff_prop_rel = prop_rel if prop_rel is not None else rel
     bo_str = "OUTRIGHT" if (match.is_outright or match.bo_format == 0) else f"BO{match.bo_format}"
@@ -172,6 +175,7 @@ def assemble_match_report(
         team_a=match.team_a, team_b=match.team_b, data_reliability=rel, prop_reliability=eff_prop_rel,
         data_reliability_label=reliability_label(rel), tournament_patch=ctx.tournament_patch,
         tournament_stage=ctx.tournament_stage, is_low_data_warning=ctx.is_showmatch or rel < 0.40,
+        llm_attempted=llm_attempted, llm_skipped_reason=llm_skipped_reason, llm_available=llm_available,
         series_summary=series_sum, kill_distribution=hist, markets=market_evals,
         top_signals=top_signals, warnings=warnings,
     )

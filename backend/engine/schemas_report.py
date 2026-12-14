@@ -71,6 +71,9 @@ class MatchPredictionReport(BaseModel):
     tournament_patch: str = ""
     tournament_stage: str = ""
     is_low_data_warning: bool
+    llm_attempted: bool = False
+    llm_skipped_reason: str = ""
+    llm_available: bool | None = None
     series_summary: dict[str, float] = Field(default_factory=dict)
     kill_distribution: list[dict[str, float | str]] = Field(default_factory=list)
     markets: list[MarketEvaluation] = Field(default_factory=list)

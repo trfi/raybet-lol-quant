@@ -191,10 +191,12 @@ class PreMatchPipeline:
             sem = asyncio.Semaphore(MAX_CONCURRENT_MATCH_ANALYSIS)
             db_lock = asyncio.Lock()
             completed = 0
+            llm_failed_in_run = False
+            llm_succeeded_in_run = False
             notifier = get_telegram_notifier()
 
             async def _analyze_and_persist(raw_m: Any, mdata: dict[str, Any]) -> int:
-                nonlocal completed, total_signals
+                nonlocal completed, total_signals, llm_failed_in_run, llm_succeeded_in_run
                 match_label = f"{mdata['team_home']} vs {mdata['team_away']}".strip() or mdata["match_id"]
                 async with sem:
                     hist_ctx, stats_health = await enrich_match_historical_stats(
@@ -241,7 +243,19 @@ class PreMatchPipeline:
                 }
                 async with db_lock:
                     self.bus.state.providers["lol_stats"] = stats_health
-                    self.bus.state.providers.update(ai_health)
+                    if "jev" in ai_health:
+                        self.bus.state.providers["jev"] = ai_health["jev"]
+                    if "llm" in ai_health:
+                        llm_h = ai_health["llm"]
+                        if llm_h.status == "degraded":
+                            llm_failed_in_run = True
+                            self.bus.state.providers["llm"] = llm_h
+                        elif extra.get("llm_attempted") is not False:
+                            if llm_h.status == "healthy":
+                                llm_succeeded_in_run = True
+                            self.bus.state.providers["llm"] = llm_h
+                        elif not llm_failed_in_run or llm_succeeded_in_run:
+                            self.bus.state.providers["llm"] = llm_h
                     self.bus.state.current_stage = "saving_signals"
                     async with get_session() as session:
                         await upsert_match(session, mdata)

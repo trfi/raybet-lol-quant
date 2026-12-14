@@ -245,18 +245,45 @@ async def run_engine_predictions(
             preds = _extract_predictions(report)
             has_jev = any(p.get("jev_prob") is not None for p in preds)
             has_llm = any(p.get("llm_prob") is not None for p in preds)
+            llm_attempted = (
+                report.get("llm_attempted")
+                if isinstance(report, dict)
+                else getattr(report, "llm_attempted", None)
+            )
+            llm_skipped_reason = str(
+                (report.get("llm_skipped_reason") if isinstance(report, dict) else getattr(report, "llm_skipped_reason", "")) or ""
+            )
+            llm_available = (
+                report.get("llm_available")
+                if isinstance(report, dict)
+                else getattr(report, "llm_available", None)
+            )
             health["jev"].latency_ms = ms
             health["llm"].latency_ms = ms
             if not has_jev and jev_cred.is_configured:
                 health["jev"] = ProviderHealth("degraded", ms, "Jev fallback (không trả xác suất cho trận này)", iso_now())
             if not has_llm and llm_configured:
-                health["llm"] = ProviderHealth("degraded", ms, "LLM fallback (dùng lý giải định lượng)", iso_now())
+                if llm_attempted is False or bool(llm_skipped_reason):
+                    skip_labels = {
+                        "low_reliability": "bỏ qua trận độ tin cậy thấp",
+                        "no_actionable_candidate": "bỏ qua do không có kèo đạt ngưỡng",
+                        "no_candidates": "bỏ qua do không có kèo ứng viên",
+                        "use_ai_disabled": "chế độ không dùng AI",
+                    }
+                    note = skip_labels.get(llm_skipped_reason, f"chủ động bỏ qua ({llm_skipped_reason or 'tiết kiệm chi phí'})")
+                    health["llm"] = ProviderHealth("healthy", ms, f"LLM sẵn sàng ({note})", iso_now())
+                elif llm_available is True:
+                    health["llm"] = ProviderHealth("healthy", ms, "LLM sẵn sàng", iso_now())
+                else:
+                    health["llm"] = ProviderHealth("degraded", ms, "LLM fallback (dùng lý giải định lượng)", iso_now())
             extra = {
                 "kill_distribution": getattr(report, "kill_distribution", []) or [],
                 "data_reliability": getattr(report, "data_reliability", None),
                 "prop_reliability": getattr(report, "prop_reliability", None),
                 "is_low_data_warning": getattr(report, "is_low_data_warning", None),
                 "warnings": getattr(report, "warnings", []) or [],
+                "llm_attempted": llm_attempted,
+                "llm_skipped_reason": llm_skipped_reason,
             }
             return preds, extra, health
     except Exception as exc:

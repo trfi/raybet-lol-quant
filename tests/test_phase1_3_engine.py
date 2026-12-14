@@ -107,6 +107,8 @@ async def test_jev_healthcheck_throttling_and_llm_skip_on_showmatch(monkeypatch:
     }
     rep = await eng.analyze_match_report(raw_match, {"team_a": {"games_played": 0}, "team_b": {"games_played": 0}}, use_ai=True)
     assert rep.data_reliability < 0.25
+    assert rep.llm_attempted is False
+    assert rep.llm_skipped_reason == "low_reliability"
     mock_llm.evaluate_match_context.assert_not_awaited()
     assert all(s.reasoning_vi for m in rep.markets for s in m.selections)
 
