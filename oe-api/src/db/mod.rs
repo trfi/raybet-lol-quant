@@ -1,5 +1,6 @@
 pub mod ingest;
 pub mod queries;
+pub mod ratings;
 pub mod schema;
 
 use std::fs;
@@ -76,13 +77,19 @@ impl Db {
         let tmp_dir = config.tmp_dir();
         cleanup_and_recreate_tmp_dir(&tmp_dir)?;
 
-        let needs_reset = inspect_needs_recreate(&config.db_path);
-        if needs_reset {
+        let startup_action = inspect_startup_action(&config.db_path);
+        let migrated_v2_to_v3 = matches!(startup_action, StartupDbAction::MigrateV2ToV3);
+        if matches!(startup_action, StartupDbAction::Recreate) {
             tracing::warn!(
                 db_path = ?config.db_path,
                 "schema user_version mismatch or corrupted sqlite db; recreating clean database"
             );
             remove_sqlite_files(&config.db_path);
+        } else if migrated_v2_to_v3 {
+            tracing::info!(
+                db_path = ?config.db_path,
+                "migrating existing schema user_version 2 -> 3 in-place"
+            );
         }
 
         let write_flags = OpenFlags::SQLITE_OPEN_READ_WRITE
@@ -113,6 +120,24 @@ impl Db {
                      WHERE status = 'running'",
                     rusqlite::params![now_str],
                 )?;
+
+                let games_total: i64 =
+                    conn.query_row("SELECT COUNT(*) FROM games", [], |r| r.get(0))?;
+                let ratings_count: i64 =
+                    conn.query_row("SELECT COUNT(*) FROM team_ratings", [], |r| r.get(0))?;
+                if games_total > 0 && (migrated_v2_to_v3 || ratings_count == 0) {
+                    let computed = ratings::compute_team_ratings(conn)?;
+                    let tx = conn
+                        .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+                    ratings::replace_team_ratings(&tx, &computed)?;
+                    tx.commit()?;
+                    tracing::info!(
+                        teams_rated = computed.len(),
+                        migrated_v2_to_v3,
+                        "populated team_ratings on startup"
+                    );
+                }
+
                 let _ = conn.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |row| {
                     Ok((
                         row.get::<_, i32>(0)?,
@@ -122,8 +147,6 @@ impl Db {
                 });
                 conn.execute_batch("PRAGMA shrink_memory;")?;
 
-                let games_total: i64 =
-                    conn.query_row("SELECT COUNT(*) FROM games", [], |r| r.get(0))?;
                 let data_as_of: Option<String> =
                     conn.query_row("SELECT MAX(date_utc) FROM games", [], |r| r.get(0))?;
                 let last_synced_at: Option<String> =
@@ -389,34 +412,15 @@ async fn open_readonly_conn(db_path: &Path) -> Result<tokio_rusqlite::Connection
     Ok(conn)
 }
 
-fn inspect_needs_recreate(db_path: &Path) -> bool {
-    if !db_path.exists() {
-        return false;
-    }
-    let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX;
-    let conn = match rusqlite::Connection::open_with_flags(db_path, flags) {
-        Ok(c) => c,
-        Err(_) => return true,
-    };
-    let user_version: i32 = match conn.query_row("PRAGMA user_version", [], |r| r.get(0)) {
-        Ok(v) => v,
-        Err(_) => return true,
-    };
-    let table_count: i64 = match conn.query_row(
-        "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'",
-        [],
-        |r| r.get(0),
-    ) {
-        Ok(c) => c,
-        Err(_) => return true,
-    };
-    if user_version == 0 && table_count == 0 {
-        return false;
-    }
-    if user_version != schema::SCHEMA_USER_VERSION {
-        return true;
-    }
-    for tbl in schema::REQUIRED_TABLES {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum StartupDbAction {
+    FreshOrCurrent,
+    MigrateV2ToV3,
+    Recreate,
+}
+
+fn has_all_tables(conn: &rusqlite::Connection, tables: &[&str]) -> bool {
+    for tbl in tables {
         let exists: i64 = conn
             .query_row(
                 "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = ?1",
@@ -425,10 +429,51 @@ fn inspect_needs_recreate(db_path: &Path) -> bool {
             )
             .unwrap_or(0);
         if exists == 0 {
-            return true;
+            return false;
         }
     }
-    false
+    true
+}
+
+fn inspect_startup_action(db_path: &Path) -> StartupDbAction {
+    if !db_path.exists() {
+        return StartupDbAction::FreshOrCurrent;
+    }
+    let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX;
+    let conn = match rusqlite::Connection::open_with_flags(db_path, flags) {
+        Ok(c) => c,
+        Err(_) => return StartupDbAction::Recreate,
+    };
+    let user_version: i32 = match conn.query_row("PRAGMA user_version", [], |r| r.get(0)) {
+        Ok(v) => v,
+        Err(_) => return StartupDbAction::Recreate,
+    };
+    let table_count: i64 = match conn.query_row(
+        "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'",
+        [],
+        |r| r.get(0),
+    ) {
+        Ok(c) => c,
+        Err(_) => return StartupDbAction::Recreate,
+    };
+    if user_version == 0 && table_count == 0 {
+        return StartupDbAction::FreshOrCurrent;
+    }
+    if user_version == 2 {
+        return if has_all_tables(&conn, schema::BASE_V2_TABLES) {
+            StartupDbAction::MigrateV2ToV3
+        } else {
+            StartupDbAction::Recreate
+        };
+    }
+    if user_version != schema::SCHEMA_USER_VERSION {
+        return StartupDbAction::Recreate;
+    }
+    if has_all_tables(&conn, schema::REQUIRED_TABLES) {
+        StartupDbAction::FreshOrCurrent
+    } else {
+        StartupDbAction::Recreate
+    }
 }
 
 fn remove_sqlite_files(db_path: &Path) {

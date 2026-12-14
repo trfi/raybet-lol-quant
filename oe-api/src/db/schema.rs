@@ -1,4 +1,14 @@
-pub const SCHEMA_USER_VERSION: i32 = 2;
+pub const SCHEMA_USER_VERSION: i32 = 3;
+
+pub const BASE_V2_TABLES: &[&str] = &[
+    "games",
+    "team_game_stats",
+    "player_game_stats",
+    "game_drafts",
+    "entity_directory",
+    "sync_files",
+    "sync_runs",
+];
 
 pub const REQUIRED_TABLES: &[&str] = &[
     "games",
@@ -6,6 +16,7 @@ pub const REQUIRED_TABLES: &[&str] = &[
     "player_game_stats",
     "game_drafts",
     "entity_directory",
+    "team_ratings",
     "sync_files",
     "sync_runs",
 ];
@@ -213,6 +224,32 @@ CREATE TABLE IF NOT EXISTS entity_directory (
     games_count INT NOT NULL,
     latest_date_utc TEXT NOT NULL,
     PRIMARY KEY (entity_type, norm_name)
+);
+
+CREATE TABLE IF NOT EXISTS team_ratings (
+    team_norm TEXT PRIMARY KEY,
+    team_name TEXT NOT NULL,
+    global_elo REAL NOT NULL,
+    global_rd REAL NOT NULL,
+    global_vol REAL NOT NULL,
+    games_rated INTEGER NOT NULL,
+    last_game_date TEXT NOT NULL,
+    win_rate_ahead_15 REAL,
+    comeback_rate_behind_15 REAL,
+    ahead_15_games INTEGER NOT NULL,
+    behind_15_games INTEGER NOT NULL,
+    avg_gd15 REAL,
+    avg_gd10 REAL,
+    avg_xpd15 REAL,
+    avg_csd15 REAL,
+    first_herald_rate REAL,
+    avg_void_grubs REAL,
+    avg_turret_plates REAL,
+    avg_inhibitors_for REAL,
+    avg_inhibitors_against REAL,
+    avg_elemental_drakes REAL,
+    avg_elders REAL,
+    updated_at TEXT NOT NULL
 );
 "#;
 

@@ -19,7 +19,7 @@ Empirical measurements on 2025 + 2026 OE CSVs (20,010 games / 240,120 rows) show
 
 2. Bounded Tokio runtime & dedicated SQLite threads (oe-api/src/db/mod.rs):
    - Running synchronous rusqlite (with busy_timeout = 5000) directly on Tokio worker threads stalls the async reactor and starves /health or streaming downloads on 0.5-1 vCPU containers. All SQLite access runs on dedicated threads via tokio-rusqlite, with Tokio capped to worker_threads(2) and max_blocking_threads(4).
-   - Connection bootstrap order is strict: the single Write connection opens first (READ_WRITE | CREATE), checks PRAGMA user_version (wiping and rebuilding from CSV on schema mismatch rather than maintaining migrations or backups), enables WAL (journal_mode=WAL, synchronous=NORMAL, mmap_size=0, foreign_keys=OFF), applies DDL, and runs an initial checkpoint before opening the 2-connection Read Pool (query_only=ON).
+   - Connection bootstrap order is strict: the single Write connection opens first (READ_WRITE | CREATE), checks PRAGMA user_version (SCHEMA_USER_VERSION = 3). Existing user_version == 2 databases with all 7 base tables migrate in-place (creating team_ratings, updating PRAGMA user_version = 3, and populating team_ratings on startup if games is non-empty without wiping synced data), while user_version 0 (non-empty), 1, >3, or missing core tables trigger clean recreation from CSV. It then enables WAL (journal_mode=WAL, synchronous=NORMAL, mmap_size=0, foreign_keys=OFF), applies DDL, and runs an initial checkpoint before opening the 2-connection Read Pool (query_only=ON).
    - Cache split & soft ceiling: Read Pool uses cache_size=-16000 (32 MiB total) and temp_store=MEMORY; Write connection uses cache_size=-32000 during swaps and temp_store=FILE with SQLITE_TMPDIR=/app/data/tmp so large sorts never exhaust RAM. sqlite3_soft_heap_limit64(96 MiB) caps global SQLite heap usage.
 
 3. Separate-file ATTACH staging swap (oe-api/src/db/ingest.rs):
@@ -27,11 +27,16 @@ Empirical measurements on 2025 + 2026 OE CSVs (20,010 games / 240,120 rows) show
    - A short BEGIN IMMEDIATE transaction attaches staging, deletes matching rows by source_year or overlapping game_id, inserts with ON CONFLICT DO NOTHING (recording conflict_rows), replaces entity_directory, and updates sync_files/sync_runs (pruned to 50 rows).
    - Post-commit maintenance detaches and deletes staging, retries PRAGMA wal_checkpoint(TRUNCATE) up to 5 times if busy==1, and runs PRAGMA optimize and PRAGMA shrink_memory. Startup cleans orphaned tmp/* files and marks interrupted 'running' sync_runs as 'aborted'.
 
-4. source_year vs season_year lifecycle separation (oe-api/src/db/schema.rs):
+4. Global Glicko-2 & Early/Objective Rating Pass (oe-api/src/db/ratings.rs):
+   - Domestic-only Elo pools cannot compare cross-region strength, and running rating math inside SQLite write transactions would stall API reads on 0.5-1 vCPU containers. compute_team_ratings / compute_team_ratings_for_staging run in two O(teams) streaming passes outside BEGIN IMMEDIATE (precomputed in staging with PRAGMA temp_store = FILE during ingest_csv_file and prune_rolling_years_if_needed, then swapped atomically into team_ratings).
+   - Pass 1 (chronological ORDER BY date_utc ASC, game_id ASC) runs Mark Glickman 2012 Glicko-2 (mu0=1500.0, rd0=200.0, vol0=0.06, tau=0.5, scale=173.7178) using a bounded GD@15 margin-of-victory effective score s_eff = clamp(won + 0.12 * tanh(gd15 / 3500.0), 0.05, 0.95) (or pure won when GD@15 is NULL), a 1.25x effective step weight on international bridge tournaments (MSI, WLDs, FST, EWC) to anchor regional ladders on one global scale, and inactivity RD inflation min(300.0, hypot(rd, 12.0 * sqrt(months_inactive))) relative to the DB's latest date_utc.
+   - Pass 2 (reverse-chronological over games JOIN team_game_stats, capped at 40 recent games per team) computes NULL-safe win_rate_ahead_15 (gold_diff_at_15 > 0), comeback_rate_behind_15 (gold_diff_at_15 < 0), ahead_15_games, behind_15_games, avg_gd15, avg_gd10, avg_xpd15, avg_csd15, first_herald_rate, avg_void_grubs, avg_turret_plates, avg_inhibitors_for, avg_inhibitors_against, avg_elemental_drakes, and avg_elders.
+
+5. source_year vs season_year lifecycle separation (oe-api/src/db/schema.rs):
    - Real OE CSVs contain cross-year rows (2025 CSV holds 248 year=2026 games; 2026 CSV holds 3 year=2025 and 191 year=2027 games). Keying swap deletes on CSV year would wipe valid prior-year rows and trigger PRIMARY KEY collisions.
    - All fact tables store source_year (derived from CSV filename) separately from season_year (CSV year column), ensuring atomic per-file swaps.
 
-5. Schema invariants & covering indexes:
+6. Schema invariants & covering indexes:
    - player_game_stats keys on (game_id, participant_id) (strictly 1..10) rather than player names to avoid collisions on partial/non-Latin rows.
    - game_drafts keys on (game_id, side, action, slot) and omits empty/NA ban/pick slots. Covering index idx_drafts_meta_cover (patch_prefix, action, champion_norm, won, game_id) cuts champion meta / patch prior queries from ~630 ms to < 5 ms using COUNT(DISTINCT game_id) to handle cross-side and within-side double bans accurately.
    - idx_games_date (date_utc DESC, game_id DESC) accelerates unfiltered /games, cursor-based /backtest-games, and latest-patch inference.
@@ -76,10 +81,12 @@ Both Rust (oe-api/src/normalize.rs) and Python (backend/providers/lol_stats/) en
 - Envelopes & payload caps:
   - /api/v1/* responses use { success, data, meta } (with optional pagination) on success and { success: false, error: { type, code, message } } on errors (including Axum extractor rejections).
   - Hard caps prevent 256 MB OOM: /lol/games and /lol/teams/{team}/games cap limit at 200 (include_players=true) or 1000 (false); /raybet/match-bundle caps limit_per_team <= 200, tournament_limit <= 300, aliases <= 32; /raybet/backtest-games caps limit <= 2000 (include_players=false default).
-- Raybet fast-path contract (/api/v1/raybet/match-bundle):
+- Raybet fast-path contract (/api/v1/raybet/match-bundle & /api/v1/raybet/backtest-games):
   - tournament_lookback_days applies exclusively to tournament_games—never to team_a_games or team_b_games—preserving Raybet's > 180-day inactivity confidence decay.
   - tournament_games omits player lists (players=[]) to keep payloads compact.
   - When patch is omitted, Rust resolves patch in priority order: tournament_games[:12] -> latest team_*_games -> latest DB patch, and returns raw-count patch_champion_priors ({ patch, total_pick_games, total_ban_games, champions: [{ champion, picks, bans, wins }] }) so Beta-Binomial math remains in Python. Empty team_*_aliases supports OUTRIGHT tournament queries.
+  - Extended wire DTOs (synced with tests/fixtures/oe_contract_golden.json): both match-bundle and backtest-games return extended RaybetGameRecordDto fields—optional ints (preserving SQL NULL as JSON null vs real 0) for blue/red inhibitors, elemental_drakes, elders, heralds, void_grubs, turret_plates, deaths_at_10, gold_diff_at_10_blue, kills_at_15, deaths_at_15, xp_diff_at_15_blue, cs_diff_at_15_blue, plus first_herald_side, first_midtower_side, and first_to_three_towers_side (defaulting to "unknown")—and extended RaybetPlayerStatDto optional telemetry (dpm, damage_share, cspm, vision_score, kills_at_10, gold_diff_at_15).
+  - Global ratings & team summary: match-bundle resolves team_a_rating and team_b_rating (TeamRatingSummaryDto from team_ratings across alias norms ordered by games_rated DESC, last_game_date DESC). GET /api/v1/lol/teams/{team}/summary exposes global_elo, global_rd, games_rated, win_rate_ahead_15, comeback_rate_behind_15, ahead_15_games, behind_15_games, avg_gd15, avg_gd10, avg_xpd15, avg_csd15, first_herald_rate, avg_void_grubs, avg_turret_plates, avg_inhibitors_for, avg_inhibitors_against, avg_elemental_drakes, and avg_elders.
 
 ## Environment Variables
 

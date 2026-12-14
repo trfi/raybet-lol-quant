@@ -28,8 +28,8 @@ use crate::models::{
     PlayerChampionEntryDto, PlayerChampionPoolDto, PlayerFormDto, PlayerFormWindowDto,
     PlayerGameStatDto, RaybetGameRecordDto, RaybetMatchBundleRequest, RaybetMatchBundleResponse,
     RaybetPlayerStatDto, ResponseMeta, SearchHitDto, SyncFileRecordDto, SyncRunRecordDto,
-    SyncStatusDto, TeamDirectoryEntryDto, TeamH2hDto, TeamSummaryDto, TriggerSyncRequest,
-    TriggerSyncResponseDto,
+    SyncStatusDto, TeamDirectoryEntryDto, TeamH2hDto, TeamRatingSummaryDto, TeamSummaryDto,
+    TriggerSyncRequest, TriggerSyncResponseDto,
 };
 use crate::sync::SyncController;
 
@@ -123,6 +123,7 @@ impl Modify for SecurityAddon {
         ChampionsMetaResponseDto,
         RaybetPlayerStatDto,
         RaybetGameRecordDto,
+        TeamRatingSummaryDto,
         PatchChampionPriorEntryDto,
         PatchChampionPriorsDto,
         RaybetMatchBundleRequest,
@@ -421,7 +422,7 @@ pub fn build_ai_manifest() -> AiEndpointsManifest {
                 method: "GET".to_string(),
                 path: "/api/v1/lol/teams/{team}/summary".to_string(),
                 auth: "api_key_optional".to_string(),
-                summary: "Unweighted SQL team summary across win rate, side splits, first objectives, objectives, and early @10/@15".to_string(),
+                summary: "Unweighted SQL team summary across win rate, side splits, first objectives, objectives, early @10/@15, ahead@15/comeback@15, and Global Glicko-2 rating".to_string(),
                 params: vec![
                     p("team", "path", true, "string", "Team name"),
                     p("aliases", "query", false, "string[]", "Comma-separated or repeated aliases"),
@@ -500,7 +501,7 @@ pub fn build_ai_manifest() -> AiEndpointsManifest {
                 method: "POST".to_string(),
                 path: "/api/v1/raybet/match-bundle".to_string(),
                 auth: "api_key_optional".to_string(),
-                summary: "1-round-trip Raybet match context bundle (team_a_games, team_b_games, tournament_games, resolved_patch, raw-count patch_champion_priors)".to_string(),
+                summary: "1-round-trip Raybet match context bundle (team_a_games, team_b_games, tournament_games, resolved_patch, raw-count patch_champion_priors, and Global Glicko-2 team_a_rating/team_b_rating)".to_string(),
                 params: vec![
                     p("team_a_aliases", "body", false, "string[]", "Team A aliases (empty allowed for OUTRIGHT)"),
                     p("team_b_aliases", "body", false, "string[]", "Team B aliases (empty allowed for OUTRIGHT)"),
@@ -516,7 +517,7 @@ pub fn build_ai_manifest() -> AiEndpointsManifest {
                 method: "GET".to_string(),
                 path: "/api/v1/raybet/backtest-games".to_string(),
                 auth: "api_key_optional".to_string(),
-                summary: "Cursor-paginated RaybetGameRecordDto stream for backtesting".to_string(),
+                summary: "Cursor-paginated RaybetGameRecordDto stream (including extended objective and @10/@15 fields) for backtesting".to_string(),
                 params: vec![
                     p("leagues", "query", false, "string[]", "Comma-separated or repeated league codes"),
                     p("from", "query", false, "string", "YYYY-MM-DD"),

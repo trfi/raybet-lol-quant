@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import asyncio
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 import re
 import time
 from pathlib import Path
@@ -33,6 +33,12 @@ _TOURN_STOPWORDS = frozenset({
 _INTL_TAGS = frozenset({"worlds", "world", "msi"})
 _REGIONAL_TAGS = frozenset({"lck", "lpl", "lec", "lcs", "lta", "pcs", "vcs", "cblol", "lla", "prm", "prime", "lfl", "nlc"})
 _BO_STRIP_RE = re.compile(r"/\s*(BO\d|OUTRIGHT)\b.*$", re.I)
+OE_PRIMARY_LEAGUES: frozenset[str] = frozenset({
+    "LCK", "LPL", "LEC", "LCS", "CBLOL", "LCP", "PRM", "PRMP", "EM", "LCKC",
+})
+_OE_FRESH_SKIP_LP_HOURS = 6.0
+_OE_MAX_DELTA_AGE_HOURS = 168.0
+_LP_DELTA_LOOKBACK_HOURS = 48.0
 
 _OE_LEAGUE_MAP_RULES: tuple[tuple[re.Pattern[str], list[str]], ...] = (
     (re.compile(r"\blck\s*(?:challengers|cl\b|academy)|\blckc\b", re.I), ["LCKC"]),
@@ -384,37 +390,38 @@ class LolStatsService:
             )
         )
         league_codes = map_tournament_to_oe_leagues(tournament)
+        showmatch = is_showmatch_tournament(tournament) or res_a.is_showmatch_or_amateur or res_b.is_showmatch_or_amateur
+        ref_now = (now if now.tzinfo else now.replace(tzinfo=timezone.utc)) if now is not None else datetime.now(timezone.utc)
 
         sources_used: list[str] = []
         lp_games: list[GameRecord] = []
         lp_players: list[PlayerGameStat] = []
         tourn_games: list[GameRecord] = []
+        gol_a: GolTeamSummary | None = None
+        gol_b: GolTeamSummary | None = None
 
-        async def _safe_lp_games() -> list[GameRecord]:
+        async def _safe_lp_games(limit: int = 120) -> list[GameRecord]:
             try:
-                return await self.leaguepedia.fetch_games_for_teams(query_names, limit=120, force_refresh=force_refresh)
+                return await self.leaguepedia.fetch_games_for_teams(query_names, limit=limit, force_refresh=force_refresh)
             except Exception:
                 return []
 
-        async def _safe_lp_players() -> list[PlayerGameStat]:
+        async def _safe_lp_players(limit: int = 300) -> list[PlayerGameStat]:
             try:
-                return await self.leaguepedia.fetch_players_for_teams(query_names, limit=300, force_refresh=force_refresh)
+                return await self.leaguepedia.fetch_players_for_teams(query_names, limit=limit, force_refresh=force_refresh)
             except Exception:
                 return []
 
-        async def _safe_lp_tourn() -> list[GameRecord]:
+        async def _safe_lp_tourn(limit: int = 160) -> list[GameRecord]:
             if not tournament:
                 return []
             try:
-                return await self.leaguepedia.fetch_tournament_games(tournament, limit=160, force_refresh=force_refresh)
+                return await self.leaguepedia.fetch_tournament_games(tournament, limit=limit, force_refresh=force_refresh)
             except Exception:
                 return []
 
-        lp_games, lp_players, tourn_games, oe_bundle, gol_a, gol_b = await asyncio.gather(
-            _safe_lp_games(),
-            _safe_lp_players(),
-            _safe_lp_tourn(),
-            self.oe_source.fetch_match_bundle(
+        def _fetch_oe_bundle() -> Any:
+            return self.oe_source.fetch_match_bundle(
                 team_a_aliases=aliases_a,
                 team_b_aliases=aliases_b,
                 league_codes=league_codes or None,
@@ -423,18 +430,94 @@ class LolStatsService:
                 include_patch_priors=True,
                 limit_per_team=60,
                 tournament_limit=160,
-            ),
-            self._fetch_gol_safe(res_a),
-            self._fetch_gol_safe(res_b),
+            )
+
+        use_oe_primary = (
+            self.oe_source.api_enabled
+            and not showmatch
+            and bool(OE_PRIMARY_LEAGUES.intersection(league_codes))
         )
+        used_oe_primary_skip = False
+
+        if use_oe_primary:
+            oe_bundle = await _fetch_oe_bundle()
+            oe_games_a = oe_bundle["team_a_games"]
+            oe_games_b = oe_bundle["team_b_games"]
+            oe_tourn_games = oe_bundle["tournament_games"]
+            as_of_raw = str(oe_bundle.get("data_as_of") or (oe_bundle.get("sync_meta") or {}).get("data_as_of") or "").strip()
+            synced_raw = str(
+                oe_bundle.get("last_synced_at")
+                or (oe_bundle.get("sync_meta") or {}).get("last_synced_at")
+                or as_of_raw
+            ).strip()
+            as_of_dt = parse_utc(as_of_raw)
+            synced_dt = parse_utc(synced_raw)
+            sync_age_hours = ((ref_now - synced_dt).total_seconds() / 3600.0) if synced_dt is not None else None
+            latest_a_dt = max((dt for g in oe_games_a if (dt := parse_utc(g.date_utc)) is not None), default=None)
+            latest_b_dt = max((dt for g in oe_games_b if (dt := parse_utc(g.date_utc)) is not None), default=None)
+            team_anchor_dt = (
+                min(latest_a_dt, latest_b_dt)
+                if (latest_a_dt is not None and latest_b_dt is not None)
+                else (latest_a_dt or latest_b_dt or as_of_dt)
+            )
+            team_age_hours = ((ref_now - team_anchor_dt).total_seconds() / 3600.0) if team_anchor_dt is not None else None
+            oe_primary_ok = (
+                bool(oe_bundle.get("available"))
+                and oe_bundle.get("source") == "oe_api"
+                and len(oe_games_a) >= 5
+                and len(oe_games_b) >= 5
+                and sync_age_hours is not None
+                and sync_age_hours <= _OE_MAX_DELTA_AGE_HOURS
+                and team_anchor_dt is not None
+            )
+            if oe_primary_ok:
+                used_oe_primary_skip = True
+                need_lp_delta = (
+                    team_age_hours is None
+                    or team_age_hours > _OE_FRESH_SKIP_LP_HOURS
+                    or not oe_tourn_games
+                )
+                if need_lp_delta:
+                    delta_games, delta_players = await asyncio.gather(
+                        _safe_lp_games(limit=15),
+                        _safe_lp_players(limit=60),
+                    )
+                    cutoff_dt = team_anchor_dt - timedelta(hours=_LP_DELTA_LOOKBACK_HOURS)
+                    kept_ids: set[str] = set()
+                    for g in delta_games:
+                        g_dt = parse_utc(g.date_utc)
+                        if g_dt is None or g_dt >= cutoff_dt:
+                            lp_games.append(g)
+                            if g.game_id:
+                                kept_ids.add(g.game_id)
+                    lp_players = [p for p in delta_players if not p.game_id or p.game_id in kept_ids]
+                    if not oe_tourn_games:
+                        tourn_games = await _safe_lp_tourn(limit=160)
+            else:
+                lp_games, lp_players, tourn_games, gol_a, gol_b = await asyncio.gather(
+                    _safe_lp_games(limit=120),
+                    _safe_lp_players(limit=300),
+                    _safe_lp_tourn(limit=160),
+                    self._fetch_gol_safe(res_a),
+                    self._fetch_gol_safe(res_b),
+                )
+        else:
+            lp_games, lp_players, tourn_games, oe_bundle, gol_a, gol_b = await asyncio.gather(
+                _safe_lp_games(limit=120),
+                _safe_lp_players(limit=300),
+                _safe_lp_tourn(limit=160),
+                _fetch_oe_bundle(),
+                self._fetch_gol_safe(res_a),
+                self._fetch_gol_safe(res_b),
+            )
 
         if lp_games:
             lp_games = attach_players_to_games(lp_games, lp_players)
             sources_used.append("leaguepedia")
 
-        oe_games_a: list[GameRecord] = oe_bundle["team_a_games"]
-        oe_games_b: list[GameRecord] = oe_bundle["team_b_games"]
-        oe_tourn_games: list[GameRecord] = oe_bundle["tournament_games"]
+        oe_games_a = oe_bundle["team_a_games"]
+        oe_games_b = oe_bundle["team_b_games"]
+        oe_tourn_games = oe_bundle["tournament_games"]
         oe_priors = oe_bundle["patch_champion_priors"]
 
         combined_for_infer = lp_games + oe_games_a + oe_games_b
@@ -444,14 +527,14 @@ class LolStatsService:
                 inferred = infer_canonical_tournament(tournament, combined_for_infer, aliases_a, aliases_b)
                 if inferred:
                     canonical_tournament = inferred
-                    if lp_games:
+                    if lp_games and not (used_oe_primary_skip and oe_tourn_games):
                         try:
                             tourn_games = await self.leaguepedia.fetch_tournament_games(
                                 inferred, limit=160, force_refresh=force_refresh
                             )
                         except Exception:
                             tourn_games = []
-                    if not tourn_games:
+                    if not tourn_games and not (used_oe_primary_skip and oe_tourn_games):
                         tourn_games = [g for g in combined_for_infer if _matches_tournament(g.tournament, inferred)]
             if tourn_games and any(g.source == "leaguepedia" for g in tourn_games) and "leaguepedia" not in sources_used:
                 sources_used.append("leaguepedia")
@@ -485,6 +568,8 @@ class LolStatsService:
             tournament_games=tourn_games,
             canonical_tournament=canonical_tournament,
             oe_patch_prior_counts=oe_priors,
+            team_a_rating=oe_bundle.get("team_a_rating"),
+            team_b_rating=oe_bundle.get("team_b_rating"),
             now=now,
         )
 

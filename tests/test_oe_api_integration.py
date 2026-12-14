@@ -15,9 +15,11 @@ from backend.providers.lol_stats import (
     EntityResolutionResult,
     GameRecord,
     LolStatsService,
+    OE_PRIMARY_LEAGUES,
     PlayerGameStat,
     RateLimitedHttpClient,
     TeamEntityResolver,
+    TeamRatingSummary,
     aggregate_team_stats,
     build_champion_meta,
     build_match_historical_context,
@@ -60,19 +62,48 @@ def test_golden_contract_parity() -> None:
     player = PlayerGameStat.model_validate(golden["raybet_player_stat_dto"])
     assert player.player_name == "Faker"
     assert player.won is True
+    assert player.dpm == pytest.approx(904.6)
+    assert player.damage_share == pytest.approx(0.312)
+    assert player.cspm == pytest.approx(9.48)
+    assert player.vision_score == pytest.approx(34.0)
+    assert player.kills_at_10 == 1
+    assert player.gold_diff_at_15 == 620
+
+    rating = TeamRatingSummary.model_validate(golden["team_rating_summary_dto"])
+    assert rating.team_norm == "t1"
+    assert rating.global_elo == pytest.approx(1642.5)
+    assert rating.global_rd == pytest.approx(64.2)
+    assert rating.games_rated == 42
+    assert rating.win_rate_ahead_15 == pytest.approx(0.84)
+    assert rating.avg_elemental_drakes == pytest.approx(2.6)
+    assert rating.avg_elders == pytest.approx(0.15)
 
     dtos = golden["raybet_game_record_dtos"]
     assert len(dtos) >= 2
     g0 = GameRecord.model_validate(dtos[0])
     assert g0.first_baron_side == "blue"
-    assert g0.kills_at_10_blue == 3
+    assert g0.first_herald_side == "blue"
+    assert g0.first_midtower_side == "blue"
+    assert g0.first_to_three_towers_side == "blue"
+    assert g0.blue_inhibitors == 2 and g0.red_inhibitors == 0
+    assert g0.blue_elemental_drakes == 3 and g0.blue_elders == 1
+    assert g0.blue_void_grubs == 4 and g0.blue_turret_plates == 7
+    assert g0.kills_at_10_blue == 3 and g0.deaths_at_10_blue == 1 and g0.gold_diff_at_10_blue == 920
+    assert g0.kills_at_15_blue == 6 and g0.deaths_at_15_red == 6 and g0.xp_diff_at_15_blue == 1420 and g0.cs_diff_at_15_blue == 18
     assert g0.riot_platform_game_id == "LOLTMNT01_194821"
     assert len(g0.players) == 1
+    assert g0.players[0].gold_diff_at_15 == 620
 
     g1 = GameRecord.model_validate(dtos[1])
     assert g1.kills_at_10_blue is None
+    assert g1.blue_inhibitors is None and g1.blue_elemental_drakes is None and g1.blue_elders is None
+    assert g1.blue_void_grubs is None and g1.blue_turret_plates is None and g1.gold_diff_at_10_blue is None
+    assert g1.kills_at_15_blue is None and g1.xp_diff_at_15_blue is None and g1.cs_diff_at_15_blue is None
     assert g1.riot_platform_game_id is None
     assert g1.first_baron_side == "unknown"
+    assert g1.first_herald_side == "unknown"
+    assert g1.first_midtower_side == "unknown"
+    assert g1.first_to_three_towers_side == "unknown"
     assert g1.players == []
     assert len(g1.blue_bans) == 4
 
@@ -749,3 +780,246 @@ def test_isolation_from_local_dotenv_oe_api_url(tmp_path: Path) -> None:
     svc = LolStatsService(cache_db_path=tmp_path / "cache.db", oe_csv_dir=tmp_path / "missing")
     assert svc.oe_source.oe_api_url == ""
     assert svc.oe_source.is_api_configured is False
+    assert svc.oe_source.api_enabled is False
+
+
+def test_local_csv_extended_telemetry_and_na_preservation(tmp_path: Path) -> None:
+    oe_dir = tmp_path / "oe"
+    oe_dir.mkdir()
+    cols = (
+        "gameid,league,year,split,playoffs,date,patch,position,side,teamname,playername,champion,result,gamelength,"
+        "kills,deaths,assists,teamkills,total cs,totalgold,damagetochampions,dpm,damageshare,cspm,visionscore,"
+        "dragons,elementaldrakes,elders,heralds,void_grubs,turretplates,inhibitors,barons,towers,"
+        "killsat10,deathsat10,golddiffat10,killsat15,deathsat15,golddiffat15,xpdiffat15,csdiffat15,"
+        "firstblood,firsttower,firstdragon,firstbaron,firstherald,firstmidtower,firsttothreetowers"
+    )
+    (oe_dir / "2026_ext.csv").write_text(
+        "\n".join(
+            [
+                cols,
+                "LOLTMNT01_EXT1,LCK,2026,Split 1,0,2026-03-14 10:00:00,16.05,mid,Blue,T1,Faker,Azir,1,1800,6,1,8,18,295,14200,28000,933.3,0.32,9.83,38.0,,,,,,,,,,2,,,,,750,,,,,,,,,",
+                "LOLTMNT01_EXT1,LCK,2026,Split 1,0,2026-03-14 10:00:00,16.05,team,Blue,T1,,,1,1800,18,7,40,18,,61000,,,,,,4,3,1,1,4,7,2,1,9,4,1,1100,8,2,2200,1650,24,1,1,1,1,1,1,1",
+                "LOLTMNT01_EXT1,LCK,2026,Split 1,0,2026-03-14 10:00:00,16.05,team,Red,Gen.G,,,0,1800,7,18,15,7,,51500,,,,,,1,1,0,0,2,2,0,0,3,1,4,-1100,2,8,-2200,-1650,-24,0,0,0,0,0,0,0",
+                "LOLTMNT01_EXT2,LPL,2026,Split 1,0,2026-03-13 10:00:00,16.05,mid,Blue,T1,Faker,Orianna,1,1800,4,2,6,12,260,12000,20000,NA,,NA,NA,,,,,,,,,,NA,,,,,NA,,,,,,,,,",
+                "LOLTMNT01_EXT2,LPL,2026,Split 1,0,2026-03-13 10:00:00,16.05,team,Blue,T1,,,1,1800,12,10,28,12,,55000,,,,,,2,NA,NA,NA,NA,NA,NA,1,7,NA,NA,NA,NA,NA,NA,NA,NA,0,0,0,0,0,0,0",
+                "LOLTMNT01_EXT2,LPL,2026,Split 1,0,2026-03-13 10:00:00,16.05,team,Red,Gen.G,,,0,1800,10,12,20,10,,52000,,,,,,1,NA,NA,NA,NA,NA,NA,0,4,NA,NA,NA,NA,NA,NA,NA,NA,0,0,0,0,0,0,0",
+            ]
+        ),
+        encoding="utf-8",
+    )
+    oe = OraclesElixirSource(RateLimitedHttpClient(cache=DiskCache(tmp_path / "c.db")), csv_dir=oe_dir)
+    assert oe.load_local_csvs() == 2
+    by_id = {g.game_id: g for g in oe.get_games_for_team("T1")}
+    g1 = by_id["LOLTMNT01_EXT1"]
+    assert g1.blue_inhibitors == 2 and g1.red_inhibitors == 0
+    assert g1.blue_elemental_drakes == 3 and g1.red_elemental_drakes == 1
+    assert g1.blue_elders == 1 and g1.red_elders == 0
+    assert g1.blue_heralds == 1 and g1.red_heralds == 0
+    assert g1.blue_void_grubs == 4 and g1.red_void_grubs == 2
+    assert g1.blue_turret_plates == 7 and g1.red_turret_plates == 2
+    assert g1.first_herald_side == "blue" and g1.first_midtower_side == "blue" and g1.first_to_three_towers_side == "blue"
+    assert g1.deaths_at_10_blue == 1 and g1.deaths_at_10_red == 4 and g1.gold_diff_at_10_blue == 1100
+    assert g1.kills_at_15_blue == 8 and g1.deaths_at_15_red == 8 and g1.xp_diff_at_15_blue == 1650 and g1.cs_diff_at_15_blue == 24
+    assert len(g1.players) == 1
+    p1 = g1.players[0]
+    assert p1.dpm == pytest.approx(933.3) and p1.damage_share == pytest.approx(0.32)
+    assert p1.cspm == pytest.approx(9.83) and p1.vision_score == pytest.approx(38.0)
+    assert p1.kills_at_10 == 2 and p1.gold_diff_at_15 == 750
+
+    g2 = by_id["LOLTMNT01_EXT2"]
+    assert g2.blue_inhibitors is None and g2.blue_elemental_drakes is None and g2.blue_elders is None
+    assert g2.blue_void_grubs is None and g2.blue_turret_plates is None
+    assert g2.deaths_at_10_blue is None and g2.gold_diff_at_10_blue is None
+    assert g2.kills_at_15_blue is None and g2.xp_diff_at_15_blue is None and g2.cs_diff_at_15_blue is None
+    assert g2.first_herald_side == "unknown" and g2.first_midtower_side == "unknown" and g2.first_to_three_towers_side == "unknown"
+    assert g2.players[0].dpm is None and g2.players[0].damage_share is None and g2.players[0].gold_diff_at_15 is None
+
+
+@pytest.mark.asyncio
+async def test_oe_primary_fresh_skip_lp_delta_and_fallbacks(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    assert {"LCK", "LPL", "LEC", "LCS", "CBLOL", "LCP", "PRM", "PRMP", "EM", "LCKC"} <= OE_PRIMARY_LEAGUES
+    golden = _load_golden()
+    base_dto = golden["raybet_game_record_dtos"][0]
+    real_async_client = httpx.AsyncClient
+    now = datetime(2026, 3, 16, 12, 0, tzinfo=timezone.utc)
+
+    def _make_dtos(prefix: str, count: int, latest_day: int = 16) -> list[dict[str, Any]]:
+        out: list[dict[str, Any]] = []
+        for idx in range(count):
+            day = max(1, latest_day - idx)
+            hour = "09:30:00" if idx == 0 and latest_day == 16 else "10:00:00"
+            out.append(
+                dict(
+                    base_dto,
+                    game_id=f"LOLTMNT01_{prefix}_{idx}",
+                    riot_platform_game_id=f"LOLTMNT01_{prefix}_{idx}",
+                    date_utc=f"2026-03-{day:02d} {hour}",
+                )
+            )
+        return out
+
+    state: dict[str, Any] = {
+        "as_of": "2026-03-16 09:30:00",
+        "synced_at": "2026-03-16 11:00:00",
+        "latest_day_a": 16,
+        "latest_day_b": 16,
+        "count_a": 6,
+        "count_b": 6,
+        "tourn_count": 2,
+        "status": 200,
+    }
+    call_order: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/api/v1/lol/teams":
+            return httpx.Response(
+                200,
+                json={"success": True, "data": [{"display_name": "T1"}, {"display_name": "Gen.G"}], "meta": {"sync_version": 1, "pagination": {"has_more": False}}},
+            )
+        if request.url.path == "/api/v1/raybet/match-bundle":
+            call_order.append("oe_bundle")
+            if state["status"] == 503:
+                return httpx.Response(503, json={"success": False, "error": {"code": "WARMING_UP"}})
+            rating_a = dict(golden["team_rating_summary_dto"], team_norm="t1", team_name="T1", global_elo=1660.0, games_rated=40)
+            rating_b = dict(golden["team_rating_summary_dto"], team_norm="gen g", team_name="Gen.G", global_elo=1630.0, games_rated=38)
+            return httpx.Response(
+                200,
+                json={
+                    "success": True,
+                    "data": {
+                        "team_a_games": _make_dtos("A", state["count_a"], state["latest_day_a"]),
+                        "team_b_games": _make_dtos("B", state["count_b"], state["latest_day_b"]),
+                        "tournament_games": _make_dtos("T", state["tourn_count"], state["latest_day_a"]),
+                        "resolved_patch": "26.5",
+                        "patch_champion_priors": None,
+                        "team_a_rating": rating_a,
+                        "team_b_rating": rating_b,
+                    },
+                    "meta": {
+                        "data_as_of": state["as_of"],
+                        "sync_updated_at": state["synced_at"],
+                        "sync_version": 1,
+                    },
+                },
+            )
+        return httpx.Response(404)
+
+    transport = httpx.MockTransport(handler)
+    monkeypatch.setattr(httpx, "AsyncClient", lambda *a, **kw: real_async_client(*a, **{**kw, "transport": transport}))
+
+    svc = LolStatsService(
+        cache_db_path=tmp_path / "cache.db",
+        oe_csv_dir=tmp_path / "missing_oe",
+        oe_api_url="http://oe-api:8080",
+    )
+
+    lp_calls: list[tuple[str, int]] = []
+
+    async def fake_lp_games(_names: list[str], *, limit: int = 120, force_refresh: bool = False) -> list[GameRecord]:
+        call_order.append(f"lp_games:{limit}")
+        lp_calls.append(("games", limit))
+        return [
+            GameRecord(
+                game_id="LP_RECENT",
+                source="leaguepedia",
+                tournament="LCK 2026 Split 1",
+                league="LCK",
+                date_utc="2026-03-16 05:00:00",
+                blue_team="T1",
+                red_team="Gen.G",
+                winner_side="blue",
+                blue_kills=15,
+                red_kills=8,
+                duration_min=30.0,
+            ),
+            GameRecord(
+                game_id="LP_OLD",
+                source="leaguepedia",
+                tournament="LCK 2026 Split 1",
+                league="LCK",
+                date_utc="2026-03-01 05:00:00",
+                blue_team="T1",
+                red_team="Gen.G",
+                winner_side="red",
+                blue_kills=8,
+                red_kills=16,
+                duration_min=31.0,
+            ),
+        ]
+
+    async def fake_lp_players(_names: list[str], *, limit: int = 300, force_refresh: bool = False) -> list[PlayerGameStat]:
+        lp_calls.append(("players", limit))
+        return [
+            PlayerGameStat(game_id="LP_RECENT", player_name="Faker", team="T1", role="MID", side="blue", kills=7, deaths=1, assists=6, won=True),
+            PlayerGameStat(game_id="LP_OLD", player_name="OldSub", team="T1", role="MID", side="blue", kills=1, deaths=5, assists=2, won=False),
+        ]
+
+    async def fake_lp_tourn(_t: str, *, limit: int = 160, force_refresh: bool = False) -> list[GameRecord]:
+        lp_calls.append(("tourn", limit))
+        return []
+
+    monkeypatch.setattr(svc.leaguepedia, "fetch_games_for_teams", fake_lp_games)
+    monkeypatch.setattr(svc.leaguepedia, "fetch_players_for_teams", fake_lp_players)
+    monkeypatch.setattr(svc.leaguepedia, "fetch_tournament_games", fake_lp_tourn)
+    monkeypatch.setattr(svc.leaguepedia, "fetch_tournament_teams", lambda *_a, **_kw: _async_empty())
+    monkeypatch.setattr(svc.leaguepedia, "search_team_redirects", lambda *_a, **_kw: _async_empty())
+    monkeypatch.setattr(svc.leaguepedia, "search_teams_directory", lambda *_a, **_kw: _async_empty())
+    monkeypatch.setattr(svc.golgg, "list_teams", lambda *_a, **_kw: _async_empty())
+    monkeypatch.setattr(svc.golgg, "fetch_team_summary", lambda *_a, **_kw: _async_none())
+
+    # 1. Fresh OE (<= 6h old) on LCK with >=5 games each and tournament_games -> skips LP completely!
+    ctx_fresh = await svc.get_match_context("T1", "Gen.G", tournament="LCK 2026 Split 1/BO3", now=now)
+    assert lp_calls == []
+    assert call_order == ["oe_bundle"]
+    assert "oracles_elixir" in ctx_fresh.sources_used
+    assert "leaguepedia" not in ctx_fresh.sources_used
+    assert ctx_fresh.team_a.global_elo == pytest.approx(1660.0)
+    assert ctx_fresh.team_b.global_elo == pytest.approx(1630.0)
+    assert ctx_fresh.team_a.global_games_rated == 40
+
+    # 2. Lagging league (global as_of is fresh, but team games are 2 days old) -> per-team LP-Delta keeps recent games!
+    lp_calls.clear()
+    call_order.clear()
+    state["as_of"] = "2026-03-16 09:30:00"
+    state["latest_day_a"] = 14
+    state["latest_day_b"] = 14
+    ctx_delta = await svc.get_match_context("T1", "Gen.G", tournament="Prime League 2nd Division/BO3", now=now)
+    assert call_order[0] == "oe_bundle"
+    assert ("games", 15) in lp_calls
+    assert ("players", 60) in lp_calls
+    assert all(kind != "tourn" for kind, _ in lp_calls)
+    assert "LP_RECENT" in ctx_delta.team_a.recent_game_ids
+    assert "LP_OLD" not in ctx_delta.team_a.recent_game_ids
+
+    # 2b. Off-season: data_as_of > 168h old, but last_synced_at is fresh (1h ago) -> stays in OE-Primary delta mode
+    lp_calls.clear()
+    state["as_of"] = "2026-02-20 10:00:00"
+    state["synced_at"] = "2026-03-16 11:00:00"
+    await svc.get_match_context("T1", "Gen.G", tournament="LCK 2026 Split 1/BO3", now=now)
+    assert ("games", 15) in lp_calls and ("games", 120) not in lp_calls
+
+    # 3. Non-primary league (VCS) or Showmatch -> runs full Leaguepedia (120 / 300 / 160)
+    lp_calls.clear()
+    state["as_of"] = "2026-03-16 09:30:00"
+    state["latest_day_a"] = 16
+    state["latest_day_b"] = 16
+    await svc.get_match_context("T1", "Gen.G", tournament="VCS 2026 Spring/BO3", now=now)
+    assert ("games", 120) in lp_calls and ("players", 300) in lp_calls and ("tourn", 160) in lp_calls
+
+    lp_calls.clear()
+    await svc.get_match_context("T1", "Gen.G", tournament="LOL Caster and Host Championship/BO3", now=now)
+    assert ("games", 120) in lp_calls and ("players", 300) in lp_calls and ("tourn", 160) in lp_calls
+
+    # 4. OE-Primary league but < 5 OE games -> falls back to full Leaguepedia
+    lp_calls.clear()
+    state["count_a"] = 3
+    await svc.get_match_context("T1", "Gen.G", tournament="LCK 2026 Split 1/BO3", now=now)
+    assert ("games", 120) in lp_calls and ("players", 300) in lp_calls and ("tourn", 160) in lp_calls
+
+    # 5. OE 503 WARMING_UP -> falls back to full Leaguepedia cleanly
+    lp_calls.clear()
+    state["count_a"] = 6
+    state["status"] = 503
+    await svc.get_match_context("T1", "Gen.G", tournament="LCK 2026 Split 1/BO3", now=now)
+    assert ("games", 120) in lp_calls and ("players", 300) in lp_calls and ("tourn", 160) in lp_calls
+    await svc.aclose()

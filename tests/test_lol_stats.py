@@ -15,8 +15,10 @@ from backend.providers.lol_stats import (
     PlayerGameStat,
     RateLimitedHttpClient,
     TeamEntityResolver,
+    TeamRatingSummary,
     aggregate_team_stats,
     build_match_historical_context,
+    compute_team_champion_metrics,
     make_acronym,
     score_candidate,
 )
@@ -354,3 +356,283 @@ async def test_entity_resolver_blocks_disbanded_or_foreign_short_tags_and_strips
     res_crowded = TeamEntityResolver(_CrowdedRedirectsLeaguepedia(http), _StubGolGG(http), oe)
     bvp_res = await res_crowded.resolve_team("BvP", tournament=prm, tournament_teams_hint=["Kanji Esports"])
     assert bvp_res.method == "unresolved" and bvp_res.leaguepedia_page is None
+
+
+def test_direct_early_rates_agency_support_telemetry_and_lane_diff() -> None:
+    now = datetime(2026, 3, 20, 0, 0, tzinfo=timezone.utc)
+    res_a = EntityResolutionResult(
+        raw_name="Alpha",
+        canonical_name="Alpha",
+        leaguepedia_aliases=["Alpha"],
+        confidence=0.98,
+        method="exact_alias",
+        is_low_data=False,
+    )
+    res_b = EntityResolutionResult(
+        raw_name="Beta",
+        canonical_name="Beta",
+        leaguepedia_aliases=["Beta"],
+        confidence=0.98,
+        method="exact_alias",
+        is_low_data=False,
+    )
+
+    roles = ("TOP", "JUNGLE", "MID", "BOT", "SUPPORT")
+    dmg_a = {"TOP": 0.21, "JUNGLE": 0.14, "MID": 0.27, "BOT": 0.26, "SUPPORT": 0.12}
+    dmg_b = {"TOP": 0.23, "JUNGLE": 0.17, "MID": 0.28, "BOT": 0.27, "SUPPORT": 0.05}
+    gd_a = {"TOP": 300, "JUNGLE": 250, "MID": 600, "BOT": 450, "SUPPORT": 150}
+    gd_b = {"TOP": -100, "JUNGLE": -200, "MID": -400, "BOT": -150, "SUPPORT": -50}
+
+    games_a: list[GameRecord] = []
+    games_b: list[GameRecord] = []
+    for i in range(6):
+        gid_a = f"LOLTMNT01_A_{i}"
+        # Also test LP + OE field-merge on i == 0
+        if i == 0:
+            games_a.append(
+                GameRecord(
+                    game_id=f"LP_A_{i}",
+                    source="leaguepedia",
+                    tournament="LCK 2026 Split 1",
+                    league="LCK",
+                    date_utc=f"2026-03-{10 + i:02d} 10:00:00",
+                    blue_team="Alpha",
+                    red_team="Gamma",
+                    winner_side="blue",
+                    blue_kills=18,
+                    red_kills=8,
+                    duration_min=29.0,
+                    riot_platform_game_id=gid_a,
+                )
+            )
+        players_a = [
+            PlayerGameStat(
+                game_id=gid_a,
+                player_name=f"A_{r}",
+                team="Alpha",
+                role=r,
+                side="blue",
+                champion="Lux" if r == "SUPPORT" else "Azir",
+                kills=5 if r != "SUPPORT" else 2,
+                deaths=1,
+                assists=8,
+                won=True,
+                dpm=700.0 if r != "SUPPORT" else 420.0,
+                damage_share=dmg_a[r],
+                cspm=9.0 if r != "SUPPORT" else 1.2,
+                vision_score=30.0 if r != "SUPPORT" else 70.0,
+                kills_at_10=2 if r == "MID" else 1,
+                gold_diff_at_15=gd_a[r],
+            )
+            for r in roles
+        ]
+        games_a.append(
+            GameRecord(
+                game_id=gid_a,
+                source="oracles_elixir",
+                tournament="LCK 2026 Split 1",
+                league="LCK",
+                date_utc=f"2026-03-{10 + i:02d} 10:00:00",
+                blue_team="Alpha",
+                red_team="Gamma",
+                winner_side="blue",
+                blue_kills=18,
+                red_kills=8,
+                duration_min=29.0,
+                blue_inhibitors=2,
+                red_inhibitors=0,
+                blue_elemental_drakes=3,
+                red_elemental_drakes=1,
+                blue_elders=0,
+                red_elders=0,
+                blue_heralds=1,
+                red_heralds=0,
+                blue_void_grubs=4,
+                red_void_grubs=1,
+                blue_turret_plates=9,
+                red_turret_plates=2,
+                kills_at_10_blue=5,
+                kills_at_10_red=1,
+                deaths_at_10_blue=1,
+                deaths_at_10_red=5,
+                gold_diff_at_10_blue=1500,
+                kills_at_15_blue=9,
+                kills_at_15_red=2,
+                deaths_at_15_blue=2,
+                deaths_at_15_red=9,
+                gold_diff_at_15_blue=2600,
+                xp_diff_at_15_blue=2100,
+                cs_diff_at_15_blue=28,
+                first_blood_side="blue",
+                first_tower_side="blue",
+                first_dragon_side="blue",
+                first_baron_side="blue",
+                first_herald_side="blue",
+                first_midtower_side="blue",
+                first_to_three_towers_side="blue",
+                riot_platform_game_id=gid_a,
+                players=players_a,
+            )
+        )
+
+        gid_b = f"LOLTMNT01_B_{i}"
+        players_b = [
+            PlayerGameStat(
+                game_id=gid_b,
+                player_name=f"B_{r}",
+                team="Beta",
+                role=r,
+                side="blue",
+                champion="Lulu" if r == "SUPPORT" else "Orianna",
+                kills=3 if r != "SUPPORT" else 0,
+                deaths=4,
+                assists=6,
+                won=False,
+                dpm=520.0 if r != "SUPPORT" else 180.0,
+                damage_share=dmg_b[r],
+                cspm=8.0 if r != "SUPPORT" else 0.9,
+                vision_score=28.0 if r != "SUPPORT" else 130.0,
+                kills_at_10=0,
+                gold_diff_at_15=gd_b[r],
+            )
+            for r in roles
+        ]
+        games_b.append(
+            GameRecord(
+                game_id=gid_b,
+                source="oracles_elixir",
+                tournament="LCK 2026 Split 1",
+                league="LCK",
+                date_utc=f"2026-03-{10 + i:02d} 10:00:00",
+                blue_team="Beta",
+                red_team="Delta",
+                winner_side="red",
+                blue_kills=9,
+                red_kills=19,
+                duration_min=33.0,
+                blue_inhibitors=0,
+                red_inhibitors=2,
+                blue_elemental_drakes=1,
+                red_elemental_drakes=3,
+                blue_elders=0,
+                red_elders=1,
+                blue_heralds=0,
+                red_heralds=1,
+                blue_void_grubs=1,
+                red_void_grubs=4,
+                blue_turret_plates=2,
+                red_turret_plates=8,
+                kills_at_10_blue=1,
+                kills_at_10_red=4,
+                deaths_at_10_blue=4,
+                deaths_at_10_red=1,
+                gold_diff_at_10_blue=-1400,
+                kills_at_15_blue=2,
+                kills_at_15_red=8,
+                deaths_at_15_blue=8,
+                deaths_at_15_red=2,
+                gold_diff_at_15_blue=-2400,
+                xp_diff_at_15_blue=-1900,
+                cs_diff_at_15_blue=-22,
+                first_blood_side="red",
+                first_tower_side="red",
+                first_dragon_side="red",
+                first_baron_side="red",
+                first_herald_side="red",
+                players=players_b,
+            )
+        )
+
+    # Without team_rating -> falls back cleanly to weighted local game averages
+    ctx_local = build_match_historical_context(
+        match_id="m_ext",
+        tournament="LCK 2026 Split 1",
+        bo_format="BO3",
+        res_a=res_a,
+        res_b=res_b,
+        games_a=games_a,
+        games_b=games_b,
+        players_a=[],
+        players_b=[],
+        now=now,
+    )
+    assert ctx_local.team_a.games_played == 6  # LP_A_0 merged cleanly with LOLTMNT01_A_0
+    assert ctx_local.team_a.early_stats_source == "direct"
+    assert ctx_local.team_a.global_elo is None
+    assert ctx_local.team_a.avg_gd10 == pytest.approx(1500.0)
+    assert ctx_local.team_a.avg_gd15 == pytest.approx(2600.0)
+    assert ctx_local.team_a.avg_xpd15 == pytest.approx(2100.0)
+    assert ctx_local.team_a.avg_csd15 == pytest.approx(28.0)
+    assert ctx_local.team_a.win_rate_ahead_15 == pytest.approx(1.0)
+    assert ctx_local.team_b.comeback_rate_behind_15 == pytest.approx(0.0)
+    assert ctx_local.team_a.first_herald_rate == pytest.approx(1.0)
+    assert ctx_local.team_a.avg_void_grubs == pytest.approx(4.0)
+    assert ctx_local.team_a.avg_turret_plates == pytest.approx(9.0)
+    assert ctx_local.team_a.avg_inhibitors_for == pytest.approx(2.0)
+    assert ctx_local.team_a.avg_inhibitors_against == pytest.approx(0.0)
+    assert ctx_local.team_a.avg_elemental_drakes == pytest.approx(3.0)
+    assert ctx_local.team_b.avg_elders == pytest.approx(0.0)
+    assert ctx_local.team_a.kills_at_10_for == pytest.approx(5.0)
+    assert ctx_local.team_a.deaths_at_10_avg == pytest.approx(1.0)
+    assert ctx_local.team_a.kills_at_15_for == pytest.approx(9.0)
+    assert ctx_local.team_a.deaths_at_15_avg == pytest.approx(2.0)
+
+    # Direct @10/@15 rates & early agency strongly favor Alpha over Beta
+    assert ctx_local.team_a.first_to_5_kills_rate > 0.75
+    assert ctx_local.team_b.first_to_5_kills_rate < 0.28
+    assert ctx_local.team_a.first_to_10_kills_rate > 0.78
+    assert ctx_local.team_b.first_to_10_kills_rate < 0.25
+    assert ctx_local.team_a.early_agency_score > 0.78
+    assert ctx_local.team_b.early_agency_score < 0.25
+
+    # Support telemetry & aggression: high damage_share + lower vision_score > low damage_share + ward-bot vision_score
+    assert ctx_local.team_a.support_avg_damage_share == pytest.approx(0.12)
+    assert ctx_local.team_a.support_avg_vision_score == pytest.approx(70.0)
+    assert ctx_local.team_b.support_avg_damage_share == pytest.approx(0.05)
+    assert ctx_local.team_b.support_avg_vision_score == pytest.approx(130.0)
+    assert ctx_local.team_a.support_kill_aggression > ctx_local.team_b.support_kill_aggression
+
+    # Direct telemetry sensitivity in compute_team_champion_metrics
+    m_aggro = compute_team_champion_metrics([], [], support_avg_kills=0.9, support_avg_damage_share=0.14, support_avg_vision_score=65.0)
+    m_ward = compute_team_champion_metrics([], [], support_avg_kills=0.9, support_avg_damage_share=0.05, support_avg_vision_score=130.0)
+    assert m_aggro["support_kill_aggression"] > m_ward["support_kill_aggression"]
+
+    # PlayerPropProfile telemetry, role_damage_shares, and lane_diff_at_15
+    mid_a = next(p for p in ctx_local.team_a.active_roster if p.role == "MID")
+    assert mid_a.avg_dpm == pytest.approx(700.0)
+    assert mid_a.avg_damage_share == pytest.approx(0.27)
+    assert mid_a.avg_cspm == pytest.approx(9.0)
+    assert mid_a.avg_vision_score == pytest.approx(30.0)
+    assert mid_a.avg_kills_at_10 == pytest.approx(2.0)
+    assert mid_a.avg_gold_diff_at_15 == pytest.approx(600.0)
+    assert len(ctx_local.team_a.role_damage_shares) == 5
+    assert sum(ctx_local.team_a.role_damage_shares) == pytest.approx(1.0, abs=0.002)
+    assert ctx_local.lane_diff_at_15 == {
+        "TOP": 400.0,
+        "JUNGLE": 450.0,
+        "MID": 1000.0,
+        "BOT": 600.0,
+        "SUPPORT": 200.0,
+    }
+    api_stats = ctx_local.to_api_historical_stats()
+    assert api_stats["lane_diff_at_15"] == ctx_local.lane_diff_at_15
+    assert api_stats["team_comparison"]["team_a"]["avg_gd15"] == pytest.approx(2600.0)
+    assert api_stats["team_comparison"]["team_a"]["first_herald_rate"] == pytest.approx(1.0)
+
+    # With OE TeamRatingSummary -> populates global_elo/rd/games_rated & rating summaries
+    rating_a = TeamRatingSummary(
+        team_norm="alpha",
+        team_name="Alpha",
+        global_elo=1685.2,
+        global_rd=58.4,
+        games_rated=52,
+        win_rate_ahead_15=0.88,
+        avg_gd15=1920.0,
+    )
+    stats_rated = aggregate_team_stats(res_a, games_a, [], team_rating=rating_a, now=now)
+    assert stats_rated.global_elo == pytest.approx(1685.2)
+    assert stats_rated.global_rd == pytest.approx(58.4)
+    assert stats_rated.global_games_rated == 52
+    assert stats_rated.win_rate_ahead_15 == pytest.approx(0.88)
+    assert stats_rated.avg_gd15 == pytest.approx(1920.0)
+    assert stats_rated.avg_turret_plates == pytest.approx(9.0)  # None on rating -> falls back to local game average

@@ -64,6 +64,12 @@ class PlayerRoleStats(BaseModel):
     avg_deaths: float = 2.8
     var_deaths: float = 4.5
     kill_share_pct: float = 20.0
+    avg_dpm: float | None = None
+    avg_damage_share: float | None = None
+    avg_cspm: float | None = None
+    avg_vision_score: float | None = None
+    avg_kills_at_10: float | None = None
+    avg_gold_diff_at_15: float | None = None
 
 
 class TeamQuantitativeStats(BaseModel):
@@ -116,6 +122,29 @@ class TeamQuantitativeStats(BaseModel):
     maps_played_last_72h: int = 0
     is_marquee_brand: bool = False
     top_champions: list[str] = Field(default_factory=list)
+    global_elo: float | None = None
+    global_rd: float | None = None
+    global_games_rated: int = 0
+    win_rate_ahead_15: float | None = None
+    comeback_rate_behind_15: float | None = None
+    avg_gd15: float | None = None
+    avg_gd10: float | None = None
+    avg_xpd15: float | None = None
+    avg_csd15: float | None = None
+    first_herald_rate: float | None = None
+    avg_void_grubs: float | None = None
+    avg_turret_plates: float | None = None
+    avg_inhibitors_for: float | None = None
+    avg_inhibitors_against: float | None = None
+    avg_elemental_drakes: float | None = None
+    avg_elders: float | None = None
+    early_stats_source: str = "proxy"
+    kills_at_10_for: float | None = None
+    deaths_at_10_avg: float | None = None
+    kills_at_15_for: float | None = None
+    deaths_at_15_avg: float | None = None
+    lane_gd15_by_role: dict[str, float] = Field(default_factory=dict)
+    role_damage_shares: list[float] = Field(default_factory=list)
 
 
 class H2HSummary(BaseModel):
@@ -147,6 +176,7 @@ class MatchQuantitativeContext(BaseModel):
     tournament_meta: dict[str, Any] = Field(default_factory=dict)
     champion_meta: dict[str, Any] = Field(default_factory=dict)
     is_showmatch: bool = False
+    lane_diff_at_15: dict[str, float] = Field(default_factory=dict)
     warnings: list[str] = Field(default_factory=list)
 
 

@@ -26,6 +26,36 @@ class PlayerGameStat(BaseModel):
     gold: int = 0
     damage: int = 0
     won: bool = False
+    dpm: float | None = None
+    damage_share: float | None = None
+    cspm: float | None = None
+    vision_score: float | None = None
+    kills_at_10: int | None = None
+    gold_diff_at_15: int | None = None
+
+
+class TeamRatingSummary(BaseModel):
+    team_norm: str = ""
+    team_name: str = ""
+    global_elo: float = 1500.0
+    global_rd: float = 200.0
+    games_rated: int = 0
+    last_game_date: str | None = None
+    win_rate_ahead_15: float | None = None
+    comeback_rate_behind_15: float | None = None
+    ahead_15_games: int = 0
+    behind_15_games: int = 0
+    avg_gd15: float | None = None
+    avg_gd10: float | None = None
+    avg_xpd15: float | None = None
+    avg_csd15: float | None = None
+    first_herald_rate: float | None = None
+    avg_void_grubs: float | None = None
+    avg_turret_plates: float | None = None
+    avg_inhibitors_for: float | None = None
+    avg_inhibitors_against: float | None = None
+    avg_elemental_drakes: float | None = None
+    avg_elders: float | None = None
 
 
 class GameRecord(BaseModel):
@@ -51,13 +81,37 @@ class GameRecord(BaseModel):
     red_barons: int = 0
     blue_towers: int = 0
     red_towers: int = 0
+    blue_inhibitors: int | None = None
+    red_inhibitors: int | None = None
+    blue_elemental_drakes: int | None = None
+    red_elemental_drakes: int | None = None
+    blue_elders: int | None = None
+    red_elders: int | None = None
+    blue_heralds: int | None = None
+    red_heralds: int | None = None
+    blue_void_grubs: int | None = None
+    red_void_grubs: int | None = None
+    blue_turret_plates: int | None = None
+    red_turret_plates: int | None = None
     kills_at_10_blue: int | None = None
     kills_at_10_red: int | None = None
+    deaths_at_10_blue: int | None = None
+    deaths_at_10_red: int | None = None
+    gold_diff_at_10_blue: int | None = None
+    kills_at_15_blue: int | None = None
+    kills_at_15_red: int | None = None
+    deaths_at_15_blue: int | None = None
+    deaths_at_15_red: int | None = None
     gold_diff_at_15_blue: int | None = None
+    xp_diff_at_15_blue: int | None = None
+    cs_diff_at_15_blue: int | None = None
     first_blood_side: SideType = "unknown"
     first_tower_side: SideType = "unknown"
     first_dragon_side: SideType = "unknown"
     first_baron_side: SideType = "unknown"
+    first_herald_side: SideType = "unknown"
+    first_midtower_side: SideType = "unknown"
+    first_to_three_towers_side: SideType = "unknown"
     blue_picks: list[str] = Field(default_factory=list)
     red_picks: list[str] = Field(default_factory=list)
     blue_bans: list[str] = Field(default_factory=list)
@@ -158,6 +212,12 @@ class PlayerPropProfile(BaseModel):
     std_deaths: float = 0.0
     avg_assists: float = 0.0
     kill_share_pct: float = 0.0
+    avg_dpm: float | None = None
+    avg_damage_share: float | None = None
+    avg_cspm: float | None = None
+    avg_vision_score: float | None = None
+    avg_kills_at_10: float | None = None
+    avg_gold_diff_at_15: float | None = None
 
 
 class TeamAggregateStats(BaseModel):
@@ -172,6 +232,30 @@ class TeamAggregateStats(BaseModel):
     red_games: int = 0
     elo_rating: float = 1500.0
     glicko_rd: float = 140.0
+    global_elo: float | None = None
+    global_rd: float | None = None
+    global_games_rated: int = 0
+    win_rate_ahead_15: float | None = None
+    comeback_rate_behind_15: float | None = None
+    avg_gd15: float | None = None
+    avg_gd10: float | None = None
+    avg_xpd15: float | None = None
+    avg_csd15: float | None = None
+    first_herald_rate: float | None = None
+    avg_void_grubs: float | None = None
+    avg_turret_plates: float | None = None
+    avg_inhibitors_for: float | None = None
+    avg_inhibitors_against: float | None = None
+    avg_elemental_drakes: float | None = None
+    avg_elders: float | None = None
+    kills_at_10_for: float | None = None
+    deaths_at_10_avg: float | None = None
+    kills_at_15_for: float | None = None
+    deaths_at_15_avg: float | None = None
+    lane_gd15_by_role: dict[str, float] = Field(default_factory=dict)
+    role_damage_shares: list[float] = Field(default_factory=list)
+    support_avg_damage_share: float | None = None
+    support_avg_vision_score: float | None = None
     avg_kills_for: float = 13.0
     std_kills_for: float = 5.0
     avg_kills_against: float = 13.0
@@ -266,11 +350,17 @@ class MatchHistoricalContext(BaseModel):
     is_low_data_warning: bool = True
     tournament_meta: TournamentMetaSnapshot = Field(default_factory=TournamentMetaSnapshot)
     champion_meta: ChampionMetaSummary = Field(default_factory=ChampionMetaSummary)
+    lane_diff_at_15: dict[str, float] = Field(default_factory=dict)
     sources_used: list[str] = Field(default_factory=list)
     warnings: list[str] = Field(default_factory=list)
 
     @staticmethod
+    def _opt_round(val: float | None, ndigits: int) -> float | None:
+        return round(val, ndigits) if val is not None else None
+
+    @staticmethod
     def _serialize_team_comparison(team: TeamAggregateStats) -> dict[str, Any]:
+        opt = MatchHistoricalContext._opt_round
         return {
             "win_rate_last_10": round(team.win_rate_last_10, 3),
             "blue_side_wr": round(team.blue_side_wr, 3),
@@ -292,6 +382,25 @@ class MatchHistoricalContext(BaseModel):
             "effective_sample_size": round(team.effective_sample_size, 2),
             "region_code": team.region_code,
             "region_elo_offset": round(team.region_elo_offset, 1),
+            "global_elo": opt(team.global_elo, 1),
+            "global_rd": opt(team.global_rd, 1),
+            "global_games_rated": team.global_games_rated,
+            "win_rate_ahead_15": opt(team.win_rate_ahead_15, 3),
+            "comeback_rate_behind_15": opt(team.comeback_rate_behind_15, 3),
+            "avg_gd15": opt(team.avg_gd15, 1),
+            "avg_gd10": opt(team.avg_gd10, 1),
+            "avg_xpd15": opt(team.avg_xpd15, 1),
+            "avg_csd15": opt(team.avg_csd15, 1),
+            "first_herald_rate": opt(team.first_herald_rate, 3),
+            "avg_void_grubs": opt(team.avg_void_grubs, 2),
+            "avg_turret_plates": opt(team.avg_turret_plates, 2),
+            "avg_inhibitors_for": opt(team.avg_inhibitors_for, 2),
+            "avg_inhibitors_against": opt(team.avg_inhibitors_against, 2),
+            "avg_elemental_drakes": opt(team.avg_elemental_drakes, 2),
+            "avg_elders": opt(team.avg_elders, 2),
+            "lane_gd15_by_role": {k: round(v, 1) for k, v in team.lane_gd15_by_role.items()},
+            "support_avg_damage_share": opt(team.support_avg_damage_share, 3),
+            "support_avg_vision_score": opt(team.support_avg_vision_score, 1),
             "champion_pool_depth": round(team.champion_pool_depth, 3),
             "support_kill_aggression": round(team.support_kill_aggression, 3),
             "early_agency_score": round(team.early_agency_score, 3),
@@ -320,6 +429,7 @@ class MatchHistoricalContext(BaseModel):
             "h2h": self.h2h.model_dump(),
             "tournament_meta": self.tournament_meta.model_dump(),
             "champion_meta": self.champion_meta.model_dump(),
+            "lane_diff_at_15": {k: round(v, 1) for k, v in self.lane_diff_at_15.items()},
             "team_comparison": {
                 "team_a": self._serialize_team_comparison(self.team_a),
                 "team_b": self._serialize_team_comparison(self.team_b),

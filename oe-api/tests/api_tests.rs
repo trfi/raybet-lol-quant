@@ -16,7 +16,8 @@ use oe_api::models::{
     AiEndpointsManifest, ApiResponse, ChampionsMetaResponseDto, GameDetailDto, HealthResponse,
     ImportSyncResponseDto, LeagueSummaryDto, PatchSummaryDto, PlayerChampionPoolDto, PlayerFormDto,
     RaybetGameRecordDto, RaybetMatchBundleRequest, RaybetMatchBundleResponse, RaybetPlayerStatDto,
-    SearchHitDto, SyncStatusDto, TeamDirectoryEntryDto, TeamH2hDto, TeamSummaryDto,
+    SearchHitDto, SyncStatusDto, TeamDirectoryEntryDto, TeamH2hDto, TeamRatingSummaryDto,
+    TeamSummaryDto,
 };
 use oe_api::routes::{build_router, AppState};
 use oe_api::sync::{FixedClock, SyncController};
@@ -781,6 +782,24 @@ async fn test_all_lol_endpoints_and_query_deserializers() {
     assert_eq!(s.early_stats_sample_games, 1);
     assert_eq!(s.first_baron_rate, Some(1.0));
     assert_eq!(s.avg_atakhans, None);
+    assert!(s.global_elo.unwrap() > 1500.0);
+    assert!(s.global_rd.unwrap() > 0.0 && s.global_rd.unwrap() <= 300.0);
+    assert_eq!(s.games_rated, Some(1));
+    assert_eq!(s.win_rate_ahead_15, Some(1.0));
+    assert_eq!(s.comeback_rate_behind_15, None);
+    assert_eq!(s.ahead_15_games, 1);
+    assert_eq!(s.behind_15_games, 0);
+    assert_eq!(s.avg_gd15, Some(513.0));
+    assert_eq!(s.avg_gd10, Some(1979.0));
+    assert_eq!(s.avg_xpd15, Some(1888.0));
+    assert_eq!(s.avg_csd15, Some(57.0));
+    assert_eq!(s.first_herald_rate, Some(1.0));
+    assert_eq!(s.avg_void_grubs, Some(2.0));
+    assert_eq!(s.avg_turret_plates, Some(15.0));
+    assert_eq!(s.avg_inhibitors_for, Some(1.0));
+    assert_eq!(s.avg_inhibitors_against, Some(0.0));
+    assert_eq!(s.avg_elemental_drakes, Some(4.0));
+    assert_eq!(s.avg_elders, Some(0.0));
 
     let (status, _, body) = send_req(
         &app,
@@ -917,9 +936,53 @@ async fn test_raybet_match_bundle_outright_lookback_and_backtest_cursor() {
     let bundle: ApiResponse<RaybetMatchBundleResponse> = serde_json::from_slice(&body).unwrap();
     assert_eq!(bundle.data.team_a_games.len(), 1);
     assert_eq!(bundle.data.team_b_games.len(), 1);
-    assert_eq!(bundle.data.team_a_games[0].players.len(), 10);
-    assert_eq!(bundle.data.team_a_games[0].first_baron_side, "blue");
-    assert_eq!(bundle.data.team_a_games[0].patch, "26.1");
+    let g_a = &bundle.data.team_a_games[0];
+    assert_eq!(g_a.players.len(), 10);
+    assert_eq!(g_a.first_baron_side, "blue");
+    assert_eq!(g_a.first_herald_side, "blue");
+    assert_eq!(g_a.first_midtower_side, "blue");
+    assert_eq!(g_a.first_to_three_towers_side, "blue");
+    assert_eq!(g_a.blue_inhibitors, Some(1));
+    assert_eq!(g_a.red_inhibitors, Some(0));
+    assert_eq!(g_a.blue_elemental_drakes, Some(4));
+    assert_eq!(g_a.red_elemental_drakes, Some(0));
+    assert_eq!(g_a.blue_elders, Some(0));
+    assert_eq!(g_a.red_elders, Some(0));
+    assert_eq!(g_a.blue_heralds, Some(1));
+    assert_eq!(g_a.red_heralds, Some(0));
+    assert_eq!(g_a.blue_void_grubs, Some(2));
+    assert_eq!(g_a.red_void_grubs, Some(1));
+    assert_eq!(g_a.blue_turret_plates, Some(15));
+    assert_eq!(g_a.red_turret_plates, Some(15));
+    assert_eq!(g_a.gold_diff_at_10_blue, Some(1979));
+    assert_eq!(g_a.kills_at_15_blue, Some(3));
+    assert_eq!(g_a.deaths_at_15_blue, Some(3));
+    assert_eq!(g_a.xp_diff_at_15_blue, Some(1888));
+    assert_eq!(g_a.cs_diff_at_15_blue, Some(57));
+    assert_eq!(g_a.patch, "26.1");
+    let p0 = &g_a.players[0];
+    assert!(p0.dpm.is_some());
+    assert!(p0.damage_share.is_some());
+    assert!(p0.cspm.is_some());
+    assert!(p0.vision_score.is_some());
+    assert!(p0.kills_at_10.is_some());
+    assert!(p0.gold_diff_at_15.is_some());
+
+    let rating_a = bundle.data.team_a_rating.expect("team_a_rating present");
+    let rating_b = bundle.data.team_b_rating.expect("team_b_rating present");
+    assert_eq!(rating_a.team_norm, "dn soopers");
+    assert!(rating_a.global_elo > 1500.0);
+    assert_eq!(rating_a.games_rated, 1);
+    assert_eq!(rating_a.win_rate_ahead_15, Some(1.0));
+    assert_eq!(rating_a.avg_gd15, Some(513.0));
+    assert_eq!(rating_a.avg_inhibitors_for, Some(1.0));
+    assert_eq!(rating_a.avg_inhibitors_against, Some(0.0));
+    assert_eq!(rating_a.avg_elemental_drakes, Some(4.0));
+    assert_eq!(rating_a.avg_elders, Some(0.0));
+    assert_eq!(rating_b.team_norm, "kt rolster");
+    assert!(rating_b.global_elo < 1500.0);
+    assert_eq!(rating_b.comeback_rate_behind_15, Some(0.0));
+
     assert_eq!(bundle.data.tournament_games.len(), 1);
     assert!(
         bundle.data.tournament_games[0].players.is_empty(),
@@ -983,6 +1046,8 @@ async fn test_raybet_match_bundle_outright_lookback_and_backtest_cursor() {
     let b_out: ApiResponse<RaybetMatchBundleResponse> = serde_json::from_slice(&body).unwrap();
     assert!(b_out.data.team_a_games.is_empty());
     assert!(b_out.data.team_b_games.is_empty());
+    assert!(b_out.data.team_a_rating.is_none());
+    assert!(b_out.data.team_b_rating.is_none());
     assert_eq!(b_out.data.tournament_games.len(), 2);
     assert_eq!(b_out.data.resolved_patch.as_deref(), Some("26.1"));
 
@@ -1047,8 +1112,24 @@ async fn test_raybet_match_bundle_outright_lookback_and_backtest_cursor() {
             .find(|g| g.game_id == "13060-13060_game_1")
             .unwrap();
         assert_eq!(lpl.kills_at_10_blue, None);
+        assert_eq!(lpl.gold_diff_at_10_blue, None);
+        assert_eq!(lpl.xp_diff_at_15_blue, None);
+        assert_eq!(lpl.blue_turret_plates, None);
+        assert_eq!(lpl.first_herald_side, "unknown");
         assert_eq!(lpl.riot_platform_game_id, None);
         assert_eq!(lpl.blue_barons, 0);
+
+        let lck = resp
+            .data
+            .iter()
+            .find(|g| g.game_id == "LOLTMNT03_337058")
+            .unwrap();
+        assert_eq!(lck.blue_inhibitors, Some(1));
+        assert_eq!(lck.blue_elemental_drakes, Some(4));
+        assert_eq!(lck.blue_turret_plates, Some(15));
+        assert_eq!(lck.first_herald_side, "blue");
+        assert_eq!(lck.gold_diff_at_10_blue, Some(1979));
+        assert_eq!(lck.xp_diff_at_15_blue, Some(1888));
     }
 }
 
@@ -1135,6 +1216,11 @@ async fn test_json_rejection_envelopes_body_limit_and_golden_dtos() {
         serde_json::from_value(golden_player.clone()).expect("deserialize RaybetPlayerStatDto");
     assert_eq!(serde_json::to_value(&parsed_player).unwrap(), golden_player);
 
+    let golden_rating = golden["team_rating_summary_dto"].clone();
+    let parsed_rating: TeamRatingSummaryDto =
+        serde_json::from_value(golden_rating.clone()).expect("deserialize TeamRatingSummaryDto");
+    assert_eq!(serde_json::to_value(&parsed_rating).unwrap(), golden_rating);
+
     let golden_games = golden["raybet_game_record_dtos"].clone();
     let parsed_games: Vec<RaybetGameRecordDto> =
         serde_json::from_value(golden_games.clone()).expect("deserialize RaybetGameRecordDto[]");
@@ -1168,4 +1254,69 @@ async fn test_json_rejection_envelopes_body_limit_and_golden_dtos() {
         live_keys, golden_keys,
         "RaybetGameRecordDto wire keys must match oe_contract_golden.json 1:1"
     );
+
+    let live_player_keys: std::collections::BTreeSet<_> = val["data"]["team_a_games"][0]["players"]
+        [0]
+        .as_object()
+        .unwrap()
+        .keys()
+        .collect();
+    let golden_player_keys: std::collections::BTreeSet<_> =
+        golden["raybet_player_stat_dto"].as_object().unwrap().keys().collect();
+    assert_eq!(
+        live_player_keys, golden_player_keys,
+        "RaybetPlayerStatDto wire keys must match oe_contract_golden.json 1:1"
+    );
+
+    let live_rating_keys: std::collections::BTreeSet<_> =
+        val["data"]["team_a_rating"].as_object().unwrap().keys().collect();
+    let golden_rating_keys: std::collections::BTreeSet<_> =
+        golden["team_rating_summary_dto"].as_object().unwrap().keys().collect();
+    assert_eq!(
+        live_rating_keys, golden_rating_keys,
+        "TeamRatingSummaryDto wire keys must match oe_contract_golden.json 1:1"
+    );
+}
+
+#[tokio::test]
+async fn test_match_bundle_prefers_most_recent_alias_rating() {
+    let (_tmp, app, _, db, _) = setup_app(|_| {}, true).await;
+
+    db.write(|conn| {
+        conn.execute(
+            "INSERT INTO team_ratings (
+                team_norm, team_name, global_elo, global_rd, global_vol, games_rated,
+                last_game_date, win_rate_ahead_15, comeback_rate_behind_15,
+                ahead_15_games, behind_15_games, updated_at
+             ) VALUES
+             ('old org', 'Old Org', 1420.0, 52.0, 0.06, 120, '2025-10-01 12:00:00', 0.65, 0.20, 40, 30, '2026-03-17 12:00:00'),
+             ('new org', 'New Org', 1660.0, 74.0, 0.06, 12, '2026-03-15 12:00:00', 0.85, 0.35, 8, 4, '2026-03-17 12:00:00')",
+            [],
+        )?;
+        Ok(())
+    })
+    .await
+    .unwrap();
+
+    let (status, _, body) = send_req(
+        &app,
+        Request::builder()
+            .method(Method::POST)
+            .uri("/api/v1/raybet/match-bundle")
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(
+                json!({
+                    "team_a_aliases": ["Old Org", "New Org"],
+                    "include_players": false
+                })
+                .to_string(),
+            ))
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let resp: ApiResponse<RaybetMatchBundleResponse> = serde_json::from_slice(&body).unwrap();
+    let rating = resp.data.team_a_rating.expect("team_a_rating present");
+    assert!((rating.global_elo - 1660.0).abs() < 1e-6);
+    assert_eq!(rating.games_rated, 12);
 }

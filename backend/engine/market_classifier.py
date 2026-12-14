@@ -1,41 +1,19 @@
-"""Canonical Raybet Vietnamese & English LOL market classifier and selection parser."""
+"""Canonical Raybet Vietnamese & English LOL market classifier."""
 from __future__ import annotations
 
-from dataclasses import dataclass
 import re
-import unicodedata
 
+from backend.engine.market_selection_parser import (
+    ParsedMarketSpec,
+    ParsedSelectionSpec,
+    _fold,
+    _identify_team,
+    _match_team_prefix,
+    parse_selection,
+)
 
-@dataclass(frozen=True)
-class ParsedSelectionSpec:
-    outcome_key: str
-    line: float | None
-    score_tuple: tuple[int, int] | None = None
-    target_team: str = ""
-
-
-@dataclass(frozen=True)
-class ParsedMarketSpec:
-    round_key: str
-    round_label: str
-    round_index: int
-    market_type: str
-    market_category: str
-    is_modelable: bool
-    race_target: int | None = None
-    target_team: str = ""
-
-
-_NUM_RE = re.compile(r"([+-]?\d+(?:\.\d+)?)")
-_SCORE_RE = re.compile(r"(\d)\s*[-:]\s*(\d)")
 _RACE_RE = re.compile(r"(?:đạt|được|first\s+to|race\s+to)\s*(\d+)\s*(?:mạng|kills?)", re.IGNORECASE)
-_MULTIWAY_RAW_OUTCOME = frozenset({"most_picked_champion", "most_banned_champion", "outright_winner"})
 _BARON_BUFF_TOKS = ("bua loi", "hand of baron", "hand_of_baron", "baron buff", "baron_buff", "members to gain", "members_to_gain", "nguoi nhan")
-
-
-def _fold(text: str) -> str:
-    norm = unicodedata.normalize("NFD", (text or "").lower().strip()).replace("đ", "d")
-    return "".join(ch for ch in norm if unicodedata.category(ch) != "Mn")
 
 
 def normalize_round(round_label: str) -> tuple[str, str, int]:
@@ -78,7 +56,8 @@ def classify_market(
     if rt == "dragon_stolen_prop" or (("drake" in f or "dragon" in f or "rong" in f) and any(k in f for k in ("stolen", "steal", "cuop"))):
         return ParsedMarketSpec(r_key, r_lbl, r_idx, "dragon_stolen_prop", "prop", False)
     if rt == "elder_dragon_prop" or "elder dragon" in f or "rong ngan tuoi" in f:
-        return ParsedMarketSpec(r_key, r_lbl, r_idx, "elder_dragon_prop", "prop", False)
+        is_spawned = "spawn" in f or "xuat hien" in f
+        return ParsedMarketSpec(r_key, r_lbl, r_idx, "elder_dragon_prop", "prop", not is_spawned)
     if rt == "first_dragon_time_prop" or (("dragon" in f or "drake" in f or "rong" in f) and any(k in f for k in ("time", "thoi gian", "minute", "phut"))):
         return ParsedMarketSpec(r_key, r_lbl, r_idx, "first_dragon_time_prop", "prop", False)
     if rt == "first_high_ground_tower_location_prop" or (("high ground" in f or "tru nha linh" in f or "tru cao" in f or "tru" in f or "tower" in f or "turret" in f) and any(k in f for k in ("location", "vi tri"))):
@@ -124,7 +103,7 @@ def classify_market(
     if rt == "dragon_soul" or "long hon" in f or "dragon soul" in f:
         return ParsedMarketSpec(r_key, r_lbl, r_idx, "dragon_soul", "prop", True)
     if rt == "dragon_handicap" or (("rong" in f or "dragon" in f) and ("diem chap" in f or "handicap" in f)):
-        return ParsedMarketSpec(r_key, r_lbl, r_idx, "dragon_handicap", "prop", False)
+        return ParsedMarketSpec(r_key, r_lbl, r_idx, "dragon_handicap", "prop", True)
     if rt == "first_dragon" or (("rong" in f or "dragon" in f) and ("dau tien" in f or "first" in f)):
         return ParsedMarketSpec(r_key, r_lbl, r_idx, "first_dragon", "prop", True)
     if rt == "total_dragons_ou" or (("rong" in f or "dragon" in f) and any(k in f for k in ("tong so", "total", "lon nho", "bi giet", "slain"))):
@@ -136,11 +115,11 @@ def classify_market(
     if rt == "tower_handicap" or (("tru" in f or "tower" in f or "turret" in f) and ("diem chap" in f or "handicap" in f)):
         return ParsedMarketSpec(r_key, r_lbl, r_idx, "tower_handicap", "prop", True)
     if rt == "first_tower" or (("tru" in f or "tower" in f or "turret" in f) and ("dau tien" in f or "first" in f)):
-        return ParsedMarketSpec(r_key, r_lbl, r_idx, "first_tower", "prop", False)
+        return ParsedMarketSpec(r_key, r_lbl, r_idx, "first_tower", "prop", True)
     if rt == "total_towers_ou" or (("tru" in f or "tower" in f or "turret" in f) and any(k in f for k in ("tong so", "total", "pha huy", "destroyed", "lon nho"))):
         return ParsedMarketSpec(r_key, r_lbl, r_idx, "total_towers_ou", "prop", True)
     if rt == "first_inhibitor" or (("nha linh" in f or "inhibitor" in f or "barrack" in f) and ("dau tien" in f or "first" in f)):
-        return ParsedMarketSpec(r_key, r_lbl, r_idx, "first_inhibitor", "prop", False)
+        return ParsedMarketSpec(r_key, r_lbl, r_idx, "first_inhibitor", "prop", True)
     if rt == "total_inhibitors_ou" or (("nha linh" in f or "inhibitor" in f) and any(k in f for k in ("tong so", "total", "pha huy", "destroy", "lon nho"))):
         return ParsedMarketSpec(r_key, r_lbl, r_idx, "total_inhibitors_ou", "prop", True)
 
@@ -180,56 +159,7 @@ def classify_market(
     return ParsedMarketSpec(r_key, r_lbl, r_idx, rt or "unknown_prop", "prop", False)
 
 
-def parse_selection(
-    selection_name: str, spec: ParsedMarketSpec, team_a: str, team_b: str,
-    explicit_line: float | None = None, selection_index: int = 0,
-) -> ParsedSelectionSpec:
-    raw = (selection_name or "").strip()
-    f, fa, fb = _fold(raw), _fold(team_a), _fold(team_b)
-    if spec.market_type == "kills_odd_even":
-        return ParsedSelectionSpec(outcome_key="odd" if ("odd" in f or "le" in f) else "even", line=None)
-    if spec.market_type in _MULTIWAY_RAW_OUTCOME:
-        return ParsedSelectionSpec(outcome_key=raw, line=None)
-    if spec.market_type == "dragon_soul":
-        if f in {"yes", "co", "true", "nhan duoc", "co long hon"} or f.startswith("co ") or "yes" in f:
-            return ParsedSelectionSpec(outcome_key="yes", line=None)
-        if f in {"no", "khong", "false", "khong co"} or f.startswith("khong ") or "no" in f:
-            return ParsedSelectionSpec(outcome_key="no", line=None)
-    if spec.market_type == "exact_map_score" and (sm := _SCORE_RE.search(raw)):
-        s1, s2 = int(sm.group(1)), int(sm.group(2))
-        pos_a, pos_b = (f.find(fa) if fa else -1), (f.find(fb) if fb else -1)
-        if pos_b != -1 and (pos_a == -1 or pos_b < pos_a):
-            s1, s2 = s2, s1
-        return ParsedSelectionSpec(outcome_key=f"{s1}-{s2}", line=None, score_tuple=(s1, s2))
-    if spec.market_type.endswith("_ou"):
-        line = explicit_line if explicit_line is not None else (abs(float(m.group(1))) if (m := _NUM_RE.search(raw)) else None)
-        if raw.startswith(">") or "over" in f or "tai" in f or "lon" in f:
-            return ParsedSelectionSpec(outcome_key="over", line=line, target_team=spec.target_team)
-        if raw.startswith("<") or "under" in f or "xiu" in f or "nho" in f:
-            return ParsedSelectionSpec(outcome_key="under", line=line, target_team=spec.target_team)
-        return ParsedSelectionSpec(outcome_key="over" if selection_index == 0 else "under", line=line, target_team=spec.target_team)
-
-    matches = _NUM_RE.findall(raw)
-    line = explicit_line if explicit_line is not None else (float(matches[-1]) if matches else None)
-    if f not in {fa, fb}:
-        if "蓝方" in raw or f in {"blue", "blue side", "ben xanh", "doi xanh"} or any(k in f for k in ("blue side", "ben xanh", "doi xanh")):
-            return ParsedSelectionSpec(outcome_key="blue", line=line, target_team="blue")
-        if "红方" in raw or f in {"red", "red side", "ben do", "doi do"} or any(k in f for k in ("red side", "ben do", "doi do")):
-            return ParsedSelectionSpec(outcome_key="red", line=line, target_team="red")
-
-    side = _identify_team(raw, team_a, team_b, selection_index)
-    return ParsedSelectionSpec(outcome_key=side, line=line, target_team=side)
-
-
-def _match_team_prefix(text: str, team_a: str, team_b: str) -> str:
-    ft, fa, fb = _fold(text), _fold(team_a), _fold(team_b)
-    if fa and (ft.startswith(fa + " ") or f" {fa} " in ft):
-        return "A"
-    return "B" if (fb and (ft.startswith(fb + " ") or f" {fb} " in ft)) else ""
-
-
-def _identify_team(text: str, team_a: str, team_b: str, idx: int) -> str:
-    ft, fa, fb = _fold(text), _fold(team_a), _fold(team_b)
-    if fa and fa in ft and (not fb or fb not in ft or ft.find(fa) <= ft.find(fb)):
-        return "A"
-    return "B" if (fb and fb in ft) else ("A" if idx == 0 else "B")
+__all__ = [
+    "ParsedMarketSpec", "ParsedSelectionSpec", "_fold", "_identify_team",
+    "_match_team_prefix", "classify_market", "normalize_round", "parse_selection",
+]

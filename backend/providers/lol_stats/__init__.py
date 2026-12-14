@@ -28,6 +28,7 @@ from .models import (
     PlayerGameStat,
     PlayerPropProfile,
     TeamAggregateStats,
+    TeamRatingSummary,
     TournamentMetaSnapshot,
 )
 from .region_priors import (
@@ -36,7 +37,7 @@ from .region_priors import (
     infer_region_code,
     is_marquee_brand,
 )
-from .service import LolStatsService, map_tournament_to_oe_leagues
+from .service import LolStatsService, OE_PRIMARY_LEAGUES, map_tournament_to_oe_leagues
 from .tournament_meta import (
     build_tournament_meta_snapshot,
     canonical_patch_prefix,
@@ -61,11 +62,13 @@ __all__ = [
     "LLMDisambiguator",
     "LolStatsService",
     "MatchHistoricalContext",
+    "OE_PRIMARY_LEAGUES",
     "PlayerGameStat",
     "PlayerPropProfile",
     "RateLimitedHttpClient",
     "TeamAggregateStats",
     "TeamEntityResolver",
+    "TeamRatingSummary",
     "TournamentMetaSnapshot",
     "aggregate_team_stats",
     "build_champion_meta",

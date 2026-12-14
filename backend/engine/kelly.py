@@ -8,16 +8,19 @@ import unicodedata
 
 _SCORE_RE = re.compile(r"(\d)\s*[-:]\s*(\d)")
 _SIDE_CLUSTER_MARKETS = frozenset({
-    "match_winner", "map_winner", "map_handicap", "exact_map_score", "kill_handicap", "tower_handicap",
+    "match_winner", "map_winner", "map_handicap", "exact_map_score", "kill_handicap",
+    "tower_handicap", "dragon_handicap", "first_inhibitor",
 })
-_TEMPO_SCRIPT_MARKETS = frozenset({"game_duration_ou", "total_dragons_ou", "dragon_soul", "total_barons_ou"})
+_TEMPO_SCRIPT_MARKETS = frozenset({
+    "game_duration_ou", "total_dragons_ou", "dragon_soul", "elder_dragon_prop", "total_barons_ou",
+})
 _PROP_GROUP_PREFIX = {
     "total_kills_ou": "kills_total", "team_total_kills_ou": "team_kills", "pre_10m_kills_ou": "pre10m",
     "race_to_kills_winner": "race", "race_to_kills_handicap": "race", "race_to_kills_total_ou": "race",
     "race_max_player_kills_ou": "race", "max_player_kills_ou": "max_kills", "max_player_deaths_ou": "max_deaths",
     "support_total_kills_ou": "support_kills", "surviving_champions_ou": "surviving", "first_blood": "first_blood",
-    "first_dragon": "first_dragon", "first_baron": "first_baron", "total_towers_ou": "towers_total",
-    "total_inhibitors_ou": "inhibitors_total", "total_maps_ou": "total_maps",
+    "first_tower": "first_tower", "first_dragon": "first_dragon", "first_baron": "first_baron",
+    "total_towers_ou": "towers_total", "total_inhibitors_ou": "inhibitors_total", "total_maps_ou": "total_maps",
 }
 
 

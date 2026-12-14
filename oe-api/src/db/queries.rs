@@ -14,8 +14,8 @@ use crate::models::{
     PlayerFormQuery, PlayerFormWindowDto, PlayerGameStatDto, RaybetBacktestGamesQuery,
     RaybetGameRecordDto, RaybetMatchBundleRequest, RaybetMatchBundleResponse, RaybetPlayerStatDto,
     ResponseMeta, SearchHitDto, SearchQuery, SyncFileRecordDto, SyncRunRecordDto,
-    TeamDirectoryEntryDto, TeamGamesQuery, TeamH2hDto, TeamH2hQuery, TeamSummaryDto,
-    TeamSummaryQuery, TeamsListQuery,
+    TeamDirectoryEntryDto, TeamGamesQuery, TeamH2hDto, TeamH2hQuery, TeamRatingSummaryDto,
+    TeamSummaryDto, TeamSummaryQuery, TeamsListQuery,
 };
 use crate::normalize::{canonical_patch_prefix, normalize_aliases, normalize_name};
 
@@ -226,8 +226,21 @@ const RAYBET_GAME_SELECT_COLUMNS: &str = "
     g.blue_kills, g.red_kills, g.blue_gold, g.red_gold,
     g.blue_dragons, g.red_dragons, g.blue_barons, g.red_barons,
     g.blue_towers, g.red_towers,
-    g.kills_at_10_blue, g.kills_at_10_red, g.gold_diff_at_15_blue,
+    g.blue_inhibitors, g.red_inhibitors,
+    g.blue_elemental_drakes, g.red_elemental_drakes,
+    g.blue_elders, g.red_elders,
+    g.blue_heralds, g.red_heralds,
+    g.blue_void_grubs, g.red_void_grubs,
+    g.blue_turret_plates, g.red_turret_plates,
+    g.kills_at_10_blue, g.kills_at_10_red,
+    g.deaths_at_10_blue, g.deaths_at_10_red,
+    g.gold_diff_at_10_blue,
+    g.kills_at_15_blue, g.kills_at_15_red,
+    g.deaths_at_15_blue, g.deaths_at_15_red,
+    g.gold_diff_at_15_blue,
+    g.xp_diff_at_15_blue, g.cs_diff_at_15_blue,
     g.first_blood_side, g.first_tower_side, g.first_dragon_side, g.first_baron_side,
+    g.first_herald_side, g.first_midtower_side, g.first_to_three_towers_side,
     g.blue_picks_json, g.red_picks_json, g.blue_bans_json, g.red_bans_json,
     g.riot_platform_game_id
 ";
@@ -242,7 +255,8 @@ const PLAYER_SELECT_COLUMNS: &str = "
 
 const RAYBET_PLAYER_SELECT_COLUMNS: &str = "
     game_id, player_name, team_name, position, side, champion,
-    kills, deaths, assists, total_cs, total_gold, damage_to_champions, won
+    kills, deaths, assists, total_cs, total_gold, damage_to_champions, won,
+    dpm, damage_share, cspm, vision_score, kills_at_10, gold_diff_at_15
 ";
 
 fn map_game_detail_row(row: &Row<'_>) -> rusqlite::Result<GameDetailDto> {
@@ -469,13 +483,37 @@ fn map_raybet_game_row(row: &Row<'_>) -> rusqlite::Result<RaybetGameRecordDto> {
     let red_barons: Option<i64> = row.get(next())?;
     let blue_towers: Option<i64> = row.get(next())?;
     let red_towers: Option<i64> = row.get(next())?;
+    let blue_inhibitors: Option<i64> = row.get(next())?;
+    let red_inhibitors: Option<i64> = row.get(next())?;
+    let blue_elemental_drakes: Option<i64> = row.get(next())?;
+    let red_elemental_drakes: Option<i64> = row.get(next())?;
+    let blue_elders: Option<i64> = row.get(next())?;
+    let red_elders: Option<i64> = row.get(next())?;
+    let blue_heralds: Option<i64> = row.get(next())?;
+    let red_heralds: Option<i64> = row.get(next())?;
+    let blue_void_grubs: Option<i64> = row.get(next())?;
+    let red_void_grubs: Option<i64> = row.get(next())?;
+    let blue_turret_plates: Option<i64> = row.get(next())?;
+    let red_turret_plates: Option<i64> = row.get(next())?;
     let kills_at_10_blue: Option<i64> = row.get(next())?;
     let kills_at_10_red: Option<i64> = row.get(next())?;
+    let deaths_at_10_blue: Option<i64> = row.get(next())?;
+    let deaths_at_10_red: Option<i64> = row.get(next())?;
+    let gold_diff_at_10_blue: Option<i64> = row.get(next())?;
+    let kills_at_15_blue: Option<i64> = row.get(next())?;
+    let kills_at_15_red: Option<i64> = row.get(next())?;
+    let deaths_at_15_blue: Option<i64> = row.get(next())?;
+    let deaths_at_15_red: Option<i64> = row.get(next())?;
     let gold_diff_at_15_blue: Option<i64> = row.get(next())?;
+    let xp_diff_at_15_blue: Option<i64> = row.get(next())?;
+    let cs_diff_at_15_blue: Option<i64> = row.get(next())?;
     let first_blood_raw: String = row.get(next())?;
     let first_tower_raw: String = row.get(next())?;
     let first_dragon_raw: String = row.get(next())?;
     let first_baron_raw: String = row.get(next())?;
+    let first_herald_raw: String = row.get(next())?;
+    let first_midtower_raw: String = row.get(next())?;
+    let first_to_three_towers_raw: String = row.get(next())?;
     let blue_picks_raw: String = row.get(next())?;
     let red_picks_raw: String = row.get(next())?;
     let blue_bans_raw: String = row.get(next())?;
@@ -504,13 +542,37 @@ fn map_raybet_game_row(row: &Row<'_>) -> rusqlite::Result<RaybetGameRecordDto> {
         red_barons: red_barons.unwrap_or(0),
         blue_towers: blue_towers.unwrap_or(0),
         red_towers: red_towers.unwrap_or(0),
+        blue_inhibitors,
+        red_inhibitors,
+        blue_elemental_drakes,
+        red_elemental_drakes,
+        blue_elders,
+        red_elders,
+        blue_heralds,
+        red_heralds,
+        blue_void_grubs,
+        red_void_grubs,
+        blue_turret_plates,
+        red_turret_plates,
         kills_at_10_blue,
         kills_at_10_red,
+        deaths_at_10_blue,
+        deaths_at_10_red,
+        gold_diff_at_10_blue,
+        kills_at_15_blue,
+        kills_at_15_red,
+        deaths_at_15_blue,
+        deaths_at_15_red,
         gold_diff_at_15_blue,
+        xp_diff_at_15_blue,
+        cs_diff_at_15_blue,
         first_blood_side: sanitize_raybet_side(&first_blood_raw),
         first_tower_side: sanitize_raybet_side(&first_tower_raw),
         first_dragon_side: sanitize_raybet_side(&first_dragon_raw),
         first_baron_side: sanitize_raybet_side(&first_baron_raw),
+        first_herald_side: sanitize_raybet_side(&first_herald_raw),
+        first_midtower_side: sanitize_raybet_side(&first_midtower_raw),
+        first_to_three_towers_side: sanitize_raybet_side(&first_to_three_towers_raw),
         blue_picks: parse_json_strings(&blue_picks_raw),
         red_picks: parse_json_strings(&red_picks_raw),
         blue_bans: parse_json_strings(&blue_bans_raw),
@@ -541,6 +603,12 @@ fn map_raybet_player_row(row: &Row<'_>) -> rusqlite::Result<RaybetPlayerStatDto>
     let gold: Option<i64> = row.get(next())?;
     let damage: Option<i64> = row.get(next())?;
     let won: i64 = row.get(next())?;
+    let dpm: Option<f64> = row.get(next())?;
+    let damage_share: Option<f64> = row.get(next())?;
+    let cspm: Option<f64> = row.get(next())?;
+    let vision_score: Option<f64> = row.get::<_, Option<i64>>(next())?.map(|v| v as f64);
+    let kills_at_10: Option<i64> = row.get(next())?;
+    let gold_diff_at_15: Option<i64> = row.get(next())?;
 
     Ok(RaybetPlayerStatDto {
         game_id,
@@ -556,7 +624,69 @@ fn map_raybet_player_row(row: &Row<'_>) -> rusqlite::Result<RaybetPlayerStatDto>
         gold: gold.unwrap_or(0),
         damage: damage.unwrap_or(0),
         won: won != 0,
+        dpm,
+        damage_share,
+        cspm,
+        vision_score,
+        kills_at_10,
+        gold_diff_at_15,
     })
+}
+
+fn fetch_team_rating_for_norms(
+    conn: &Connection,
+    team_norms: &[String],
+) -> Result<Option<TeamRatingSummaryDto>, ApiError> {
+    if team_norms.is_empty() {
+        return Ok(None);
+    }
+    let sql = format!(
+        "SELECT team_norm, team_name, global_elo, global_rd, games_rated, last_game_date,
+                win_rate_ahead_15, comeback_rate_behind_15, ahead_15_games, behind_15_games,
+                avg_gd15, avg_gd10, avg_xpd15, avg_csd15,
+                first_herald_rate, avg_void_grubs, avg_turret_plates,
+                avg_inhibitors_for, avg_inhibitors_against, avg_elemental_drakes, avg_elders
+         FROM team_ratings
+         WHERE team_norm IN ({})
+         ORDER BY last_game_date DESC, games_rated DESC
+         LIMIT 1",
+        sql_placeholders(team_norms.len())
+    );
+    let params: Vec<SqlValue> = team_norms.iter().cloned().map(SqlValue::Text).collect();
+    let rating = conn
+        .query_row(&sql, params_from_iter(params.iter()), |row| {
+            let last_raw: String = row.get(5)?;
+            let last_game_date = if last_raw.trim().is_empty() {
+                None
+            } else {
+                Some(last_raw)
+            };
+            Ok(TeamRatingSummaryDto {
+                team_norm: row.get(0)?,
+                team_name: row.get(1)?,
+                global_elo: row.get(2)?,
+                global_rd: row.get(3)?,
+                games_rated: row.get(4)?,
+                last_game_date,
+                win_rate_ahead_15: row.get(6)?,
+                comeback_rate_behind_15: row.get(7)?,
+                ahead_15_games: row.get(8)?,
+                behind_15_games: row.get(9)?,
+                avg_gd15: row.get(10)?,
+                avg_gd10: row.get(11)?,
+                avg_xpd15: row.get(12)?,
+                avg_csd15: row.get(13)?,
+                first_herald_rate: row.get(14)?,
+                avg_void_grubs: row.get(15)?,
+                avg_turret_plates: row.get(16)?,
+                avg_inhibitors_for: row.get(17)?,
+                avg_inhibitors_against: row.get(18)?,
+                avg_elemental_drakes: row.get(19)?,
+                avg_elders: row.get(20)?,
+            })
+        })
+        .optional()?;
+    Ok(rating)
 }
 
 fn fetch_players_for_games(
@@ -1467,48 +1597,56 @@ pub async fn query_team_summary(
             format!("(SELECT * FROM team_game_stats {where_sql})")
         };
 
+        let rating = fetch_team_rating_for_norms(conn, &matched_norms)?;
+
         let agg_sql = format!(
             "SELECT
                 COUNT(*) AS games_played,
-                COALESCE(SUM(won), 0) AS wins,
-                SUM(CASE WHEN side = 'blue' THEN 1 ELSE 0 END) AS blue_games,
-                COALESCE(SUM(CASE WHEN side = 'blue' THEN won ELSE 0 END), 0) AS blue_wins,
-                SUM(CASE WHEN side = 'red' THEN 1 ELSE 0 END) AS red_games,
-                COALESCE(SUM(CASE WHEN side = 'red' THEN won ELSE 0 END), 0) AS red_wins,
-                SUM(CASE WHEN datacompleteness = 'complete' THEN 1 ELSE 0 END) AS complete_games,
-                COALESCE(SUM(has_early_stats), 0) AS early_stats_sample_games,
-                COALESCE(AVG(CAST(duration_sec AS REAL)), 0.0) AS avg_duration_sec,
-                AVG(CAST(kills AS REAL)),
-                AVG(CAST(deaths AS REAL)),
-                AVG(CAST(total_gold AS REAL)),
-                AVG(CAST(first_blood AS REAL)),
-                AVG(CAST(first_tower AS REAL)),
-                AVG(CAST(first_midtower AS REAL)),
-                AVG(CAST(first_to_three_towers AS REAL)),
-                AVG(CAST(first_dragon AS REAL)),
-                AVG(CAST(first_herald AS REAL)),
-                AVG(CAST(first_baron AS REAL)),
-                AVG(CAST(dragons AS REAL)),
-                AVG(CAST(elemental_drakes AS REAL)),
-                AVG(CAST(elders AS REAL)),
-                AVG(CAST(heralds AS REAL)),
-                AVG(CAST(void_grubs AS REAL)),
-                AVG(CAST(atakhans AS REAL)),
-                AVG(CAST(barons AS REAL)),
-                AVG(CAST(towers AS REAL)),
-                AVG(CAST(turret_plates AS REAL)),
-                AVG(CAST(inhibitors AS REAL)),
-                AVG(CAST(kills_at_10 AS REAL)),
-                AVG(CAST(deaths_at_10 AS REAL)),
-                AVG(CAST(gold_at_10 AS REAL)),
-                AVG(CAST(gold_diff_at_10 AS REAL)),
-                AVG(CAST(kills_at_15 AS REAL)),
-                AVG(CAST(deaths_at_15 AS REAL)),
-                AVG(CAST(gold_at_15 AS REAL)),
-                AVG(CAST(gold_diff_at_15 AS REAL)),
-                AVG(CAST(xp_diff_at_15 AS REAL)),
-                AVG(CAST(cs_diff_at_15 AS REAL))
-             FROM {source_table}"
+                COALESCE(SUM(s.won), 0) AS wins,
+                SUM(CASE WHEN s.side = 'blue' THEN 1 ELSE 0 END) AS blue_games,
+                COALESCE(SUM(CASE WHEN s.side = 'blue' THEN s.won ELSE 0 END), 0) AS blue_wins,
+                SUM(CASE WHEN s.side = 'red' THEN 1 ELSE 0 END) AS red_games,
+                COALESCE(SUM(CASE WHEN s.side = 'red' THEN s.won ELSE 0 END), 0) AS red_wins,
+                SUM(CASE WHEN s.datacompleteness = 'complete' THEN 1 ELSE 0 END) AS complete_games,
+                COALESCE(SUM(s.has_early_stats), 0) AS early_stats_sample_games,
+                COALESCE(AVG(CAST(s.duration_sec AS REAL)), 0.0) AS avg_duration_sec,
+                AVG(CAST(s.kills AS REAL)),
+                AVG(CAST(s.deaths AS REAL)),
+                AVG(CAST(s.total_gold AS REAL)),
+                AVG(CAST(s.first_blood AS REAL)),
+                AVG(CAST(s.first_tower AS REAL)),
+                AVG(CAST(s.first_midtower AS REAL)),
+                AVG(CAST(s.first_to_three_towers AS REAL)),
+                AVG(CAST(s.first_dragon AS REAL)),
+                AVG(CAST(s.first_herald AS REAL)),
+                AVG(CAST(s.first_baron AS REAL)),
+                AVG(CAST(s.dragons AS REAL)),
+                AVG(CAST(s.elemental_drakes AS REAL)),
+                AVG(CAST(s.elders AS REAL)),
+                AVG(CAST(s.heralds AS REAL)),
+                AVG(CAST(s.void_grubs AS REAL)),
+                AVG(CAST(s.atakhans AS REAL)),
+                AVG(CAST(s.barons AS REAL)),
+                AVG(CAST(s.towers AS REAL)),
+                AVG(CAST(s.turret_plates AS REAL)),
+                AVG(CAST(s.inhibitors AS REAL)),
+                AVG(CAST(CASE WHEN s.side = 'blue' THEN g.red_inhibitors ELSE g.blue_inhibitors END AS REAL)),
+                AVG(CAST(s.kills_at_10 AS REAL)),
+                AVG(CAST(s.deaths_at_10 AS REAL)),
+                AVG(CAST(s.gold_at_10 AS REAL)),
+                AVG(CAST(s.gold_diff_at_10 AS REAL)),
+                AVG(CAST(s.kills_at_15 AS REAL)),
+                AVG(CAST(s.deaths_at_15 AS REAL)),
+                AVG(CAST(s.gold_at_15 AS REAL)),
+                AVG(CAST(s.gold_diff_at_15 AS REAL)),
+                AVG(CAST(s.xp_diff_at_15 AS REAL)),
+                AVG(CAST(s.cs_diff_at_15 AS REAL)),
+                COALESCE(SUM(CASE WHEN s.gold_diff_at_15 > 0 THEN 1 ELSE 0 END), 0),
+                COALESCE(SUM(CASE WHEN s.gold_diff_at_15 > 0 AND s.won = 1 THEN 1 ELSE 0 END), 0),
+                COALESCE(SUM(CASE WHEN s.gold_diff_at_15 < 0 THEN 1 ELSE 0 END), 0),
+                COALESCE(SUM(CASE WHEN s.gold_diff_at_15 < 0 AND s.won = 1 THEN 1 ELSE 0 END), 0)
+             FROM {source_table} s
+             LEFT JOIN games g ON g.game_id = s.game_id"
         );
 
         let summary = conn.query_row(&agg_sql, params_from_iter(params.iter()), |row| {
@@ -1531,6 +1669,52 @@ pub async fn query_team_summary(
             let complete_games: i64 = row.get::<_, Option<i64>>(next())?.unwrap_or(0);
             let early_stats_sample_games: i64 = row.get(next())?;
             let avg_duration_sec: f64 = row.get(next())?;
+            let avg_kills: Option<f64> = row.get(next())?;
+            let avg_deaths: Option<f64> = row.get(next())?;
+            let avg_total_gold: Option<f64> = row.get(next())?;
+            let first_blood_rate: Option<f64> = row.get(next())?;
+            let first_tower_rate: Option<f64> = row.get(next())?;
+            let first_midtower_rate: Option<f64> = row.get(next())?;
+            let first_to_three_towers_rate: Option<f64> = row.get(next())?;
+            let first_dragon_rate: Option<f64> = row.get(next())?;
+            let first_herald_rate: Option<f64> = row.get(next())?;
+            let first_baron_rate: Option<f64> = row.get(next())?;
+            let avg_dragons: Option<f64> = row.get(next())?;
+            let avg_elemental_drakes: Option<f64> = row.get(next())?;
+            let avg_elders: Option<f64> = row.get(next())?;
+            let avg_heralds: Option<f64> = row.get(next())?;
+            let avg_void_grubs: Option<f64> = row.get(next())?;
+            let avg_atakhans: Option<f64> = row.get(next())?;
+            let avg_barons: Option<f64> = row.get(next())?;
+            let avg_towers: Option<f64> = row.get(next())?;
+            let avg_turret_plates: Option<f64> = row.get(next())?;
+            let avg_inhibitors: Option<f64> = row.get(next())?;
+            let avg_inhibitors_against: Option<f64> = row.get(next())?;
+            let avg_kills_at_10: Option<f64> = row.get(next())?;
+            let avg_deaths_at_10: Option<f64> = row.get(next())?;
+            let avg_gold_at_10: Option<f64> = row.get(next())?;
+            let avg_gold_diff_at_10: Option<f64> = row.get(next())?;
+            let avg_kills_at_15: Option<f64> = row.get(next())?;
+            let avg_deaths_at_15: Option<f64> = row.get(next())?;
+            let avg_gold_at_15: Option<f64> = row.get(next())?;
+            let avg_gold_diff_at_15: Option<f64> = row.get(next())?;
+            let avg_xp_diff_at_15: Option<f64> = row.get(next())?;
+            let avg_cs_diff_at_15: Option<f64> = row.get(next())?;
+            let ahead_15_games: i64 = row.get(next())?;
+            let ahead_15_wins: i64 = row.get(next())?;
+            let behind_15_games: i64 = row.get(next())?;
+            let behind_15_wins: i64 = row.get(next())?;
+
+            let win_rate_ahead_15 = if ahead_15_games > 0 {
+                Some(ahead_15_wins as f64 / ahead_15_games as f64)
+            } else {
+                None
+            };
+            let comeback_rate_behind_15 = if behind_15_games > 0 {
+                Some(behind_15_wins as f64 / behind_15_games as f64)
+            } else {
+                None
+            };
 
             Ok(Some(TeamSummaryDto {
                 team_name: canonical_name.clone(),
@@ -1557,36 +1741,49 @@ pub async fn query_team_summary(
                 early_stats_sample_games,
                 avg_duration_sec,
                 avg_duration_min: avg_duration_sec / 60.0,
-                avg_kills: row.get(next())?,
-                avg_deaths: row.get(next())?,
-                avg_total_gold: row.get(next())?,
-                first_blood_rate: row.get(next())?,
-                first_tower_rate: row.get(next())?,
-                first_midtower_rate: row.get(next())?,
-                first_to_three_towers_rate: row.get(next())?,
-                first_dragon_rate: row.get(next())?,
-                first_herald_rate: row.get(next())?,
-                first_baron_rate: row.get(next())?,
-                avg_dragons: row.get(next())?,
-                avg_elemental_drakes: row.get(next())?,
-                avg_elders: row.get(next())?,
-                avg_heralds: row.get(next())?,
-                avg_void_grubs: row.get(next())?,
-                avg_atakhans: row.get(next())?,
-                avg_barons: row.get(next())?,
-                avg_towers: row.get(next())?,
-                avg_turret_plates: row.get(next())?,
-                avg_inhibitors: row.get(next())?,
-                avg_kills_at_10: row.get(next())?,
-                avg_deaths_at_10: row.get(next())?,
-                avg_gold_at_10: row.get(next())?,
-                avg_gold_diff_at_10: row.get(next())?,
-                avg_kills_at_15: row.get(next())?,
-                avg_deaths_at_15: row.get(next())?,
-                avg_gold_at_15: row.get(next())?,
-                avg_gold_diff_at_15: row.get(next())?,
-                avg_xp_diff_at_15: row.get(next())?,
-                avg_cs_diff_at_15: row.get(next())?,
+                avg_kills,
+                avg_deaths,
+                avg_total_gold,
+                first_blood_rate,
+                first_tower_rate,
+                first_midtower_rate,
+                first_to_three_towers_rate,
+                first_dragon_rate,
+                first_herald_rate,
+                first_baron_rate,
+                avg_dragons,
+                avg_elemental_drakes,
+                avg_elders,
+                avg_heralds,
+                avg_void_grubs,
+                avg_atakhans,
+                avg_barons,
+                avg_towers,
+                avg_turret_plates,
+                avg_inhibitors,
+                avg_inhibitors_for: avg_inhibitors,
+                avg_inhibitors_against,
+                avg_kills_at_10,
+                avg_deaths_at_10,
+                avg_gold_at_10,
+                avg_gold_diff_at_10,
+                avg_kills_at_15,
+                avg_deaths_at_15,
+                avg_gold_at_15,
+                avg_gold_diff_at_15,
+                avg_xp_diff_at_15,
+                avg_cs_diff_at_15,
+                global_elo: rating.as_ref().map(|r| r.global_elo),
+                global_rd: rating.as_ref().map(|r| r.global_rd),
+                games_rated: rating.as_ref().map(|r| r.games_rated),
+                win_rate_ahead_15,
+                comeback_rate_behind_15,
+                ahead_15_games,
+                behind_15_games,
+                avg_gd15: avg_gold_diff_at_15,
+                avg_gd10: avg_gold_diff_at_10,
+                avg_xpd15: avg_xp_diff_at_15,
+                avg_csd15: avg_cs_diff_at_15,
             }))
         })?;
 
@@ -2763,12 +2960,18 @@ pub async fn query_raybet_match_bundle(
             None
         };
 
+        // 6. Global Glicko-2 team ratings (SoS-adjusted + ahead@15 & objective summaries)
+        let team_a_rating = fetch_team_rating_for_norms(conn, &team_a_norms)?;
+        let team_b_rating = fetch_team_rating_for_norms(conn, &team_b_norms)?;
+
         Ok(RaybetMatchBundleResponse {
             team_a_games,
             team_b_games,
             tournament_games,
             resolved_patch,
             patch_champion_priors,
+            team_a_rating,
+            team_b_rating,
         })
     })
     .await

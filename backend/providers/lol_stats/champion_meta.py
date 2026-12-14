@@ -189,6 +189,13 @@ def compute_team_champion_metrics(
     first_tower_rate: float = 0.5,
     pre_10m_team_kills: float = 1.6,
     support_avg_kills: float = 0.9,
+    first_herald_rate: float | None = None,
+    avg_gd10: float | None = None,
+    avg_gd15: float | None = None,
+    avg_turret_plates: float | None = None,
+    avg_void_grubs: float | None = None,
+    support_avg_damage_share: float | None = None,
+    support_avg_vision_score: float | None = None,
     now: datetime | None = None,
 ) -> dict[str, Any]:
     ref_now = now or datetime.now(timezone.utc)
@@ -234,11 +241,47 @@ def compute_team_champion_metrics(
         sup_aggr = (1.0 - w_champ) * kill_ratio + w_champ * (sum(sup_scores) / len(sup_scores))
     else:
         sup_aggr = 0.65 * kill_ratio + 0.35
+
+    dmg_factor = (
+        max(0.55, min(1.75, support_avg_damage_share / 0.085))
+        if support_avg_damage_share is not None
+        else None
+    )
+    vision_factor = (
+        max(0.75, min(1.25, 1.0 - (support_avg_vision_score - 95.0) / 140.0))
+        if support_avg_vision_score is not None
+        else None
+    )
+    if dmg_factor is not None and vision_factor is not None:
+        sup_aggr = 0.65 * sup_aggr + 0.35 * (0.70 * dmg_factor + 0.30 * vision_factor)
+    elif dmg_factor is not None:
+        sup_aggr = 0.70 * sup_aggr + 0.30 * dmg_factor
+    elif vision_factor is not None:
+        sup_aggr = 0.80 * sup_aggr + 0.20 * vision_factor
+
     pre10_norm = max(0.0, min(1.0, (pre_10m_team_kills - 0.6) / 2.2))
+    early_terms: list[tuple[float, float]] = [
+        (0.35, first_blood_rate),
+        (0.35, first_tower_rate),
+        (0.30, pre10_norm),
+    ]
+    if first_herald_rate is not None:
+        early_terms.append((0.18, max(0.0, min(1.0, first_herald_rate))))
+    if avg_gd10 is not None:
+        early_terms.append((0.20, 0.5 + 0.5 * math.tanh(avg_gd10 / 1200.0)))
+    if avg_gd15 is not None:
+        early_terms.append((0.16, 0.5 + 0.5 * math.tanh(avg_gd15 / 2200.0)))
+    if avg_turret_plates is not None:
+        early_terms.append((0.12, 0.5 + 0.5 * math.tanh((avg_turret_plates - 4.0) / 3.0)))
+    if avg_void_grubs is not None:
+        early_terms.append((0.10, 0.5 + 0.5 * math.tanh((avg_void_grubs - 2.5) / 2.0)))
+    early_w_sum = sum(w for w, _ in early_terms)
+    early_agency = sum(w * v for w, v in early_terms) / early_w_sum
+
     top_keys = sorted(champ_freq, key=lambda k: (-champ_freq[k], -champ_wins[k], champ_labels[k]))[:5]
     return {
         "champion_pool_depth": pool_depth,
         "support_kill_aggression": round(max(0.5, min(1.8, sup_aggr)), 3),
-        "early_agency_score": round(max(0.0, min(1.0, 0.35 * first_blood_rate + 0.35 * first_tower_rate + 0.30 * pre10_norm)), 3),
+        "early_agency_score": round(max(0.0, min(1.0, early_agency)), 3),
         "top_champions": [champ_labels[k] for k in top_keys],
     }

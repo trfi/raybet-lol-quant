@@ -16,7 +16,7 @@ from backend.providers.raybet.i18n_catalog import _PROP_MARKET_TYPES
 
 _MAIN_EN = {"Winner", "Correct Map Score", "Match Handicap", "Total Maps"}
 _MAIN_TYPES = {"match_winner", "map_winner", "map_handicap", "exact_map_score", "total_maps_ou"}
-_OBJ_TYPES = {"game_duration_ou", "first_dragon", "total_dragons_ou", "dragon_soul", "first_baron", "total_barons_ou", "first_tower", "tower_handicap", "total_towers_ou", "first_inhibitor", "total_inhibitors_ou"}
+_OBJ_TYPES = {"game_duration_ou", "first_dragon", "total_dragons_ou", "dragon_soul", "dragon_handicap", "elder_dragon_prop", "first_baron", "total_barons_ou", "first_tower", "tower_handicap", "total_towers_ou", "first_inhibitor", "total_inhibitors_ou"}
 _CHAMP_PREFIXES = ("champion_", "most_picked", "most_banned", "unique_champions")
 _EXOTIC_TAGS = {"o.select", "o.mselect", "select", "mselect", "ab", "abn"}
 _NON_ACTIONABLE_UNMODELED_TYPES = (
@@ -40,7 +40,7 @@ _NON_ACTIONABLE_UNMODELED_TYPES = (
     "first_blood_assists_prop",
     "triple_kill_occur",
 )
-_SIDE_GATED_FIRST_OBJ_TYPES = ("first_dragon", "first_blood", "first_baron")
+_SIDE_GATED_FIRST_OBJ_TYPES = ("first_dragon", "first_blood", "first_baron", "first_tower", "first_inhibitor")
 _BLUE_RED_SIDE_LABELS = ("Blue Side", "Red Side", "Bên xanh", "Bên đỏ", "Đội xanh", "Đội đỏ", "蓝方", "红方")
 _NON_LOL_I18N_RE = re.compile(
     r"(?:\b(?:hero|heroes|dire|radiant|safelane|safe lane|offlane|off lane|farm lane|clash lane|"

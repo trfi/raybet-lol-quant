@@ -261,12 +261,14 @@ def test_newly_discovered_lol_i18n_templates_and_exotic_props() -> None:
         ("First High GRound Tower Destroy Location", "r1", "select", "first_high_ground_tower_location_prop"),
         ("First Inhibitor Destroy Location", "r1", "select", "first_inhibitor_location_prop"),
     ]
+    oe_modelable_slugs = {"first_tower", "first_inhibitor", "dragon_handicap", "elder_dragon_prop"}
     for tpl, rk, tag, expected_slug in new_templates:
         assert resolve_market_type_and_category(tpl, rk, tag) == (expected_slug, "prop")
+        exp_mod = (expected_slug in oe_modelable_slugs) and ("spawned" not in tpl.lower())
         spec_en = classify_market(tpl, "R1", "Team A", "Team B", expected_slug)
-        assert spec_en.market_type == expected_slug and spec_en.is_modelable is False
+        assert spec_en.market_type == expected_slug and spec_en.is_modelable is exp_mod
         spec_no_rt = classify_market(tpl, "R1", "Team A", "Team B", "")
-        assert spec_no_rt.market_type == expected_slug and spec_no_rt.is_modelable is False
+        assert spec_no_rt.market_type == expected_slug and spec_no_rt.is_modelable is exp_mod
 
     raw_wire: dict[str, Any] = {
         "id": 38486291, "game_id": 70, "status": 1, "round": "bo3", "tournament_id": 200,
@@ -330,4 +332,4 @@ def test_newly_discovered_lol_i18n_templates_and_exotic_props() -> None:
         mkt = by_ogid[ogid]
         assert mkt.market_type == slug
         spec_vi = classify_market(mkt.market_name_vi, mkt.round_label, "PvB", "Kanji Esports AKA", "")
-        assert spec_vi.market_type == slug and spec_vi.is_modelable is False
+        assert spec_vi.market_type == slug and spec_vi.is_modelable is ((slug in oe_modelable_slugs) and ogid != 7015)

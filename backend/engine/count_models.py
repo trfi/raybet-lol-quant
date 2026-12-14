@@ -7,12 +7,19 @@ import math
 import numpy as np
 from scipy.stats import gamma as gamma_dist, nbinom
 
+from backend.engine.count_player_models import (
+    _ROLE_DEATH_SHARES,
+    _ROLE_KILL_SHARES,
+    _clip,
+    _normalized_role_shares,
+    max_player_stat_over_prob,
+    support_total_kills_over_prob,
+    surviving_champions_over_prob,
+)
 from backend.engine.schemas import MatchQuantitativeContext
 
 _MAX_K = 60
 _K_GRID = np.arange(_MAX_K + 1, dtype=np.float64)
-_ROLE_KILL_SHARES = (0.21, 0.22, 0.27, 0.25, 0.05)
-_ROLE_DEATH_SHARES = (0.21, 0.21, 0.18, 0.17, 0.23)
 
 
 @dataclass(frozen=True)
@@ -123,14 +130,51 @@ def pre_10m_kills_over_prob(ctx: MatchQuantitativeContext, line: float) -> float
     return nb_over_prob(max(0.8, 0.5 * (mu_a + mu_b)), dispersion_r=5.5, line=line)
 
 
+def _direct_early_race_share(ctx: MatchQuantitativeContext, k_target: int, emp_share: float) -> float:
+    ta, tb = ctx.team_a, ctx.team_b
+    na, nb = ta.effective_sample_size or float(ta.sample_games), tb.effective_sample_size or float(tb.sample_games)
+    parts: list[tuple[float, float]] = [(0.45, emp_share)]
+    if k_target <= 5:
+        if (
+            ta.kills_at_10_for is not None and ta.deaths_at_10_avg is not None
+            and tb.kills_at_10_for is not None and tb.deaths_at_10_avg is not None
+        ):
+            sa = eb_shrink(ta.kills_at_10_for / max(0.5, ta.kills_at_10_for + ta.deaths_at_10_avg), na, 0.5, 12.0)
+            sb = eb_shrink(tb.kills_at_10_for / max(0.5, tb.kills_at_10_for + tb.deaths_at_10_avg), nb, 0.5, 12.0)
+            parts.append((0.30, sa / max(1e-6, sa + sb)))
+        if ta.avg_gd10 is not None and tb.avg_gd10 is not None:
+            parts.append((0.15, 0.5 + 0.14 * math.tanh((float(ta.avg_gd10) - float(tb.avg_gd10)) / 1800.0)))
+    else:
+        if (
+            ta.kills_at_15_for is not None and ta.deaths_at_15_avg is not None
+            and tb.kills_at_15_for is not None and tb.deaths_at_15_avg is not None
+        ):
+            sa = eb_shrink(ta.kills_at_15_for / max(0.5, ta.kills_at_15_for + ta.deaths_at_15_avg), na, 0.5, 12.0)
+            sb = eb_shrink(tb.kills_at_15_for / max(0.5, tb.kills_at_15_for + tb.deaths_at_15_avg), nb, 0.5, 12.0)
+            parts.append((0.30, sa / max(1e-6, sa + sb)))
+        if ta.avg_xpd15 is not None and tb.avg_xpd15 is not None:
+            parts.append((0.15, 0.5 + 0.14 * math.tanh((float(ta.avg_xpd15) - float(tb.avg_xpd15)) / 2200.0)))
+    ag_share = (0.35 + float(ta.early_agency_score)) / (0.70 + float(ta.early_agency_score) + float(tb.early_agency_score))
+    parts.append((0.10, ag_share))
+    w_tot = sum(w for w, _ in parts) or 1.0
+    return sum(w * v for w, v in parts) / w_tot
+
+
 def race_to_k_joint(ctx: MatchQuantitativeContext, k_target: int, kill_dist: MapKillDistribution) -> dict[tuple[int, int], float]:
     ta, tb = ctx.team_a, ctx.team_b
     na, nb = ta.effective_sample_size or float(ta.sample_games), tb.effective_sample_size or float(tb.sample_games)
     ra = ta.first_to_10_kills_rate if k_target >= 10 else ta.first_to_5_kills_rate
     rb = tb.first_to_10_kills_rate if k_target >= 10 else tb.first_to_5_kills_rate
     emp_a, emp_b = eb_shrink(ra, na, 0.5, 14.0), eb_shrink(rb, nb, 0.5, 14.0)
+    emp_share = emp_a / max(1e-6, emp_a + emp_b)
     share_kill = kill_dist.mean_kills_a / max(1.0, kill_dist.mean_total_kills)
-    q = _clip(0.65 * share_kill + 0.35 * (emp_a / max(1e-6, emp_a + emp_b)))
+
+    if ta.early_stats_source in {"direct", "hybrid"} or tb.early_stats_source in {"direct", "hybrid"}:
+        early_w = 0.55 if k_target <= 5 else 0.45
+        early_share = _direct_early_race_share(ctx, k_target, emp_share)
+        q = _clip((1.0 - early_w) * share_kill + early_w * early_share)
+    else:
+        q = _clip(0.65 * share_kill + 0.35 * emp_share)
 
     outcomes: dict[tuple[int, int], float] = {}
     for j in range(k_target):
@@ -141,56 +185,9 @@ def race_to_k_joint(ctx: MatchQuantitativeContext, k_target: int, kill_dist: Map
     return {k: v / tot for k, v in outcomes.items()}
 
 
-def _normalized_role_shares(raw: list[float] | tuple[float, ...] | None, fallback: tuple[float, ...]) -> tuple[float, ...]:
-    if raw and len(raw) == 5:
-        vals = [max(0.005, float(v)) for v in raw]
-        if (tot := sum(vals)) > 0:
-            return tuple(v / tot for v in vals)
-    return fallback
-
-
-def max_player_stat_over_prob(ctx: MatchQuantitativeContext, kill_dist: MapKillDistribution, line: float, stat: str = "kills", scale: float = 1.0) -> float:
-    k_floor = math.floor(line)
-    if k_floor < 0:
-        return 0.995
-    if stat == "kills":
-        sa, sb = _normalized_role_shares(ctx.team_a.role_kill_shares, _ROLE_KILL_SHARES), _normalized_role_shares(ctx.team_b.role_kill_shares, _ROLE_KILL_SHARES)
-        team_specs = ((kill_dist.mean_kills_a * scale, sa), (kill_dist.mean_kills_b * scale, sb))
-    else:
-        sa, sb = _normalized_role_shares(ctx.team_a.role_death_shares, _ROLE_DEATH_SHARES), _normalized_role_shares(ctx.team_b.role_death_shares, _ROLE_DEATH_SHARES)
-        team_specs = ((kill_dist.mean_kills_b * scale, sa), (kill_dist.mean_kills_a * scale, sb))
-
-    g_factors = gamma_dist.ppf(np.linspace(0.15, 0.85, 5), a=8.0, scale=1.0 / 8.0)
-    r_p = 4.8 if stat == "kills" else 5.5
-    cdf_all_below = 0.0
-    for g in g_factors:
-        prod_cdf = 1.0
-        for t_mu, shares in team_specs:
-            for sh in shares:
-                mu_p = max(0.15, t_mu * sh * g)
-                prod_cdf *= float(nbinom.cdf(k_floor, r_p, r_p / (r_p + mu_p)))
-        cdf_all_below += prod_cdf / len(g_factors)
-    return _clip(1.0 - cdf_all_below)
-
-
-def support_total_kills_over_prob(ctx: MatchQuantitativeContext, kill_dist: MapKillDistribution, line: float) -> float:
-    ta, tb = ctx.team_a, ctx.team_b
-    na, nb = ta.effective_sample_size or float(ta.sample_games), tb.effective_sample_size or float(tb.sample_games)
-    sup_a, sup_b = eb_shrink(ta.support_avg_kills, na, 0.85, 12.0), eb_shrink(tb.support_avg_kills, nb, 0.85, 12.0)
-    pace_factor = kill_dist.mean_total_kills / max(10.0, ctx.league_avg_total_kills)
-    agg_mult = min(1.8, max(0.5, 0.5 * (float(ta.support_kill_aggression) + float(tb.support_kill_aggression))))
-    return nb_over_prob((sup_a + sup_b) * pace_factor * agg_mult, dispersion_r=4.2, line=line)
-
-
-def surviving_champions_over_prob(ctx: MatchQuantitativeContext, kill_dist: MapKillDistribution, map_win_prob_a: float, line: float) -> float:
-    dominance = abs(map_win_prob_a - 0.5) * 2.0
-    bloodiness = min(1.5, max(0.6, kill_dist.mean_total_kills / 27.5))
-    mean_alive = min(8.2, max(3.8, 5.75 + 1.15 * dominance - 0.55 * (bloodiness - 1.0)))
-    grid = np.arange(1, 11, dtype=np.float64)
-    weights = np.exp(-0.5 * ((grid - mean_alive) / 1.65) ** 2)
-    weights /= float(weights.sum())
-    return _clip(float(weights[grid > line].sum()))
-
-
-def _clip(p: float) -> float:
-    return min(0.995, max(0.005, float(p)))
+__all__ = [
+    "MapKillDistribution", "_ROLE_DEATH_SHARES", "_ROLE_KILL_SHARES", "_normalized_role_shares",
+    "build_map_kill_distribution", "eb_shrink", "max_player_stat_over_prob", "nb_over_prob",
+    "nb_pmf_grid", "pre_10m_kills_over_prob", "race_to_k_joint",
+    "support_total_kills_over_prob", "surviving_champions_over_prob",
+]

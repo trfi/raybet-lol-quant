@@ -13,7 +13,7 @@ import httpx
 
 from ..cache import RateLimitedHttpClient
 from ..entity_resolver import is_showmatch_tournament, normalize_name
-from ..models import GameRecord, PlayerGameStat, RoleType, SideType
+from ..models import GameRecord, PlayerGameStat, RoleType, SideType, TeamRatingSummary
 from ..tournament_meta import parse_utc, patch_prefix, resolve_tournament_patch
 
 
@@ -68,6 +68,13 @@ def _to_float(val: Any, default: float = 0.0) -> float:
         return float(val) if val not in (None, "", "NA") else default
     except (TypeError, ValueError):
         return default
+
+
+def _to_opt_float(val: Any) -> float | None:
+    try:
+        return float(val) if val not in (None, "", "NA") else None
+    except (TypeError, ValueError):
+        return None
 
 
 def _oe_role(pos: str) -> RoleType:
@@ -140,6 +147,10 @@ class OraclesElixirSource:
     @property
     def is_circuit_open(self) -> bool:
         return time.monotonic() < self._circuit_open_until
+
+    @property
+    def api_enabled(self) -> bool:
+        return bool(self.oe_api_url) and not self.is_circuit_open
 
     def needs_teams_refresh(self) -> bool:
         if not self.oe_api_url or self.is_circuit_open:
@@ -382,6 +393,20 @@ class OraclesElixirSource:
                 tourn_games = [self._dto_to_game_record(x) for x in (data.get("tournament_games") or []) if isinstance(x, dict)]
                 priors = data.get("patch_champion_priors")
                 resolved_patch = patch_prefix(str(data.get("resolved_patch") or ""))
+                raw_rating_a = data.get("team_a_rating")
+                raw_rating_b = data.get("team_b_rating")
+                team_a_rating = TeamRatingSummary.model_validate(raw_rating_a) if isinstance(raw_rating_a, dict) else None
+                team_b_rating = TeamRatingSummary.model_validate(raw_rating_b) if isinstance(raw_rating_b, dict) else None
+                meta = payload.get("meta") if isinstance(payload.get("meta"), dict) else {}
+                data_sync_meta = data.get("sync_meta") if isinstance(data.get("sync_meta"), dict) else {}
+                data_as_of = str(meta.get("data_as_of") or data_sync_meta.get("data_as_of") or "").strip()
+                last_synced_at = str(
+                    meta.get("sync_updated_at")
+                    or data_sync_meta.get("last_synced_at")
+                    or data_sync_meta.get("sync_updated_at")
+                    or ""
+                ).strip()
+                sync_version = meta.get("sync_version") if isinstance(meta.get("sync_version"), int) else data_sync_meta.get("sync_version")
                 return {
                     "available": True,
                     "source": "oe_api",
@@ -390,6 +415,15 @@ class OraclesElixirSource:
                     "tournament_games": tourn_games,
                     "resolved_patch": resolved_patch,
                     "patch_champion_priors": priors if isinstance(priors, dict) else None,
+                    "team_a_rating": team_a_rating,
+                    "team_b_rating": team_b_rating,
+                    "data_as_of": data_as_of,
+                    "last_synced_at": last_synced_at,
+                    "sync_meta": {
+                        "data_as_of": data_as_of,
+                        "last_synced_at": last_synced_at,
+                        "sync_version": sync_version,
+                    },
                 }
 
         return self._local_match_bundle(
@@ -430,6 +464,11 @@ class OraclesElixirSource:
                 "tournament_games": [],
                 "resolved_patch": "",
                 "patch_champion_priors": None,
+                "team_a_rating": None,
+                "team_b_rating": None,
+                "data_as_of": "",
+                "last_synced_at": "",
+                "sync_meta": {"data_as_of": "", "last_synced_at": "", "sync_version": None},
             }
 
         def _strip_if_needed(records: list[GameRecord], keep_players: bool) -> list[GameRecord]:
@@ -465,6 +504,7 @@ class OraclesElixirSource:
         if include_patch_priors and target_patch:
             priors = self._compute_local_patch_priors(target_patch)
 
+        local_as_of = all_sorted[0].date_utc if all_sorted else ""
         return {
             "available": True,
             "source": "local_csv",
@@ -473,6 +513,10 @@ class OraclesElixirSource:
             "tournament_games": tourn_games,
             "resolved_patch": target_patch,
             "patch_champion_priors": priors,
+            "team_a_rating": None,
+            "team_b_rating": None,
+            "data_as_of": local_as_of,
+            "sync_meta": {"data_as_of": local_as_of, "sync_version": None},
         }
 
     def _compute_local_patch_priors(self, target_patch: str) -> dict[str, Any] | None:
@@ -727,6 +771,12 @@ class OraclesElixirSource:
                         gold=_to_int(p.get("totalgold")),
                         damage=_to_int(p.get("damagetochampions")),
                         won=_to_int(p.get("result")) == 1,
+                        dpm=_to_opt_float(p.get("dpm")),
+                        damage_share=_to_opt_float(p.get("damageshare")),
+                        cspm=_to_opt_float(p.get("cspm")),
+                        vision_score=_to_opt_float(p.get("visionscore")),
+                        kills_at_10=_to_opt_int(p.get("killsat10")),
+                        gold_diff_at_15=_to_opt_int(p.get("golddiffat15")),
                     )
                 )
 
@@ -766,13 +816,37 @@ class OraclesElixirSource:
                 red_barons=_to_int(red.get("barons")),
                 blue_towers=_to_int(blue.get("towers")),
                 red_towers=_to_int(red.get("towers")),
+                blue_inhibitors=_to_opt_int(blue.get("inhibitors")),
+                red_inhibitors=_to_opt_int(red.get("inhibitors")),
+                blue_elemental_drakes=_to_opt_int(blue.get("elementaldrakes")),
+                red_elemental_drakes=_to_opt_int(red.get("elementaldrakes")),
+                blue_elders=_to_opt_int(blue.get("elders")),
+                red_elders=_to_opt_int(red.get("elders")),
+                blue_heralds=_to_opt_int(blue.get("heralds")),
+                red_heralds=_to_opt_int(red.get("heralds")),
+                blue_void_grubs=_to_opt_int(blue.get("void_grubs")),
+                red_void_grubs=_to_opt_int(red.get("void_grubs")),
+                blue_turret_plates=_to_opt_int(blue.get("turretplates")),
+                red_turret_plates=_to_opt_int(red.get("turretplates")),
                 kills_at_10_blue=_to_opt_int(blue.get("killsat10")),
                 kills_at_10_red=_to_opt_int(red.get("killsat10")),
+                deaths_at_10_blue=_to_opt_int(blue.get("deathsat10")),
+                deaths_at_10_red=_to_opt_int(red.get("deathsat10")),
+                gold_diff_at_10_blue=_to_opt_int(blue.get("golddiffat10")),
+                kills_at_15_blue=_to_opt_int(blue.get("killsat15")),
+                kills_at_15_red=_to_opt_int(red.get("killsat15")),
+                deaths_at_15_blue=_to_opt_int(blue.get("deathsat15")),
+                deaths_at_15_red=_to_opt_int(red.get("deathsat15")),
                 gold_diff_at_15_blue=_to_opt_int(blue.get("golddiffat15")),
+                xp_diff_at_15_blue=_to_opt_int(blue.get("xpdiffat15")),
+                cs_diff_at_15_blue=_to_opt_int(blue.get("csdiffat15")),
                 first_blood_side=_first_side(blue, red, "firstblood"),
                 first_tower_side=_first_side(blue, red, "firsttower"),
                 first_dragon_side=_first_side(blue, red, "firstdragon"),
                 first_baron_side=_first_side(blue, red, "firstbaron"),
+                first_herald_side=_first_side(blue, red, "firstherald"),
+                first_midtower_side=_first_side(blue, red, "firstmidtower"),
+                first_to_three_towers_side=_first_side(blue, red, "firsttothreetowers"),
                 blue_picks=blue_picks,
                 red_picks=red_picks,
                 blue_bans=blue_bans,

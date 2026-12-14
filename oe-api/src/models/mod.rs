@@ -974,6 +974,8 @@ pub struct TeamSummaryDto {
     pub avg_towers: Option<f64>,
     pub avg_turret_plates: Option<f64>,
     pub avg_inhibitors: Option<f64>,
+    pub avg_inhibitors_for: Option<f64>,
+    pub avg_inhibitors_against: Option<f64>,
     pub avg_kills_at_10: Option<f64>,
     pub avg_deaths_at_10: Option<f64>,
     pub avg_gold_at_10: Option<f64>,
@@ -984,6 +986,17 @@ pub struct TeamSummaryDto {
     pub avg_gold_diff_at_15: Option<f64>,
     pub avg_xp_diff_at_15: Option<f64>,
     pub avg_cs_diff_at_15: Option<f64>,
+    pub global_elo: Option<f64>,
+    pub global_rd: Option<f64>,
+    pub games_rated: Option<i64>,
+    pub win_rate_ahead_15: Option<f64>,
+    pub comeback_rate_behind_15: Option<f64>,
+    pub ahead_15_games: i64,
+    pub behind_15_games: i64,
+    pub avg_gd15: Option<f64>,
+    pub avg_gd10: Option<f64>,
+    pub avg_xpd15: Option<f64>,
+    pub avg_csd15: Option<f64>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, ToSchema)]
@@ -1179,6 +1192,10 @@ pub struct ChampionsMetaResponseDto {
 // Raybet Fast-Path 1:1 Wire Contract DTOs (§6.3 & oe_contract_golden.json)
 // ---------------------------------------------------------------------------
 
+fn default_unknown_side() -> String {
+    "unknown".to_string()
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
 pub struct RaybetPlayerStatDto {
     pub game_id: String,
@@ -1194,6 +1211,18 @@ pub struct RaybetPlayerStatDto {
     pub gold: i64,
     pub damage: i64,
     pub won: bool,
+    #[serde(default)]
+    pub dpm: Option<f64>,
+    #[serde(default)]
+    pub damage_share: Option<f64>,
+    #[serde(default)]
+    pub cspm: Option<f64>,
+    #[serde(default)]
+    pub vision_score: Option<f64>,
+    #[serde(default)]
+    pub kills_at_10: Option<i64>,
+    #[serde(default)]
+    pub gold_diff_at_15: Option<i64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
@@ -1219,19 +1248,92 @@ pub struct RaybetGameRecordDto {
     pub red_barons: i64,
     pub blue_towers: i64,
     pub red_towers: i64,
+    #[serde(default)]
+    pub blue_inhibitors: Option<i64>,
+    #[serde(default)]
+    pub red_inhibitors: Option<i64>,
+    #[serde(default)]
+    pub blue_elemental_drakes: Option<i64>,
+    #[serde(default)]
+    pub red_elemental_drakes: Option<i64>,
+    #[serde(default)]
+    pub blue_elders: Option<i64>,
+    #[serde(default)]
+    pub red_elders: Option<i64>,
+    #[serde(default)]
+    pub blue_heralds: Option<i64>,
+    #[serde(default)]
+    pub red_heralds: Option<i64>,
+    #[serde(default)]
+    pub blue_void_grubs: Option<i64>,
+    #[serde(default)]
+    pub red_void_grubs: Option<i64>,
+    #[serde(default)]
+    pub blue_turret_plates: Option<i64>,
+    #[serde(default)]
+    pub red_turret_plates: Option<i64>,
     pub kills_at_10_blue: Option<i64>,
     pub kills_at_10_red: Option<i64>,
+    #[serde(default)]
+    pub deaths_at_10_blue: Option<i64>,
+    #[serde(default)]
+    pub deaths_at_10_red: Option<i64>,
+    #[serde(default)]
+    pub gold_diff_at_10_blue: Option<i64>,
+    #[serde(default)]
+    pub kills_at_15_blue: Option<i64>,
+    #[serde(default)]
+    pub kills_at_15_red: Option<i64>,
+    #[serde(default)]
+    pub deaths_at_15_blue: Option<i64>,
+    #[serde(default)]
+    pub deaths_at_15_red: Option<i64>,
     pub gold_diff_at_15_blue: Option<i64>,
+    #[serde(default)]
+    pub xp_diff_at_15_blue: Option<i64>,
+    #[serde(default)]
+    pub cs_diff_at_15_blue: Option<i64>,
     pub first_blood_side: String,
     pub first_tower_side: String,
     pub first_dragon_side: String,
     pub first_baron_side: String,
+    #[serde(default = "default_unknown_side")]
+    pub first_herald_side: String,
+    #[serde(default = "default_unknown_side")]
+    pub first_midtower_side: String,
+    #[serde(default = "default_unknown_side")]
+    pub first_to_three_towers_side: String,
     pub blue_picks: Vec<String>,
     pub red_picks: Vec<String>,
     pub blue_bans: Vec<String>,
     pub red_bans: Vec<String>,
     pub riot_platform_game_id: Option<String>,
     pub players: Vec<RaybetPlayerStatDto>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
+pub struct TeamRatingSummaryDto {
+    pub team_norm: String,
+    pub team_name: String,
+    pub global_elo: f64,
+    pub global_rd: f64,
+    pub games_rated: i64,
+    pub last_game_date: Option<String>,
+    pub win_rate_ahead_15: Option<f64>,
+    pub comeback_rate_behind_15: Option<f64>,
+    pub ahead_15_games: i64,
+    pub behind_15_games: i64,
+    pub avg_gd15: Option<f64>,
+    pub avg_gd10: Option<f64>,
+    pub avg_xpd15: Option<f64>,
+    pub avg_csd15: Option<f64>,
+    pub first_herald_rate: Option<f64>,
+    pub avg_void_grubs: Option<f64>,
+    pub avg_turret_plates: Option<f64>,
+    pub avg_inhibitors_for: Option<f64>,
+    pub avg_inhibitors_against: Option<f64>,
+    pub avg_elemental_drakes: Option<f64>,
+    pub avg_elders: Option<f64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
@@ -1317,6 +1419,10 @@ pub struct RaybetMatchBundleResponse {
     pub tournament_games: Vec<RaybetGameRecordDto>,
     pub resolved_patch: Option<String>,
     pub patch_champion_priors: Option<PatchChampionPriorsDto>,
+    #[serde(default)]
+    pub team_a_rating: Option<TeamRatingSummaryDto>,
+    #[serde(default)]
+    pub team_b_rating: Option<TeamRatingSummaryDto>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, ToSchema)]

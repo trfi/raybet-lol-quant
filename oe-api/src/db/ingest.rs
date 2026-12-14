@@ -5,7 +5,7 @@ use std::path::Path;
 use chrono::{DateTime, Utc};
 use rusqlite::{params, Connection, OpenFlags};
 
-use crate::db::{schema, Db};
+use crate::db::{ratings, schema, Db};
 use crate::error::ApiError;
 use crate::normalize::build_acronyms_padded;
 use crate::sync::csv_stream::{
@@ -141,8 +141,15 @@ pub async fn ingest_csv_file(
 
     let staging_for_dir = staging_path.clone();
     let live_db_path = db.db_path().to_path_buf();
+    let synced_at = now.format("%Y-%m-%d %H:%M:%S").to_string();
+    let synced_at_for_pre = synced_at.clone();
     let precompute_res = tokio::task::spawn_blocking(move || {
-        precompute_entity_directory_in_staging(&staging_for_dir, &live_db_path, &excluded_years)
+        precompute_derived_tables_in_staging(
+            &staging_for_dir,
+            &live_db_path,
+            &excluded_years,
+            &synced_at_for_pre,
+        )
     })
     .await
     .map_err(|e| IngestError::Join(e.to_string()))?;
@@ -153,7 +160,6 @@ pub async fn ingest_csv_file(
     }
 
     let staging_for_swap = staging_path.clone();
-    let synced_at = now.format("%Y-%m-%d %H:%M:%S").to_string();
     let pruned_for_swap = pruned_years.clone();
     let meta_clone = meta.clone();
 
@@ -257,8 +263,9 @@ pub async fn prune_rolling_years_if_needed(
     let live_db_path = db.db_path().to_path_buf();
     let staging_for_dir = staging_dir_path.clone();
     let excluded = to_prune.clone();
+    let updated_at = now.format("%Y-%m-%d %H:%M:%S").to_string();
     tokio::task::spawn_blocking(move || {
-        precompute_entity_directory_in_staging(&staging_for_dir, &live_db_path, &excluded)
+        precompute_derived_tables_in_staging(&staging_for_dir, &live_db_path, &excluded, &updated_at)
     })
     .await
     .map_err(|e| IngestError::Join(e.to_string()))??;
@@ -283,6 +290,11 @@ pub async fn prune_rolling_years_if_needed(
                 tx.execute("DELETE FROM entity_directory", [])?;
                 tx.execute(
                     "INSERT INTO entity_directory SELECT * FROM staging.entity_directory",
+                    [],
+                )?;
+                tx.execute("DELETE FROM team_ratings", [])?;
+                tx.execute(
+                    "INSERT INTO team_ratings SELECT * FROM staging.team_ratings",
                     [],
                 )?;
                 tx.commit()?;
@@ -685,16 +697,17 @@ impl EntityAcc {
     }
 }
 
-fn precompute_entity_directory_in_staging(
+fn precompute_derived_tables_in_staging(
     staging_path: &Path,
     live_db_path: &Path,
     excluded_source_years: &[i32],
+    updated_at: &str,
 ) -> rusqlite::Result<()> {
     let mut conn = Connection::open(staging_path)?;
     conn.execute_batch(
         "PRAGMA journal_mode = OFF;
          PRAGMA synchronous = OFF;
-         PRAGMA temp_store = MEMORY;
+         PRAGMA temp_store = FILE;
          PRAGMA cache_size = -16000;",
     )?;
 
@@ -899,6 +912,9 @@ fn precompute_entity_directory_in_staging(
             }
         }
 
+        let rating_rows =
+            ratings::compute_team_ratings_for_staging(&conn, has_live, &excluded_csv, updated_at)?;
+
         let tx = conn.transaction()?;
         tx.execute("DELETE FROM main.entity_directory", [])?;
         {
@@ -942,6 +958,7 @@ fn precompute_entity_directory_in_staging(
                 }
             }
         }
+        ratings::replace_team_ratings(&tx, &rating_rows)?;
         tx.commit()?;
         Ok(())
     })();
@@ -1015,6 +1032,12 @@ fn swap_staging_into_main(
         tx.execute("DELETE FROM main.entity_directory", [])?;
         tx.execute(
             "INSERT INTO main.entity_directory SELECT * FROM staging.entity_directory",
+            [],
+        )?;
+
+        tx.execute("DELETE FROM main.team_ratings", [])?;
+        tx.execute(
+            "INSERT INTO main.team_ratings SELECT * FROM staging.team_ratings",
             [],
         )?;
 

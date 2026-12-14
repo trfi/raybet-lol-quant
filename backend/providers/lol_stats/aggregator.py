@@ -23,6 +23,7 @@ from .models import (
     ReliabilityLabel,
     RoleType,
     TeamAggregateStats,
+    TeamRatingSummary,
 )
 from .region_priors import (
     compute_region_elo_offset,
@@ -52,6 +53,7 @@ ROLE_ORDER: dict[RoleType, int] = {
 CANONICAL_ROLES: tuple[RoleType, ...] = ("TOP", "JUNGLE", "MID", "BOT", "SUPPORT")
 ROLE_KILL_PRIORS: tuple[float, ...] = (0.21, 0.22, 0.27, 0.25, 0.05)
 ROLE_DEATH_PRIORS: tuple[float, ...] = (0.21, 0.21, 0.18, 0.17, 0.23)
+ROLE_DAMAGE_PRIORS: tuple[float, ...] = (0.22, 0.16, 0.27, 0.27, 0.08)
 _BO_CLEAN_RE = re.compile(r"/\s*(BO\d|OUTRIGHT)\b.*$", re.I)
 _RIOT_ID_RE = re.compile(r"^(?:LOLTMNT|ESPORTSTMNT)", re.I)
 
@@ -99,6 +101,29 @@ def _weighted_mean_std(values: list[float], weights: list[float], default_mean: 
     mean = float(np.sum(arr * w) / w_sum)
     var = float(np.sum(w * (arr - mean) ** 2) / w_sum)
     return mean, max(0.5, math.sqrt(max(var, 0.0)))
+
+
+def _opt_weighted_mean(values: list[float], weights: list[float]) -> float | None:
+    if not values:
+        return None
+    w_sum = float(sum(weights))
+    if w_sum <= 0.0:
+        return float(np.mean(values))
+    return float(sum(v * w for v, w in zip(values, weights)) / w_sum)
+
+
+def _coerce_rating(rating: TeamRatingSummary | dict[str, Any] | None) -> TeamRatingSummary | None:
+    if rating is None:
+        return None
+    if isinstance(rating, TeamRatingSummary):
+        return rating
+    if isinstance(rating, dict):
+        return TeamRatingSummary.model_validate(rating)
+    return None
+
+
+def _pick_summary(rating_val: float | None, local_val: float | None) -> float | None:
+    return rating_val if rating_val is not None else local_val
 
 
 def _bo3_win_prob(p: float) -> float:
@@ -210,6 +235,9 @@ def _merge_players(
                 updates["gold"] = p.gold
             if cur.damage == 0 and p.damage > 0:
                 updates["damage"] = p.damage
+            for opt_field in ("dpm", "damage_share", "cspm", "vision_score", "kills_at_10", "gold_diff_at_15"):
+                if getattr(cur, opt_field) is None and getattr(p, opt_field) is not None:
+                    updates[opt_field] = getattr(p, opt_field)
             if updates:
                 merged[idx] = cur.model_copy(update=updates)
 
@@ -310,15 +338,59 @@ def _merge_game_records(existing: GameRecord, incoming: GameRecord) -> GameRecor
         red_barons=primary.red_barons if primary.red_barons > 0 else secondary.red_barons,
         blue_towers=primary.blue_towers if primary.blue_towers > 0 else secondary.blue_towers,
         red_towers=primary.red_towers if primary.red_towers > 0 else secondary.red_towers,
+        blue_inhibitors=primary.blue_inhibitors if primary.blue_inhibitors is not None else secondary.blue_inhibitors,
+        red_inhibitors=primary.red_inhibitors if primary.red_inhibitors is not None else secondary.red_inhibitors,
+        blue_elemental_drakes=(
+            primary.blue_elemental_drakes if primary.blue_elemental_drakes is not None else secondary.blue_elemental_drakes
+        ),
+        red_elemental_drakes=(
+            primary.red_elemental_drakes if primary.red_elemental_drakes is not None else secondary.red_elemental_drakes
+        ),
+        blue_elders=primary.blue_elders if primary.blue_elders is not None else secondary.blue_elders,
+        red_elders=primary.red_elders if primary.red_elders is not None else secondary.red_elders,
+        blue_heralds=primary.blue_heralds if primary.blue_heralds is not None else secondary.blue_heralds,
+        red_heralds=primary.red_heralds if primary.red_heralds is not None else secondary.red_heralds,
+        blue_void_grubs=primary.blue_void_grubs if primary.blue_void_grubs is not None else secondary.blue_void_grubs,
+        red_void_grubs=primary.red_void_grubs if primary.red_void_grubs is not None else secondary.red_void_grubs,
+        blue_turret_plates=(
+            primary.blue_turret_plates if primary.blue_turret_plates is not None else secondary.blue_turret_plates
+        ),
+        red_turret_plates=(
+            primary.red_turret_plates if primary.red_turret_plates is not None else secondary.red_turret_plates
+        ),
         kills_at_10_blue=primary.kills_at_10_blue if primary.kills_at_10_blue is not None else secondary.kills_at_10_blue,
         kills_at_10_red=primary.kills_at_10_red if primary.kills_at_10_red is not None else secondary.kills_at_10_red,
+        deaths_at_10_blue=primary.deaths_at_10_blue if primary.deaths_at_10_blue is not None else secondary.deaths_at_10_blue,
+        deaths_at_10_red=primary.deaths_at_10_red if primary.deaths_at_10_red is not None else secondary.deaths_at_10_red,
+        gold_diff_at_10_blue=(
+            primary.gold_diff_at_10_blue if primary.gold_diff_at_10_blue is not None else secondary.gold_diff_at_10_blue
+        ),
+        kills_at_15_blue=primary.kills_at_15_blue if primary.kills_at_15_blue is not None else secondary.kills_at_15_blue,
+        kills_at_15_red=primary.kills_at_15_red if primary.kills_at_15_red is not None else secondary.kills_at_15_red,
+        deaths_at_15_blue=primary.deaths_at_15_blue if primary.deaths_at_15_blue is not None else secondary.deaths_at_15_blue,
+        deaths_at_15_red=primary.deaths_at_15_red if primary.deaths_at_15_red is not None else secondary.deaths_at_15_red,
         gold_diff_at_15_blue=(
             primary.gold_diff_at_15_blue if primary.gold_diff_at_15_blue is not None else secondary.gold_diff_at_15_blue
+        ),
+        xp_diff_at_15_blue=(
+            primary.xp_diff_at_15_blue if primary.xp_diff_at_15_blue is not None else secondary.xp_diff_at_15_blue
+        ),
+        cs_diff_at_15_blue=(
+            primary.cs_diff_at_15_blue if primary.cs_diff_at_15_blue is not None else secondary.cs_diff_at_15_blue
         ),
         first_blood_side=primary.first_blood_side if primary.first_blood_side in ("blue", "red") else secondary.first_blood_side,
         first_tower_side=primary.first_tower_side if primary.first_tower_side in ("blue", "red") else secondary.first_tower_side,
         first_dragon_side=primary.first_dragon_side if primary.first_dragon_side in ("blue", "red") else secondary.first_dragon_side,
         first_baron_side=primary.first_baron_side if primary.first_baron_side in ("blue", "red") else secondary.first_baron_side,
+        first_herald_side=primary.first_herald_side if primary.first_herald_side in ("blue", "red") else secondary.first_herald_side,
+        first_midtower_side=(
+            primary.first_midtower_side if primary.first_midtower_side in ("blue", "red") else secondary.first_midtower_side
+        ),
+        first_to_three_towers_side=(
+            primary.first_to_three_towers_side
+            if primary.first_to_three_towers_side in ("blue", "red")
+            else secondary.first_to_three_towers_side
+        ),
         blue_picks=_pick_draft_list(primary.blue_picks, secondary.blue_picks),
         red_picks=_pick_draft_list(primary.red_picks, secondary.red_picks),
         blue_bans=_pick_draft_list(primary.blue_bans, secondary.blue_bans),
@@ -401,8 +473,10 @@ def aggregate_team_stats(
     tournament_name: str = "",
     canonical_tournament: str = "",
     is_showmatch: bool = False,
+    team_rating: TeamRatingSummary | dict[str, Any] | None = None,
 ) -> TeamAggregateStats:
     ref_now = (now if now.tzinfo else now.replace(tzinfo=timezone.utc)) if now is not None else datetime.now(timezone.utc)
+    rating = _coerce_rating(team_rating)
     aliases = list(
         dict.fromkeys(
             n for n in [resolution.canonical_name, resolution.raw_name, resolution.leaguepedia_page, resolution.gol_team_name, *resolution.leaguepedia_aliases] if n
@@ -427,8 +501,20 @@ def aggregate_team_stats(
         base_rd = round(max(65.0, 200.0 / math.sqrt(1.0 + 0.25 * gol_summary.games_played)), 1)
         region_code = infer_region_code([], tournament_name, is_showmatch=showmatch_flag)
         region_offset = compute_region_elo_offset(region_code, [], aliases, gol_summary=gol_summary)
+        r_gd15 = _pick_summary(rating.avg_gd15 if rating else None, gol_summary.gold_diff_at_15)
+        r_wra15 = _pick_summary(rating.win_rate_ahead_15 if rating else None, gol_summary.win_rate_ahead_15)
         champ_m = compute_team_champion_metrics(
-            [], [], first_blood_rate=fb, first_tower_rate=ft, pre_10m_team_kills=pre10_team, now=ref_now,
+            [],
+            [],
+            first_blood_rate=fb,
+            first_tower_rate=ft,
+            pre_10m_team_kills=pre10_team,
+            first_herald_rate=rating.first_herald_rate if rating else None,
+            avg_gd10=rating.avg_gd10 if rating else None,
+            avg_gd15=r_gd15,
+            avg_turret_plates=rating.avg_turret_plates if rating else None,
+            avg_void_grubs=rating.avg_void_grubs if rating else None,
+            now=ref_now,
         )
         return TeamAggregateStats(
             team_name=resolution.raw_name,
@@ -441,6 +527,22 @@ def aggregate_team_stats(
             red_side_wr=max(0.05, p - 0.03),
             elo_rating=1500.0 + 400.0 * math.log10(max(0.05, p) / max(0.05, 1.0 - min(0.95, p))),
             glicko_rd=base_rd,
+            global_elo=rating.global_elo if (rating and rating.games_rated > 0) else None,
+            global_rd=rating.global_rd if (rating and rating.games_rated > 0) else None,
+            global_games_rated=rating.games_rated if rating else 0,
+            win_rate_ahead_15=r_wra15,
+            comeback_rate_behind_15=rating.comeback_rate_behind_15 if rating else None,
+            avg_gd15=r_gd15,
+            avg_gd10=rating.avg_gd10 if rating else None,
+            avg_xpd15=rating.avg_xpd15 if rating else None,
+            avg_csd15=rating.avg_csd15 if rating else None,
+            first_herald_rate=rating.first_herald_rate if rating else None,
+            avg_void_grubs=rating.avg_void_grubs if rating else None,
+            avg_turret_plates=rating.avg_turret_plates if rating else None,
+            avg_inhibitors_for=rating.avg_inhibitors_for if rating else None,
+            avg_inhibitors_against=rating.avg_inhibitors_against if rating else None,
+            avg_elemental_drakes=rating.avg_elemental_drakes if rating else None,
+            avg_elders=rating.avg_elders if rating else None,
             avg_kills_for=gol_summary.kills_per_game,
             avg_kills_against=gol_summary.deaths_per_game,
             avg_total_kills=avg_total,
@@ -497,6 +599,41 @@ def aggregate_team_stats(
     tower_weights: list[float] = []
     direct_pre10_total: list[float] = []
     direct_pre10_team: list[float] = []
+    direct_pre10_opp: list[float] = []
+    direct_pre10_w: list[float] = []
+    d10_vals: list[float] = []
+    d10_w: list[float] = []
+    k15_for_vals: list[float] = []
+    k15_opp_vals: list[float] = []
+    k15_w: list[float] = []
+    d15_vals: list[float] = []
+    d15_w: list[float] = []
+    gd10_vals: list[float] = []
+    gd10_w: list[float] = []
+    gd15_vals: list[float] = []
+    gd15_w: list[float] = []
+    xpd15_vals: list[float] = []
+    xpd15_w: list[float] = []
+    csd15_vals: list[float] = []
+    csd15_w: list[float] = []
+    ahead_15_wins: list[float] = []
+    ahead_15_w: list[float] = []
+    behind_15_wins: list[float] = []
+    behind_15_w: list[float] = []
+    fh_hits: list[float] = []
+    fh_w: list[float] = []
+    grubs_vals: list[float] = []
+    grubs_w: list[float] = []
+    plates_vals: list[float] = []
+    plates_w: list[float] = []
+    inhib_f_vals: list[float] = []
+    inhib_f_w: list[float] = []
+    inhib_a_vals: list[float] = []
+    inhib_a_w: list[float] = []
+    elem_vals: list[float] = []
+    elem_w: list[float] = []
+    elder_vals: list[float] = []
+    elder_w: list[float] = []
     fb_hits: list[float] = []
     ft_hits: list[float] = []
     fd_hits: list[float] = []
@@ -547,6 +684,66 @@ def aggregate_team_stats(
         if g.kills_at_10_blue is not None and g.kills_at_10_red is not None:
             direct_pre10_total.append(float(g.kills_at_10_blue + g.kills_at_10_red))
             direct_pre10_team.append(float(g.kills_at_10_blue if is_blue else g.kills_at_10_red))
+            direct_pre10_opp.append(float(g.kills_at_10_red if is_blue else g.kills_at_10_blue))
+            direct_pre10_w.append(w)
+        d10 = g.deaths_at_10_blue if is_blue else g.deaths_at_10_red
+        if d10 is not None:
+            d10_vals.append(float(d10))
+            d10_w.append(w)
+        if g.kills_at_15_blue is not None and g.kills_at_15_red is not None:
+            k15_for_vals.append(float(g.kills_at_15_blue if is_blue else g.kills_at_15_red))
+            k15_opp_vals.append(float(g.kills_at_15_red if is_blue else g.kills_at_15_blue))
+            k15_w.append(w)
+        d15 = g.deaths_at_15_blue if is_blue else g.deaths_at_15_red
+        if d15 is not None:
+            d15_vals.append(float(d15))
+            d15_w.append(w)
+        if g.gold_diff_at_10_blue is not None:
+            gd10_vals.append(float(g.gold_diff_at_10_blue if is_blue else -g.gold_diff_at_10_blue))
+            gd10_w.append(w)
+        if g.gold_diff_at_15_blue is not None:
+            team_gd15 = float(g.gold_diff_at_15_blue if is_blue else -g.gold_diff_at_15_blue)
+            gd15_vals.append(team_gd15)
+            gd15_w.append(w)
+            if team_gd15 > 0.0:
+                ahead_15_wins.append(won)
+                ahead_15_w.append(w)
+            elif team_gd15 < 0.0:
+                behind_15_wins.append(won)
+                behind_15_w.append(w)
+        if g.xp_diff_at_15_blue is not None:
+            xpd15_vals.append(float(g.xp_diff_at_15_blue if is_blue else -g.xp_diff_at_15_blue))
+            xpd15_w.append(w)
+        if g.cs_diff_at_15_blue is not None:
+            csd15_vals.append(float(g.cs_diff_at_15_blue if is_blue else -g.cs_diff_at_15_blue))
+            csd15_w.append(w)
+        if g.first_herald_side in ("blue", "red"):
+            fh_hits.append(1.0 if g.first_herald_side == team_side else 0.0)
+            fh_w.append(w)
+        grubs = g.blue_void_grubs if is_blue else g.red_void_grubs
+        if grubs is not None:
+            grubs_vals.append(float(grubs))
+            grubs_w.append(w)
+        plates = g.blue_turret_plates if is_blue else g.red_turret_plates
+        if plates is not None:
+            plates_vals.append(float(plates))
+            plates_w.append(w)
+        inf_f = g.blue_inhibitors if is_blue else g.red_inhibitors
+        if inf_f is not None:
+            inhib_f_vals.append(float(inf_f))
+            inhib_f_w.append(w)
+        inf_a = g.red_inhibitors if is_blue else g.blue_inhibitors
+        if inf_a is not None:
+            inhib_a_vals.append(float(inf_a))
+            inhib_a_w.append(w)
+        elem = g.blue_elemental_drakes if is_blue else g.red_elemental_drakes
+        if elem is not None:
+            elem_vals.append(float(elem))
+            elem_w.append(w)
+        eld = g.blue_elders if is_blue else g.red_elders
+        if eld is not None:
+            elder_vals.append(float(eld))
+            elder_w.append(w)
         if g.first_blood_side in ("blue", "red"):
             fb_hits.append(1.0 if g.first_blood_side == team_side else 0.0)
         if g.first_tower_side in ("blue", "red"):
@@ -619,9 +816,75 @@ def aggregate_team_stats(
         pre10_team = pre10_total * (kf_mean / max(1.0, tot_mean))
         early_source = "proxy"
 
+    k10_for_avg = _opt_weighted_mean(direct_pre10_team, direct_pre10_w)
+    k10_opp_avg = _opt_weighted_mean(direct_pre10_opp, direct_pre10_w)
+    d10_avg = _opt_weighted_mean(d10_vals, d10_w)
+    k15_for_avg = _opt_weighted_mean(k15_for_vals, k15_w)
+    k15_opp_avg = _opt_weighted_mean(k15_opp_vals, k15_w)
+    d15_avg = _opt_weighted_mean(d15_vals, d15_w)
+
+    local_gd10 = _opt_weighted_mean(gd10_vals, gd10_w)
+    local_gd15 = _opt_weighted_mean(gd15_vals, gd15_w)
+    local_xpd15 = _opt_weighted_mean(xpd15_vals, xpd15_w)
+    local_csd15 = _opt_weighted_mean(csd15_vals, csd15_w)
+    local_wra15 = _opt_weighted_mean(ahead_15_wins, ahead_15_w)
+    local_cb15 = _opt_weighted_mean(behind_15_wins, behind_15_w)
+    local_fh = _opt_weighted_mean(fh_hits, fh_w)
+    local_grubs = _opt_weighted_mean(grubs_vals, grubs_w)
+    local_plates = _opt_weighted_mean(plates_vals, plates_w)
+    local_inhib_f = _opt_weighted_mean(inhib_f_vals, inhib_f_w)
+    local_inhib_a = _opt_weighted_mean(inhib_a_vals, inhib_a_w)
+    local_elem = _opt_weighted_mean(elem_vals, elem_w)
+    local_elders = _opt_weighted_mean(elder_vals, elder_w)
+
+    avg_gd10 = _pick_summary(rating.avg_gd10 if rating else None, local_gd10)
+    avg_gd15 = _pick_summary(
+        rating.avg_gd15 if rating else None,
+        local_gd15 if local_gd15 is not None else (gol_fallback.gold_diff_at_15 if gol_fallback else None),
+    )
+    avg_xpd15 = _pick_summary(rating.avg_xpd15 if rating else None, local_xpd15)
+    avg_csd15 = _pick_summary(rating.avg_csd15 if rating else None, local_csd15)
+    win_rate_ahead_15 = _pick_summary(
+        rating.win_rate_ahead_15 if rating else None,
+        local_wra15 if local_wra15 is not None else (gol_fallback.win_rate_ahead_15 if gol_fallback else None),
+    )
+    comeback_rate_behind_15 = _pick_summary(rating.comeback_rate_behind_15 if rating else None, local_cb15)
+    first_herald_rate = _pick_summary(rating.first_herald_rate if rating else None, local_fh)
+    avg_void_grubs = _pick_summary(rating.avg_void_grubs if rating else None, local_grubs)
+    avg_turret_plates = _pick_summary(rating.avg_turret_plates if rating else None, local_plates)
+    avg_inhibitors_for = _pick_summary(rating.avg_inhibitors_for if rating else None, local_inhib_f)
+    avg_inhibitors_against = _pick_summary(rating.avg_inhibitors_against if rating else None, local_inhib_a)
+    avg_elemental_drakes = _pick_summary(rating.avg_elemental_drakes if rating else None, local_elem)
+    avg_elders = _pick_summary(rating.avg_elders if rating else None, local_elders)
+
     kill_share = kf_mean / max(1.0, tot_mean)
-    first_5_rate = max(0.15, min(0.88, 0.55 * kill_share + 0.25 * fb_rate + 0.20 * shrunk_wr))
-    first_10_rate = max(0.15, min(0.90, 0.50 * kill_share + 0.35 * shrunk_wr + 0.15 * ft_rate))
+    proxy_f5 = max(0.15, min(0.88, 0.55 * kill_share + 0.25 * fb_rate + 0.20 * shrunk_wr))
+    proxy_f10 = max(0.15, min(0.90, 0.50 * kill_share + 0.35 * shrunk_wr + 0.15 * ft_rate))
+
+    first_5_rate = proxy_f5
+    first_10_rate = proxy_f10
+    if early_source in ("direct", "hybrid"):
+        d10_eff = d10_avg if d10_avg is not None else k10_opp_avg
+        if k10_for_avg is not None and d10_eff is not None and (k10_for_avg + d10_eff) > 0.0:
+            skirmish_10 = (k10_for_avg + 0.5) / (k10_for_avg + d10_eff + 1.0)
+            if avg_gd10 is not None:
+                gd10_sig = 0.5 + 0.5 * math.tanh(avg_gd10 / 1200.0)
+                direct_f5 = 0.50 * skirmish_10 + 0.25 * fb_rate + 0.15 * gd10_sig + 0.10 * shrunk_wr
+            else:
+                direct_f5 = 0.55 * skirmish_10 + 0.30 * fb_rate + 0.15 * shrunk_wr
+            blended_f5 = direct_f5 if early_source == "direct" else (0.65 * direct_f5 + 0.35 * proxy_f5)
+            first_5_rate = max(0.15, min(0.88, blended_f5))
+
+        d15_eff = d15_avg if d15_avg is not None else k15_opp_avg
+        if k15_for_avg is not None and d15_eff is not None and (k15_for_avg + d15_eff) > 0.0:
+            skirmish_15 = (k15_for_avg + 0.75) / (k15_for_avg + d15_eff + 1.5)
+            if avg_xpd15 is not None:
+                xpd15_sig = 0.5 + 0.5 * math.tanh(avg_xpd15 / 1800.0)
+                direct_f10 = 0.45 * skirmish_15 + 0.20 * xpd15_sig + 0.20 * ft_rate + 0.15 * shrunk_wr
+            else:
+                direct_f10 = 0.55 * skirmish_15 + 0.25 * ft_rate + 0.20 * shrunk_wr
+            blended_f10 = direct_f10 if early_source == "direct" else (0.65 * direct_f10 + 0.35 * proxy_f10)
+            first_10_rate = max(0.15, min(0.90, blended_f10))
 
     if any(g.players for g in games):
         team_players: list[PlayerGameStat] = []
@@ -636,9 +899,21 @@ def aggregate_team_stats(
                     team_players.append(p)
     else:
         team_players = [p for p in raw_players if _matches_alias(p.team, aliases)]
-    roster_profiles, sup_avg, sup_std, max_k_avg, max_k_std, max_d_avg, max_d_std, role_kill_shares, role_death_shares = _aggregate_players(
-        resolution.canonical_name, team_players, kf_mean, ka_mean
-    )
+    player_agg = _aggregate_players(resolution.canonical_name, team_players, kf_mean, ka_mean)
+    roster_profiles = player_agg["profiles"]
+    sup_avg = player_agg["sup_avg"]
+    sup_std = player_agg["sup_std"]
+    max_k_avg = player_agg["max_k_avg"]
+    max_k_std = player_agg["max_k_std"]
+    max_d_avg = player_agg["max_d_avg"]
+    max_d_std = player_agg["max_d_std"]
+    role_kill_shares = player_agg["role_kill_shares"]
+    role_death_shares = player_agg["role_death_shares"]
+    role_damage_shares = player_agg["role_damage_shares"]
+    lane_gd15_by_role = player_agg["lane_gd15_by_role"]
+    sup_dmg_share = player_agg["support_avg_damage_share"]
+    sup_vision = player_agg["support_avg_vision_score"]
+
     roster_continuity = _compute_roster_continuity(games, team_players, ref_now)
     champ_metrics = compute_team_champion_metrics(
         games,
@@ -647,6 +922,13 @@ def aggregate_team_stats(
         first_tower_rate=ft_rate,
         pre_10m_team_kills=pre10_team,
         support_avg_kills=sup_avg,
+        first_herald_rate=first_herald_rate,
+        avg_gd10=avg_gd10,
+        avg_gd15=avg_gd15,
+        avg_turret_plates=avg_turret_plates,
+        avg_void_grubs=avg_void_grubs,
+        support_avg_damage_share=sup_dmg_share,
+        support_avg_vision_score=sup_vision,
         now=ref_now,
     )
     region_code = infer_region_code(games, tournament_name, is_showmatch=showmatch_flag)
@@ -673,6 +955,30 @@ def aggregate_team_stats(
         red_games=len(red_wins),
         elo_rating=round(elo, 1),
         glicko_rd=glicko_rd,
+        global_elo=rating.global_elo if (rating and rating.games_rated > 0) else None,
+        global_rd=rating.global_rd if (rating and rating.games_rated > 0) else None,
+        global_games_rated=rating.games_rated if rating else 0,
+        win_rate_ahead_15=win_rate_ahead_15,
+        comeback_rate_behind_15=comeback_rate_behind_15,
+        avg_gd15=avg_gd15,
+        avg_gd10=avg_gd10,
+        avg_xpd15=avg_xpd15,
+        avg_csd15=avg_csd15,
+        first_herald_rate=first_herald_rate,
+        avg_void_grubs=avg_void_grubs,
+        avg_turret_plates=avg_turret_plates,
+        avg_inhibitors_for=avg_inhibitors_for,
+        avg_inhibitors_against=avg_inhibitors_against,
+        avg_elemental_drakes=avg_elemental_drakes,
+        avg_elders=avg_elders,
+        kills_at_10_for=k10_for_avg,
+        deaths_at_10_avg=d10_avg,
+        kills_at_15_for=k15_for_avg,
+        deaths_at_15_avg=d15_avg,
+        lane_gd15_by_role=lane_gd15_by_role,
+        role_damage_shares=role_damage_shares,
+        support_avg_damage_share=sup_dmg_share,
+        support_avg_vision_score=sup_vision,
         avg_kills_for=kf_mean,
         std_kills_for=kf_std,
         avg_kills_against=ka_mean,
@@ -812,13 +1118,31 @@ def _aggregate_players(
     players: list[PlayerGameStat],
     team_avg_kills: float,
     team_avg_deaths: float = 13.0,
-) -> tuple[list[PlayerPropProfile], float, float, float, float, float, float, list[float], list[float]]:
+) -> dict[str, Any]:
     if not players:
-        return [], 0.9, 0.9, 6.5, 2.5, 5.0, 1.8, list(ROLE_KILL_PRIORS), list(ROLE_DEATH_PRIORS)
+        return {
+            "profiles": [],
+            "sup_avg": 0.9,
+            "sup_std": 0.9,
+            "max_k_avg": 6.5,
+            "max_k_std": 2.5,
+            "max_d_avg": 5.0,
+            "max_d_std": 1.8,
+            "role_kill_shares": list(ROLE_KILL_PRIORS),
+            "role_death_shares": list(ROLE_DEATH_PRIORS),
+            "role_damage_shares": [],
+            "lane_gd15_by_role": {},
+            "support_avg_damage_share": None,
+            "support_avg_vision_score": None,
+        }
 
     by_game: dict[str, list[PlayerGameStat]] = defaultdict(list)
     by_player: dict[tuple[str, RoleType], list[PlayerGameStat]] = defaultdict(list)
     support_kills: list[float] = []
+    support_dmg_shares: list[float] = []
+    support_vision_scores: list[float] = []
+    role_gd15_obs: dict[RoleType, list[float]] = {r: [] for r in CANONICAL_ROLES}
+    role_dmg_obs: dict[RoleType, list[float]] = {r: [] for r in CANONICAL_ROLES}
     max_kills_per_game: list[float] = []
     max_deaths_per_game: list[float] = []
 
@@ -827,12 +1151,40 @@ def _aggregate_players(
         by_player[(p.player_name, p.role)].append(p)
         if p.role == "SUPPORT":
             support_kills.append(float(p.kills))
+            if p.damage_share is not None:
+                support_dmg_shares.append(float(p.damage_share))
+            if p.vision_score is not None:
+                support_vision_scores.append(float(p.vision_score))
+        if p.role in role_gd15_obs:
+            if p.gold_diff_at_15 is not None:
+                role_gd15_obs[p.role].append(float(p.gold_diff_at_15))
+            if p.damage_share is not None:
+                role_dmg_obs[p.role].append(float(p.damage_share))
 
     for glist in by_game.values():
         max_kills_per_game.append(float(max(p.kills for p in glist)))
         max_deaths_per_game.append(float(max(p.deaths for p in glist)))
 
     role_kill_shares, role_death_shares = _compute_role_shares(by_game, team_avg_kills, team_avg_deaths)
+
+    role_damage_shares: list[float] = []
+    if any(role_dmg_obs[r] for r in CANONICAL_ROLES):
+        prior_strength = 4.0
+        raw_dmg = [
+            (sum(role_dmg_obs[r]) + prior_strength * pr) / (len(role_dmg_obs[r]) + prior_strength)
+            for r, pr in zip(CANONICAL_ROLES, ROLE_DAMAGE_PRIORS)
+        ]
+        s_dmg = sum(raw_dmg) or 1.0
+        norm_dmg = [round(v / s_dmg, 4) for v in raw_dmg]
+        top_i = max(range(5), key=lambda i: norm_dmg[i])
+        norm_dmg[top_i] = round(norm_dmg[top_i] + (1.0 - sum(norm_dmg)), 4)
+        role_damage_shares = norm_dmg
+
+    lane_gd15_by_role: dict[str, float] = {
+        role: round(float(np.mean(vals)), 1)
+        for role, vals in role_gd15_obs.items()
+        if vals
+    }
 
     profiles: list[PlayerPropProfile] = []
     for (pname, role), plist in by_player.items():
@@ -843,6 +1195,12 @@ def _aggregate_players(
         d_avg = float(np.mean([p.deaths for p in plist]))
         d_std = float(np.std([p.deaths for p in plist])) if len(plist) > 1 else 1.4
         a_avg = float(np.mean([p.assists for p in plist]))
+        dpm_vals = [p.dpm for p in plist if p.dpm is not None]
+        dmg_sh_vals = [p.damage_share for p in plist if p.damage_share is not None]
+        cspm_vals = [p.cspm for p in plist if p.cspm is not None]
+        vis_vals = [p.vision_score for p in plist if p.vision_score is not None]
+        k10_vals = [p.kills_at_10 for p in plist if p.kills_at_10 is not None]
+        gd15_p_vals = [p.gold_diff_at_15 for p in plist if p.gold_diff_at_15 is not None]
         profiles.append(
             PlayerPropProfile(
                 team=team_label,
@@ -855,6 +1213,12 @@ def _aggregate_players(
                 std_deaths=round(d_std, 2),
                 avg_assists=round(a_avg, 2),
                 kill_share_pct=round(100.0 * k_avg / max(1.0, team_avg_kills), 1),
+                avg_dpm=round(float(np.mean(dpm_vals)), 1) if dpm_vals else None,
+                avg_damage_share=round(float(np.mean(dmg_sh_vals)), 4) if dmg_sh_vals else None,
+                avg_cspm=round(float(np.mean(cspm_vals)), 2) if cspm_vals else None,
+                avg_vision_score=round(float(np.mean(vis_vals)), 1) if vis_vals else None,
+                avg_kills_at_10=round(float(np.mean(k10_vals)), 2) if k10_vals else None,
+                avg_gold_diff_at_15=round(float(np.mean(gd15_p_vals)), 1) if gd15_p_vals else None,
             )
         )
 
@@ -867,7 +1231,21 @@ def _aggregate_players(
     mk_std = float(np.std(max_kills_per_game)) if len(max_kills_per_game) > 1 else 2.5
     md_avg = float(np.mean(max_deaths_per_game)) if max_deaths_per_game else 5.0
     md_std = float(np.std(max_deaths_per_game)) if len(max_deaths_per_game) > 1 else 1.8
-    return top_profiles, sup_avg, sup_std, mk_avg, mk_std, md_avg, md_std, role_kill_shares, role_death_shares
+    return {
+        "profiles": top_profiles,
+        "sup_avg": sup_avg,
+        "sup_std": sup_std,
+        "max_k_avg": mk_avg,
+        "max_k_std": mk_std,
+        "max_d_avg": md_avg,
+        "max_d_std": md_std,
+        "role_kill_shares": role_kill_shares,
+        "role_death_shares": role_death_shares,
+        "role_damage_shares": role_damage_shares,
+        "lane_gd15_by_role": lane_gd15_by_role,
+        "support_avg_damage_share": round(float(np.mean(support_dmg_shares)), 4) if support_dmg_shares else None,
+        "support_avg_vision_score": round(float(np.mean(support_vision_scores)), 1) if support_vision_scores else None,
+    }
 
 
 def build_h2h_summary(
@@ -983,6 +1361,8 @@ def build_match_historical_context(
     tournament_games: list[GameRecord] | None = None,
     canonical_tournament: str = "",
     oe_patch_prior_counts: dict[str, Any] | None = None,
+    team_a_rating: TeamRatingSummary | dict[str, Any] | None = None,
+    team_b_rating: TeamRatingSummary | dict[str, Any] | None = None,
     now: datetime | None = None,
 ) -> MatchHistoricalContext:
     alias_map = _build_alias_map(res_a, res_b)
@@ -993,10 +1373,12 @@ def build_match_historical_context(
     stats_a = aggregate_team_stats(
         res_a, games_a, players_a, gol_a, now=now, latest_patch_prefix=target_patch,
         tournament_name=tournament, canonical_tournament=canonical_tournament, is_showmatch=is_showmatch,
+        team_rating=team_a_rating,
     )
     stats_b = aggregate_team_stats(
         res_b, games_b, players_b, gol_b, now=now, latest_patch_prefix=target_patch,
         tournament_name=tournament, canonical_tournament=canonical_tournament, is_showmatch=is_showmatch,
+        team_rating=team_b_rating,
     )
     h2h = build_h2h_summary(res_a, res_b, combined_games)
     tourn_meta = build_tournament_meta_snapshot(
@@ -1095,6 +1477,11 @@ def build_match_historical_context(
 
     label: ReliabilityLabel = "high" if reliability >= 0.72 else ("medium" if reliability >= 0.45 else "low")
     prop_reliability = round(max(0.02, min(reliability, reliability * tourn_meta.meta_maturity)), 3)
+    lane_diff_at_15: dict[str, float] = {
+        role: round(stats_a.lane_gd15_by_role[role] - stats_b.lane_gd15_by_role[role], 1)
+        for role in CANONICAL_ROLES
+        if role in stats_a.lane_gd15_by_role and role in stats_b.lane_gd15_by_role
+    }
 
     return MatchHistoricalContext(
         match_id=match_id,
@@ -1118,6 +1505,7 @@ def build_match_historical_context(
         is_low_data_warning=low_data_warning,
         tournament_meta=tourn_meta,
         champion_meta=champ_meta,
+        lane_diff_at_15=lane_diff_at_15,
         sources_used=sources_used or [],
         warnings=warnings,
     )

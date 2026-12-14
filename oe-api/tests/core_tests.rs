@@ -18,6 +18,7 @@ use wiremock::{Mock, MockServer, ResponseTemplate};
 
 use oe_api::config::{Config, SyncYearsPolicy};
 use oe_api::db::ingest::{ingest_csv_file, IngestError, IngestMeta};
+use oe_api::db::ratings::compute_team_ratings;
 use oe_api::db::schema::SCHEMA_USER_VERSION;
 use oe_api::db::Db;
 use oe_api::normalize::{build_acronyms_padded, canonical_patch_prefix, normalize_name};
@@ -1357,5 +1358,461 @@ async fn complete_zero_baron_firstbaron_and_truncated_games_threshold_and_seed_d
     ));
 
     db.close().await;
+}
+
+#[allow(clippy::too_many_arguments)]
+fn insert_synthetic_rating_game(
+    conn: &rusqlite::Connection,
+    game_id: &str,
+    date_utc: &str,
+    league: &str,
+    blue_team: &str,
+    red_team: &str,
+    winner_side: &str,
+    gd15_blue: Option<i64>,
+    gd10_blue: Option<i64>,
+    xpd15_blue: Option<i64>,
+    csd15_blue: Option<i64>,
+    first_herald_blue: Option<i64>,
+    void_grubs_blue: Option<i64>,
+    turret_plates_blue: Option<i64>,
+    blue_inhibitors: Option<i64>,
+    red_inhibitors: Option<i64>,
+    elemental_drakes_blue: Option<i64>,
+    elders_blue: Option<i64>,
+) {
+    let league_norm = normalize_name(league);
+    let blue_norm = normalize_name(blue_team);
+    let red_norm = normalize_name(red_team);
+    let blue_won = i32::from(winner_side == "blue");
+    let red_won = i32::from(winner_side == "red");
+    let first_herald_side = match first_herald_blue {
+        Some(1) => "blue",
+        Some(0) => "red",
+        _ => "unknown",
+    };
+
+    conn.execute(
+        "INSERT INTO games (
+            game_id, source_year, season_year, league, league_norm, split, playoffs,
+            tournament_label, game_number, date_utc, patch_raw, patch_prefix, duration_sec,
+            datacompleteness, has_early_stats, riot_platform_game_id, url,
+            blue_team, blue_team_norm, blue_team_id, red_team, red_team_norm, red_team_id,
+            winner_side, blue_inhibitors, red_inhibitors,
+            blue_elemental_drakes, red_elemental_drakes, blue_elders, red_elders,
+            blue_void_grubs, red_void_grubs, blue_turret_plates, red_turret_plates,
+            first_blood_side, first_tower_side, first_midtower_side, first_to_three_towers_side,
+            first_dragon_side, first_herald_side, first_baron_side,
+            gold_diff_at_10_blue, gold_diff_at_15_blue, xp_diff_at_15_blue, cs_diff_at_15_blue,
+            blue_picks_json, red_picks_json, blue_bans_json, red_bans_json
+        ) VALUES (
+            ?1, 2026, 2026, ?2, ?3, 'Spring', 0,
+            ?2, 1, ?4, '16.01', '26.1', 1800,
+            'complete', 1, NULL, NULL,
+            ?5, ?6, NULL, ?7, ?8, NULL,
+            ?9, ?10, ?11,
+            ?12, 1, ?13, 0,
+            ?14, 1, ?15, 2,
+            'unknown', 'unknown', 'unknown', 'unknown',
+            'unknown', ?16, 'unknown',
+            ?17, ?18, ?19, ?20,
+            '[]', '[]', '[]', '[]'
+        )",
+        rusqlite::params![
+            game_id,
+            league,
+            league_norm,
+            date_utc,
+            blue_team,
+            blue_norm,
+            red_team,
+            red_norm,
+            winner_side,
+            blue_inhibitors,
+            red_inhibitors,
+            elemental_drakes_blue,
+            elders_blue,
+            void_grubs_blue,
+            turret_plates_blue,
+            first_herald_side,
+            gd10_blue,
+            gd15_blue,
+            xpd15_blue,
+            csd15_blue,
+        ],
+    )
+    .unwrap();
+
+    let first_herald_red = first_herald_blue.map(|v| 1 - v);
+    for (side, team, t_norm, opp, o_norm, won, inh, elem, eld, fh, vg, tp, gd10, gd15, xpd15, csd15) in [
+        (
+            "blue",
+            blue_team,
+            &blue_norm,
+            red_team,
+            &red_norm,
+            blue_won,
+            blue_inhibitors,
+            elemental_drakes_blue,
+            elders_blue,
+            first_herald_blue,
+            void_grubs_blue,
+            turret_plates_blue,
+            gd10_blue,
+            gd15_blue,
+            xpd15_blue,
+            csd15_blue,
+        ),
+        (
+            "red",
+            red_team,
+            &red_norm,
+            blue_team,
+            &blue_norm,
+            red_won,
+            red_inhibitors,
+            Some(1),
+            Some(0),
+            first_herald_red,
+            Some(1),
+            Some(2),
+            gd10_blue.map(|v| -v),
+            gd15_blue.map(|v| -v),
+            xpd15_blue.map(|v| -v),
+            csd15_blue.map(|v| -v),
+        ),
+    ] {
+        conn.execute(
+            "INSERT INTO team_game_stats (
+                game_id, side, source_year, season_year, league, league_norm, split, playoffs,
+                patch_prefix, date_utc, duration_sec, datacompleteness, has_early_stats,
+                team_id, team_name, team_norm, opponent_name, opponent_norm, won,
+                elemental_drakes, elders, void_grubs, turret_plates, inhibitors, first_herald,
+                gold_diff_at_10, gold_diff_at_15, xp_diff_at_15, cs_diff_at_15
+            ) VALUES (
+                ?1, ?2, 2026, 2026, ?3, ?4, 'Spring', 0,
+                '26.1', ?5, 1800, 'complete', 1,
+                NULL, ?6, ?7, ?8, ?9, ?10,
+                ?11, ?12, ?13, ?14, ?15, ?16,
+                ?17, ?18, ?19, ?20
+            )",
+            rusqlite::params![
+                game_id, side, league, league_norm, date_utc, team, t_norm, opp, o_norm, won,
+                elem, eld, vg, tp, inh, fh, gd10, gd15, xpd15, csd15
+            ],
+        )
+        .unwrap();
+    }
+}
+
+#[test]
+fn glicko2_sos_margin_bridge_inactivity_and_ahead15_objective_stats() {
+    let conn = rusqlite::Connection::open_in_memory().unwrap();
+    conn.execute_batch(&oe_api::db::schema::full_schema_sql()).unwrap();
+
+    // 1. Establish StrongTeam vs WeakTeam via 6 games early in 2026
+    for i in 0..6 {
+        let gid = format!("G_EST_{i:02}");
+        let dt = format!("2026-01-{:02} 10:00:00", 1 + i);
+        insert_synthetic_rating_game(
+            &conn,
+            &gid,
+            &dt,
+            "LCK",
+            "StrongTeam",
+            "WeakTeam",
+            "blue",
+            Some(2500),
+            Some(1000),
+            Some(1200),
+            Some(20),
+            Some(1),
+            Some(4),
+            Some(6),
+            Some(2),
+            Some(0),
+            Some(3),
+            Some(0),
+        );
+    }
+
+    // 2. SoS check: BeatStrong defeats StrongTeam; BeatWeak defeats WeakTeam (no gd15)
+    insert_synthetic_rating_game(
+        &conn, "G_SOS_1", "2026-06-01 10:00:00", "LCK",
+        "BeatStrong", "StrongTeam", "blue", None, None, None, None, None, None, None, None, None, None, None,
+    );
+    insert_synthetic_rating_game(
+        &conn, "G_SOS_2", "2026-06-01 11:00:00", "LCK",
+        "BeatWeak", "WeakTeam", "blue", None, None, None, None, None, None, None, None, None, None, None,
+    );
+
+    // 3. GD@15 margin check: BigLeadWin (+5000 gd15) vs ComebackWin (-4000 gd15) vs fresh opponents
+    insert_synthetic_rating_game(
+        &conn, "G_MOV_1", "2026-06-02 10:00:00", "LCK",
+        "BigLeadWin", "FreshOppA", "blue", Some(5000), None, None, None, None, None, None, None, None, None, None,
+    );
+    insert_synthetic_rating_game(
+        &conn, "G_MOV_2", "2026-06-02 11:00:00", "LCK",
+        "ComebackWin", "FreshOppB", "blue", Some(-4000), None, None, None, None, None, None, None, None, None, None,
+    );
+
+    // 4. International bridge weight (1.25x for MSI/WLDs/FST/EWC vs 1.0x domestic)
+    insert_synthetic_rating_game(
+        &conn, "G_INT_1", "2026-06-03 10:00:00", "MSI",
+        "IntlWinner", "IntlLoser", "blue", None, None, None, None, None, None, None, None, None, None, None,
+    );
+    insert_synthetic_rating_game(
+        &conn, "G_DOM_1", "2026-06-03 10:00:00", "LCK",
+        "DomWinner", "DomLoser", "blue", None, None, None, None, None, None, None, None, None, None, None,
+    );
+
+    // 5. Inactivity RD inflation check: OldTeam played 180d before max date vs RecentTeam on max date
+    insert_synthetic_rating_game(
+        &conn, "G_OLD_1", "2026-01-01 08:00:00", "LEC",
+        "OldTeam", "OldOpp", "blue", None, None, None, None, None, None, None, None, None, None, None,
+    );
+    insert_synthetic_rating_game(
+        &conn, "G_REC_1", "2026-07-01 08:00:00", "LEC",
+        "RecentTeam", "RecentOpp", "blue", None, None, None, None, None, None, None, None, None, None, None,
+    );
+
+    // 6. Ahead@15 / Comeback@15 & NULL-safe objective averages for StatTeam (4 games: 1 partial NULL)
+    insert_synthetic_rating_game(
+        &conn, "G_STAT_1", "2026-06-10 10:00:00", "LCK",
+        "StatTeam", "StatOpp1", "blue",
+        Some(1200), Some(600), Some(900), Some(12),
+        Some(1), Some(4), Some(6), Some(2), Some(0), Some(3), Some(1),
+    );
+    insert_synthetic_rating_game(
+        &conn, "G_STAT_2", "2026-06-11 10:00:00", "LCK",
+        "StatTeam", "StatOpp2", "red",
+        Some(800), Some(400), Some(300), Some(6),
+        Some(0), Some(2), Some(4), Some(0), Some(2), Some(1), Some(0),
+    );
+    insert_synthetic_rating_game(
+        &conn, "G_STAT_3", "2026-06-12 10:00:00", "LCK",
+        "StatTeam", "StatOpp3", "blue",
+        Some(-1000), Some(-400), Some(-600), Some(-9),
+        Some(1), Some(0), Some(2), Some(1), Some(1), Some(2), Some(0),
+    );
+    insert_synthetic_rating_game(
+        &conn, "G_STAT_4", "2026-06-13 10:00:00", "LPL",
+        "StatTeam", "StatOpp4", "blue",
+        None, None, None, None,
+        None, None, None, None, None, None, None,
+    );
+
+    let rows = compute_team_ratings(&conn).unwrap();
+    let by_norm: BTreeMap<String, _> = rows.into_iter().map(|r| (r.team_norm.clone(), r)).collect();
+
+    // SoS assertion
+    assert!(
+        by_norm["beatstrong"].global_elo > by_norm["beatweak"].global_elo + 20.0,
+        "beating StrongTeam ({}) must yield higher Elo than beating WeakTeam ({})",
+        by_norm["beatstrong"].global_elo,
+        by_norm["beatweak"].global_elo
+    );
+    assert!(by_norm["strongteam"].global_elo > by_norm["weakteam"].global_elo + 100.0);
+
+    // GD@15 margin-of-victory assertion
+    assert!(
+        by_norm["bigleadwin"].global_elo > by_norm["comebackwin"].global_elo,
+        "large GD@15 win ({}) must out-rate comeback win ({})",
+        by_norm["bigleadwin"].global_elo,
+        by_norm["comebackwin"].global_elo
+    );
+
+    // International bridge 1.25x weight assertion
+    assert!(
+        by_norm["intlwinner"].global_elo > by_norm["domwinner"].global_elo,
+        "MSI bridge win ({}) must gain more Elo than domestic win ({})",
+        by_norm["intlwinner"].global_elo,
+        by_norm["domwinner"].global_elo
+    );
+    assert!(
+        by_norm["intlwinner"].global_rd < by_norm["domwinner"].global_rd,
+        "MSI bridge match must tighten RD more than domestic"
+    );
+
+    // Inactivity RD inflation assertion
+    assert!(
+        by_norm["oldteam"].global_rd > by_norm["recentteam"].global_rd + 1.0,
+        "6-month inactive team RD ({}) must exceed active team RD ({})",
+        by_norm["oldteam"].global_rd,
+        by_norm["recentteam"].global_rd
+    );
+    assert!(by_norm["oldteam"].global_rd <= 300.0);
+
+    // Ahead@15 / Comeback@15 & NULL-safe averages assertion
+    let st = &by_norm["statteam"];
+    assert_eq!(st.games_rated, 4);
+    assert_eq!(st.ahead_15_games, 2);
+    assert_eq!(st.behind_15_games, 1);
+    assert!((st.win_rate_ahead_15.unwrap() - 0.5).abs() < 1e-9);
+    assert!((st.comeback_rate_behind_15.unwrap() - 1.0).abs() < 1e-9);
+    assert!((st.avg_gd15.unwrap() - (1200.0 + 800.0 - 1000.0) / 3.0).abs() < 1e-9);
+    assert!((st.avg_gd10.unwrap() - (600.0 + 400.0 - 400.0) / 3.0).abs() < 1e-9);
+    assert!((st.avg_xpd15.unwrap() - (900.0 + 300.0 - 600.0) / 3.0).abs() < 1e-9);
+    assert!((st.avg_csd15.unwrap() - (12.0 + 6.0 - 9.0) / 3.0).abs() < 1e-9);
+    assert!((st.first_herald_rate.unwrap() - (2.0 / 3.0)).abs() < 1e-9);
+    assert!((st.avg_void_grubs.unwrap() - 2.0).abs() < 1e-9);
+    assert!((st.avg_turret_plates.unwrap() - 4.0).abs() < 1e-9);
+    assert!((st.avg_inhibitors_for.unwrap() - 1.0).abs() < 1e-9);
+    assert!((st.avg_inhibitors_against.unwrap() - 1.0).abs() < 1e-9);
+    assert!((st.avg_elemental_drakes.unwrap() - 2.0).abs() < 1e-9);
+    assert!((st.avg_elders.unwrap() - (1.0 / 3.0)).abs() < 1e-9);
+}
+
+#[tokio::test]
+async fn db_v2_to_v3_inplace_migration_preserves_games_and_populates_ratings() {
+    let dir = TempDir::new().unwrap();
+    let db_path = dir.path().join("oe.sqlite3");
+    let cfg = Config::test_default(db_path.clone());
+    let now = Utc.with_ymd_and_hms(2026, 3, 17, 12, 0, 0).unwrap();
+
+    // Seed a database with sample_fixture.csv, then downgrade it in-place to v2 (no team_ratings)
+    {
+        let db = Db::open_at(&cfg, now).await.unwrap();
+        let csv_bytes = fs::read(sample_fixture_path()).unwrap();
+        ingest_csv_file(
+            &db,
+            &sample_fixture_path(),
+            false,
+            IngestMeta {
+                source_year: 2026,
+                drive_file_id: None,
+                file_name: "2026_fixture.csv".to_string(),
+                modified_time: Some("2026-03-17T00:00:00Z".to_string()),
+                sha256: sha256_hex(&csv_bytes),
+                file_size: csv_bytes.len() as i64,
+                source_mode: "seed".to_string(),
+                is_frozen: false,
+                force: false,
+                rolling_window: None,
+            },
+            now,
+        )
+        .await
+        .unwrap();
+        db.close().await;
+    }
+
+    {
+        let conn = rusqlite::Connection::open(&db_path).unwrap();
+        conn.execute_batch("DROP TABLE team_ratings; PRAGMA user_version = 2;")
+            .unwrap();
+    }
+
+    // Reopen: MUST migrate v2 -> v3 in-place without wiping games, and populate team_ratings!
+    let migrated = Db::open_at(&cfg, now).await.unwrap();
+    assert!(migrated.is_ready());
+    assert_eq!(migrated.health_snapshot().games_total, 10);
+
+    let (uv, games_cnt, ratings_cnt, dn_elo): (i32, i64, i64, f64) = migrated
+        .read(|conn| {
+            let uv: i32 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+            let gc: i64 = conn.query_row("SELECT COUNT(*) FROM games", [], |r| r.get(0))?;
+            let rc: i64 = conn.query_row("SELECT COUNT(*) FROM team_ratings", [], |r| r.get(0))?;
+            let elo: f64 = conn.query_row(
+                "SELECT global_elo FROM team_ratings WHERE team_norm = 'dn soopers'",
+                [],
+                |r| r.get(0),
+            )?;
+            Ok((uv, gc, rc, elo))
+        })
+        .await
+        .unwrap();
+    assert_eq!(uv, SCHEMA_USER_VERSION);
+    assert_eq!(SCHEMA_USER_VERSION, 3);
+    assert_eq!(games_cnt, 10);
+    assert_eq!(ratings_cnt, 20);
+    assert!(dn_elo > 1500.0);
+    migrated.close().await;
+
+    // Future version (> SCHEMA_USER_VERSION) still auto-recreates cleanly
+    {
+        let conn = rusqlite::Connection::open(&db_path).unwrap();
+        conn.execute_batch("PRAGMA user_version = 99;").unwrap();
+    }
+    let recreated = Db::open_at(&cfg, now).await.unwrap();
+    assert!(!recreated.is_ready());
+    let uv2: i32 = recreated
+        .read(|conn| Ok(conn.query_row("PRAGMA user_version", [], |r| r.get(0))?))
+        .await
+        .unwrap();
+    assert_eq!(uv2, SCHEMA_USER_VERSION);
+    recreated.close().await;
+}
+
+#[test]
+fn glicko2_effective_score_clamp_and_inloop_inactivity_inflation() {
+    // P1-3: missing GD@15 must clamp to [0.05, 0.95] so partial leagues match complete-league scale
+    assert!((oe_api::db::ratings::effective_score(1.0, None) - 0.95).abs() < 1e-12);
+    assert!((oe_api::db::ratings::effective_score(0.0, None) - 0.05).abs() < 1e-12);
+    assert!(oe_api::db::ratings::effective_score(1.0, Some(10_000)) <= 0.95);
+    assert!(oe_api::db::ratings::effective_score(0.0, Some(-10_000)) >= 0.05);
+
+    // P2-2: team returning after 180d idle gap has inflated RD BEFORE its comeback match -> larger Elo jump
+    let conn = rusqlite::Connection::open_in_memory().unwrap();
+    conn.execute_batch(&oe_api::db::schema::full_schema_sql()).unwrap();
+
+    // ReturningTeam plays 4 even splits in Jan 2026 (2W-2L), then sits idle 180d until Jul 1
+    for i in 0..4 {
+        let winner = if i % 2 == 0 { "blue" } else { "red" };
+        insert_synthetic_rating_game(
+            &conn,
+            &format!("G_RET_{i}"),
+            &format!("2026-01-{:02} 10:00:00", 1 + i),
+            "LCK",
+            "ReturningTeam",
+            &format!("RetWarmOpp{i}"),
+            winner,
+            None, None, None, None, None, None, None, None, None, None, None,
+        );
+    }
+    // ActiveTeam plays identical 4 even splits in late Jun 2026 (2W-2L) right before Jul 1
+    for i in 0..4 {
+        let winner = if i % 2 == 0 { "blue" } else { "red" };
+        insert_synthetic_rating_game(
+            &conn,
+            &format!("G_ACT_{i}"),
+            &format!("2026-06-{:02} 10:00:00", 25 + i),
+            "LCK",
+            "ActiveTeam",
+            &format!("ActWarmOpp{i}"),
+            winner,
+            None, None, None, None, None, None, None, None, None, None, None,
+        );
+    }
+    // On 2026-07-01 both beat identical fresh 1500-rated opponents
+    insert_synthetic_rating_game(
+        &conn,
+        "G_RET_FINAL",
+        "2026-07-01 10:00:00",
+        "LCK",
+        "ReturningTeam",
+        "FreshOppRet",
+        "blue",
+        None, None, None, None, None, None, None, None, None, None, None,
+    );
+    insert_synthetic_rating_game(
+        &conn,
+        "G_ACT_FINAL",
+        "2026-07-01 10:00:00",
+        "LCK",
+        "ActiveTeam",
+        "FreshOppAct",
+        "blue",
+        None, None, None, None, None, None, None, None, None, None, None,
+    );
+
+    let rows = compute_team_ratings(&conn).unwrap();
+    let by_norm: BTreeMap<String, _> = rows.into_iter().map(|r| (r.team_norm.clone(), r)).collect();
+    assert!(
+        by_norm["returningteam"].global_elo > by_norm["activeteam"].global_elo + 1.0,
+        "returning team ({}) must adapt faster than continuously active team ({})",
+        by_norm["returningteam"].global_elo,
+        by_norm["activeteam"].global_elo
+    );
 }
 

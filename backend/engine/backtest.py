@@ -1,52 +1,21 @@
 """Chronological walk-forward calibration and Quarter-Kelly ROI backtester on historical LoL games."""
 from __future__ import annotations
 
-from dataclasses import dataclass, field
 import importlib
 import inspect
 import math
 from typing import Any, Sequence
 
 from backend.engine.adapters import finalize_reliability
+from backend.engine.backtest_objectives import ObjectiveBacktestTracker
 from backend.engine.backtest_replay import _g, run_real_odds_replay_backtest, summarize_backtest
+from backend.engine.backtest_state import _RollingTeamState, update_rolling_team_state
 from backend.engine.count_models import build_map_kill_distribution
 from backend.engine.devig import devig_market
 from backend.engine.ensemble import combine_market_probabilities
 from backend.engine.kelly import evaluate_bet_sizing
-from backend.engine.schemas import MatchQuantitativeContext, TeamQuantitativeStats
+from backend.engine.schemas import MatchQuantitativeContext
 from backend.engine.series_models import compute_neutral_map_prob, compute_side_map_probs, sigmoid
-
-
-@dataclass
-class _RollingTeamState:
-    name: str
-    elo: float = 1500.0
-    games: int = 0
-    wins: list[int] = field(default_factory=list)
-    blue_wins: int = 0
-    blue_games: int = 0
-    red_wins: int = 0
-    red_games: int = 0
-    kills_for: list[int] = field(default_factory=list)
-    kills_against: list[int] = field(default_factory=list)
-    pre10_totals: list[float] = field(default_factory=list)
-
-    def to_stats(self, tier: int = 2) -> TeamQuantitativeStats:
-        n = self.games
-        last10 = self.wins[-10:] if self.wins else []
-        wr = sum(last10) / len(last10) if last10 else 0.50
-        b_wr = (self.blue_wins + 2.6) / (self.blue_games + 5.0)
-        r_wr = (self.red_wins + 2.4) / (self.red_games + 5.0)
-        kf = sum(self.kills_for[-20:]) / len(self.kills_for[-20:]) if self.kills_for else 13.5
-        ka = sum(self.kills_against[-20:]) / len(self.kills_against[-20:]) if self.kills_against else 13.5
-        p10 = sum(self.pre10_totals[-15:]) / len(self.pre10_totals[-15:]) if self.pre10_totals else 3.4
-        rd = max(65.0, 200.0 / math.sqrt(1.0 + 0.25 * n))
-        return TeamQuantitativeStats(
-            team_name=self.name, canonical_name=self.name, league_tier=tier, elo=self.elo, glicko_rd=rd,
-            sample_games=n, effective_sample_size=float(n), recent_win_rate=wr, blue_side_win_rate=b_wr,
-            red_side_win_rate=r_wr, avg_kills_for=kf, avg_kills_against=ka, avg_total_kills=kf + ka,
-            pre_10m_kills_avg=p10,
-        )
 
 
 async def run_walk_forward_backtest(
@@ -66,6 +35,7 @@ async def run_walk_forward_backtest(
     logloss_terms: list[float] = []
     prob_outcome_pairs: list[tuple[float, int]] = []
     settled_bets: list[dict[str, Any]] = []
+    obj_tracker = ObjectiveBacktestTracker()
     bankroll = peak_bankroll = float(initial_bankroll_k)
     max_dd_pct = 0.0
 
@@ -89,6 +59,7 @@ async def run_walk_forward_backtest(
         p_neutral = compute_neutral_map_prob(ctx)
         p_blue_stat, _ = compute_side_map_probs(ctx, p_neutral)
         kill_dist = build_map_kill_distribution(ctx, p_blue_stat)
+        obj_tracker.evaluate_game(g, ctx, p_blue_stat)
 
         elo_only_p = sigmoid((st_a.elo - st_b.elo) * (math.log(10.0) / 400.0) + 0.04)
         vig = 1.056
@@ -128,9 +99,11 @@ async def run_walk_forward_backtest(
                 max_dd_pct = max(max_dd_pct, ((peak_bankroll - bankroll) / max(1.0, peak_bankroll)) * 100.0)
                 settled_bets.append({"tier": decision.tier, "won": won, "odds": odds_val, "stake_k": decision.recommended_stake_k, "pnl_k": pnl})
 
-        _update_team_state(st_a, st_b, blue_won, bk, rk, _g(g, "kills_at_10_blue"), _g(g, "kills_at_10_red"))
+        update_rolling_team_state(st_a, st_b, g, blue_won, bk, rk)
 
-    return summarize_backtest(len(brier_terms), brier_terms, logloss_terms, prob_outcome_pairs, settled_bets, max_dd_pct)
+    summary = summarize_backtest(len(brier_terms), brier_terms, logloss_terms, prob_outcome_pairs, settled_bets, max_dd_pct)
+    summary["objective_metrics"] = obj_tracker.summarize()
+    return summary
 
 
 async def _load_provider_games(limit: int) -> list[Any]:
@@ -151,29 +124,5 @@ async def _load_provider_games(limit: int) -> list[Any]:
     return []
 
 
-def _update_team_state(a: _RollingTeamState, b: _RollingTeamState, a_won: int, bk: int, rk: int, k10_b: Any, k10_r: Any) -> None:
-    exp_a = 1.0 / (1.0 + 10.0 ** ((b.elo - a.elo) / 400.0))
-    delta = 28.0 * (float(a_won) - exp_a)
-    a.elo += delta
-    b.elo -= delta
-    a.games += 1
-    b.games += 1
-    a.wins.append(a_won)
-    b.wins.append(1 - a_won)
-    a.blue_games += 1
-    a.blue_wins += a_won
-    b.red_games += 1
-    b.red_wins += 1 - a_won
-    if bk + rk > 0:
-        a.kills_for.append(bk)
-        a.kills_against.append(rk)
-        b.kills_for.append(rk)
-        b.kills_against.append(bk)
-    if k10_b is not None and k10_r is not None:
-        tot10 = float(k10_b) + float(k10_r)
-        a.pre10_totals.append(tot10)
-        b.pre10_totals.append(tot10)
-
-
 run_backtest = run_walk_forward_backtest
-__all__ = ["run_backtest", "run_real_odds_replay_backtest", "run_walk_forward_backtest"]
+__all__ = ["_RollingTeamState", "run_backtest", "run_real_odds_replay_backtest", "run_walk_forward_backtest"]

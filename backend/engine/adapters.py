@@ -1,38 +1,26 @@
 """Flexible adapters normalizing Raybet match payloads and LoL historical contexts."""
 from __future__ import annotations
 
-from dataclasses import asdict, is_dataclass
 import re
 from typing import Any
 
+from backend.engine.adapters_team import (
+    _coerce_float_map,
+    _coerce_role_shares,
+    _coerce_team,
+    _int_val,
+    _num,
+    _to_dict,
+    _try_float,
+)
 from backend.engine.meta_reliability import finalize_reliability
 from backend.engine.schemas import (
-    EngineMarketInput, EngineMatchInput, EngineSelectionInput,
-    H2HSummary, MatchQuantitativeContext, PlayerRoleStats, TeamQuantitativeStats,
+    EngineMarketInput,
+    EngineMatchInput,
+    EngineSelectionInput,
+    H2HSummary,
+    MatchQuantitativeContext,
 )
-
-
-def _to_dict(obj: Any) -> dict[str, Any]:
-    if obj is None or isinstance(obj, dict):
-        return obj or {}
-    if hasattr(obj, "model_dump"):
-        return obj.model_dump()
-    return asdict(obj) if is_dataclass(obj) else {k: getattr(obj, k) for k in dir(obj) if not k.startswith("_") and not callable(getattr(obj, k))}
-
-
-def _try_float(v: Any) -> float | None:
-    try:
-        return None if (v is None or v == "") else float(v)
-    except (TypeError, ValueError):
-        return None
-
-
-def _num(d: dict[str, Any], keys: tuple[str, ...], default: float) -> float:
-    return next((v for k in keys if (v := _try_float(d.get(k))) is not None), default)
-
-
-def _int_val(d: dict[str, Any], keys: tuple[str, ...], default: int = 0) -> int:
-    return next((int(v) for k in keys if (v := _try_float(d.get(k))) is not None), default)
 
 
 def _parse_bo(val: Any) -> tuple[int, bool]:
@@ -120,75 +108,25 @@ def coerce_quant_context(raw_ctx: Any, match: EngineMatchInput) -> MatchQuantita
         rel_in = rv if (rv := _try_float(d.get("data_reliability") if d.get("data_reliability") is not None else d.get("confidence_score"))) is not None and rv > 0.0 else None
         prop_in = pv if (pv := _try_float(d.get("prop_reliability"))) is not None and pv > 0.0 else None
         tm, cm = _to_dict(d.get("tournament_meta")), _to_dict(d.get("champion_meta"))
+        lane_diff = _coerce_float_map(d.get("lane_diff_at_15"))
+        if not lane_diff and ta.lane_gd15_by_role and tb.lane_gd15_by_role:
+            lane_diff = {
+                r: round(ta.lane_gd15_by_role[r] - tb.lane_gd15_by_role[r], 2)
+                for r in ta.lane_gd15_by_role if r in tb.lane_gd15_by_role
+            }
         raw_ctx = MatchQuantitativeContext(
             team_a=ta, team_b=tb, h2h=h2h, data_reliability=rel_in, prop_reliability=prop_in,
             tournament_patch=str(tm.get("patch_version") or d.get("tournament_patch") or ""),
             tournament_stage=str(tm.get("stage") or d.get("tournament_stage") or ""),
             is_fearless_draft=bool(tm["is_fearless_draft"]) if tm.get("is_fearless_draft") is not None else bool(d.get("is_fearless_draft", False)),
             tournament_games_played=_int_val(tm, ("games_played",), _int_val(d, ("tournament_games_played",), 0)),
-            tournament_meta=tm, champion_meta=cm, is_showmatch=showmatch, warnings=list(d.get("warnings") or []),
+            tournament_meta=tm, champion_meta=cm, is_showmatch=showmatch,
+            lane_diff_at_15=lane_diff, warnings=list(d.get("warnings") or []),
         )
     return finalize_reliability(raw_ctx, match.tournament, bo_format=match.bo_format, is_outright=match.is_outright)
 
 
-def _coerce_team(d: dict[str, Any], default_name: str, fallback_sample: Any) -> TeamQuantitativeStats:
-    games = int(d.get("sample_games") or d.get("games_played") or d.get("games") or fallback_sample or 0)
-    players = [
-        PlayerRoleStats(
-            player_name=str((pd := _to_dict(p)).get("player_name") or ""), team=str(pd.get("team") or default_name),
-            role=str(pd.get("role") or "MID"), games=int(pd.get("games") or 0), avg_kills=_num(pd, ("avg_kills",), 3.0),
-            var_kills=_num(pd, ("var_kills",), sk * sk if (sk := float(pd.get("std_kills") or 0.0)) > 0 else 5.5),
-            avg_deaths=_num(pd, ("avg_deaths",), 2.8),
-            var_deaths=_num(pd, ("var_deaths",), sd * sd if (sd := float(pd.get("std_deaths") or 0.0)) > 0 else 4.5),
-            kill_share_pct=_num(pd, ("kill_share_pct",), 20.0),
-        )
-        for p in (d.get("players") or d.get("active_roster") or [])
-    ]
-    std_kf, std_tk = float(d.get("std_kills_for") or 0.0), float(d.get("std_total_kills") or 0.0)
-    rc_raw = _try_float(d.get("roster_continuity"))
-    roster_cont = max(0.2, min(1.0, rc_raw)) if rc_raw is not None else 1.0
-    raw_rd = _try_float(d.get("glicko_rd"))
-    base_rd = raw_rd if raw_rd is not None else (75.0 if games >= 20 else (125.0 if games >= 8 else 190.0))
-    if raw_rd is None and roster_cont < 0.70:
-        base_rd = min(260.0, base_rd * (1.0 + (0.70 - roster_cont) * 1.5))
-
-    return TeamQuantitativeStats(
-        team_name=str(d.get("team_name") or d.get("name") or default_name),
-        canonical_name=str(d.get("canonical_name") or d.get("resolved_name") or default_name),
-        league_tier=_int_val(d, ("league_tier",), 2), elo=_num(d, ("elo", "elo_rating"), 1500.0),
-        glicko_rd=round(base_rd, 1), sample_games=games, effective_sample_size=_num(d, ("effective_sample_size",), float(games)),
-        recent_win_rate=_num(d, ("decayed_win_rate", "recent_win_rate", "win_rate_last_10", "win_rate"), 0.50),
-        blue_side_win_rate=_num(d, ("blue_side_win_rate", "blue_side_wr"), 0.525),
-        red_side_win_rate=_num(d, ("red_side_win_rate", "red_side_wr"), 0.475),
-        avg_kills_for=_num(d, ("avg_kills_for",), 13.5), var_kills_for=_num(d, ("var_kills_for",), std_kf * std_kf if std_kf > 0 else 28.0),
-        avg_kills_against=_num(d, ("avg_kills_against",), 13.5), avg_total_kills=_num(d, ("avg_total_kills",), 27.0),
-        var_total_kills=_num(d, ("var_total_kills",), std_tk * std_tk if std_tk > 0 else 58.0),
-        pre_10m_kills_avg=_num(d, ("pre_10m_kills_avg", "pre_10m_kills"), 3.4), first_blood_rate=_num(d, ("first_blood_rate",), 0.50),
-        first_to_5_kills_rate=_num(d, ("first_to_5_kills_rate",), 0.50), first_to_10_kills_rate=_num(d, ("first_to_10_kills_rate",), 0.50),
-        avg_game_duration_min=_num(d, ("avg_game_duration_min",), 31.5), support_avg_kills=_num(d, ("support_avg_kills",), 0.85),
-        max_player_kills_avg=_num(d, ("max_player_kills_avg",), 6.8), max_player_deaths_avg=_num(d, ("max_player_deaths_avg",), 5.2),
-        roster_continuity=roster_cont, players=players,
-        role_kill_shares=_coerce_role_shares(d.get("role_kill_shares"), (0.21, 0.22, 0.27, 0.25, 0.05)),
-        role_death_shares=_coerce_role_shares(d.get("role_death_shares"), (0.21, 0.21, 0.18, 0.17, 0.23)),
-        patch_version=str(d.get("patch_version") or ""), patch_games_count=_int_val(d, ("patch_games_count",), 0),
-        in_tournament_games=_int_val(d, ("in_tournament_games",), 0), region_code=str(d.get("region_code") or ""),
-        region_elo_offset=_num(d, ("region_elo_offset",), 0.0),
-        champion_pool_depth=max(0.2, min(1.0, _num(d, ("champion_pool_depth",), 0.55))),
-        support_kill_aggression=max(0.5, min(1.8, _num(d, ("support_kill_aggression",), 1.0))),
-        early_agency_score=max(0.0, min(1.0, _num(d, ("early_agency_score",), 0.50))),
-        avg_dragons_for=_num(d, ("avg_dragons_for",), 2.15), avg_dragons_against=_num(d, ("avg_dragons_against",), 2.15),
-        first_dragon_rate=_num(d, ("first_dragon_rate",), 0.50), avg_barons_for=_num(d, ("avg_barons_for",), 0.65),
-        avg_barons_against=_num(d, ("avg_barons_against",), 0.65), first_baron_rate=_num(d, ("first_baron_rate",), 0.50),
-        avg_towers_for=_num(d, ("avg_towers_for",), 6.2), avg_towers_against=_num(d, ("avg_towers_against",), 6.2),
-        first_tower_rate=_num(d, ("first_tower_rate",), 0.50), rest_hours=_try_float(d.get("rest_hours")),
-        maps_played_last_72h=_int_val(d, ("maps_played_last_72h",), 0), is_marquee_brand=bool(d.get("is_marquee_brand", False)),
-        top_champions=[str(c).strip() for c in (d.get("top_champions") or []) if str(c).strip()],
-    )
-
-
-def _coerce_role_shares(raw: Any, default: tuple[float, ...]) -> list[float]:
-    if isinstance(raw, (list, tuple)) and len(raw) == 5:
-        vals = [max(0.005, float(v)) for v in raw if _try_float(v) is not None]
-        if len(vals) == 5 and (tot := sum(vals)) > 0:
-            return [round(v / tot, 4) for v in vals]
-    return list(default)
+__all__ = [
+    "_coerce_role_shares", "_coerce_team", "_int_val", "_num", "_to_dict", "_try_float",
+    "coerce_match_input", "coerce_quant_context", "finalize_reliability",
+]

@@ -1,92 +1,48 @@
-"""Duration-coupled objective models (Dragons, Soul, Barons, Towers, Inhibitors) & champion model facade."""
+"""Duration-coupled objective models (Barons, Towers, Inhibitors) & Dragon/Champion facade."""
 from __future__ import annotations
-
-import math
 
 import numpy as np
 from scipy.stats import binom
 
 from backend.engine.champion_models import evaluate_champion_or_outright_market
 from backend.engine.count_models import eb_shrink, nb_over_prob
+from backend.engine.dragon_models import (
+    _clip,
+    dragon_handicap_prob,
+    dragon_soul_prob,
+    elder_dragon_prob,
+    expected_map_duration_min,
+    first_dragon_prob_a,
+    game_duration_over_prob,
+    total_dragons_over_prob,
+)
 from backend.engine.schemas import MatchQuantitativeContext
-from backend.engine.series_models import sigmoid
 
 _T_GRID = np.arange(12, dtype=np.float64)
-_DUR_OFFSETS = np.array([-6.3, -4.2, -2.1, 0.0, 2.1, 4.2, 6.3], dtype=np.float64)
-_DUR_WEIGHTS = np.exp(-0.5 * (_DUR_OFFSETS / 4.2) ** 2)
-_DUR_WEIGHTS /= float(_DUR_WEIGHTS.sum())
 
 
-def _clip(p: float) -> float:
-    return min(0.995, max(0.005, float(p)))
-
-
-def expected_map_duration_min(ctx: MatchQuantitativeContext, p_map_a: float = 0.5) -> float:
+def first_tower_prob_a(ctx: MatchQuantitativeContext, p_map_a: float) -> float:
     ta, tb = ctx.team_a, ctx.team_b
     na, nb = ta.effective_sample_size or float(ta.sample_games), tb.effective_sample_size or float(tb.sample_games)
-    da = eb_shrink(ta.avg_game_duration_min, na, ctx.league_avg_duration_min, 10.0)
-    db = eb_shrink(tb.avg_game_duration_min, nb, ctx.league_avg_duration_min, 10.0)
-    ag_diff = max(-1.0, min(1.0, float(ta.early_agency_score) - float(tb.early_agency_score)))
-    w_a = 0.50 + 0.25 * ag_diff
-    stomp_trim = 0.85 * max(0.0, abs(2.0 * p_map_a - 1.0) - 0.35)
-    return min(44.0, max(22.0, w_a * da + (1.0 - w_a) * db - stomp_trim))
-
-
-def game_duration_over_prob(ctx: MatchQuantitativeContext, p_map_a: float, line: float) -> float:
-    return _clip(sigmoid((expected_map_duration_min(ctx, p_map_a) - line) / 2.75))
-
-
-def _dragon_count_pmf(ctx: MatchQuantitativeContext, p_map_a: float, mean_dur: float) -> np.ndarray:
-    ta, tb = ctx.team_a, ctx.team_b
-    na, nb = ta.effective_sample_size or float(ta.sample_games), tb.effective_sample_size or float(tb.sample_games)
-    obs_tot = 0.5 * ((ta.avg_dragons_for + ta.avg_dragons_against) + (tb.avg_dragons_for + tb.avg_dragons_against))
-    shrunk_tot = eb_shrink(obs_tot, 0.5 * (na + nb), ctx.league_avg_dragons, 12.0)
-    pace_ratio = min(1.30, max(0.72, shrunk_tot / max(2.0, ctx.league_avg_dragons)))
-    closeness = 1.0 - abs(2.0 * p_map_a - 1.0)
-    pmf = np.zeros(9, dtype=np.float64)
-    for off, w_q in zip(_DUR_OFFSETS, _DUR_WEIGHTS):
-        d_q = min(50.0, max(18.0, mean_dur + float(off)))
-        cap_d = max(1, min(8, int(math.floor((d_q - 4.2) / 5.0))))
-        mu_d = max(0.4, ((d_q - 5.2) / 5.85) * pace_ratio * (0.88 + 0.16 * closeness))
-        pmf[: cap_d + 1] += float(w_q) * binom.pmf(np.arange(cap_d + 1), cap_d, min(0.95, max(0.08, mu_d / cap_d)))
-    s = float(pmf.sum())
-    return pmf / s if s > 0 else pmf
-
-
-def first_dragon_prob_a(ctx: MatchQuantitativeContext, p_map_a: float) -> float:
-    ta, tb = ctx.team_a, ctx.team_b
-    na, nb = ta.effective_sample_size or float(ta.sample_games), tb.effective_sample_size or float(tb.sample_games)
-    fda, fdb = eb_shrink(ta.first_dragon_rate, na, 0.50, 12.0), eb_shrink(tb.first_dragon_rate, nb, 0.50, 12.0)
+    fta, ftb = eb_shrink(ta.first_tower_rate, na, 0.50, 12.0), eb_shrink(tb.first_tower_rate, nb, 0.50, 12.0)
+    ft_share = fta / max(1e-6, fta + ftb)
     ag_share = (0.35 + float(ta.early_agency_score)) / (0.70 + float(ta.early_agency_score) + float(tb.early_agency_score))
-    return _clip(0.50 * (fda / max(1e-6, fda + fdb)) + 0.25 * ag_share + 0.25 * p_map_a)
 
+    siege: list[float] = []
+    if ta.avg_turret_plates is not None and tb.avg_turret_plates is not None:
+        pa, pb = eb_shrink(ta.avg_turret_plates, na, 4.0, 10.0), eb_shrink(tb.avg_turret_plates, nb, 4.0, 10.0)
+        siege.append(pa / max(1e-6, pa + pb))
+    if ta.first_herald_rate is not None and tb.first_herald_rate is not None:
+        ha, hb = eb_shrink(ta.first_herald_rate, na, 0.50, 12.0), eb_shrink(tb.first_herald_rate, nb, 0.50, 12.0)
+        siege.append(ha / max(1e-6, ha + hb))
+    if ta.avg_void_grubs is not None and tb.avg_void_grubs is not None:
+        ga, gb = eb_shrink(ta.avg_void_grubs, na, 2.8, 10.0), eb_shrink(tb.avg_void_grubs, nb, 2.8, 10.0)
+        siege.append(ga / max(1e-6, ga + gb))
 
-def total_dragons_over_prob(ctx: MatchQuantitativeContext, p_map_a: float, line: float) -> float:
-    pmf = _dragon_count_pmf(ctx, p_map_a, expected_map_duration_min(ctx, p_map_a))
-    return _clip(float(pmf[np.arange(len(pmf), dtype=np.float64) > line].sum()))
-
-
-def dragon_soul_prob(ctx: MatchQuantitativeContext, p_map_a: float, outcome_key: str) -> float:
-    pmf = _dragon_count_pmf(ctx, p_map_a, expected_map_duration_min(ctx, p_map_a))
-    ta, tb = ctx.team_a, ctx.team_b
-    na, nb = ta.effective_sample_size or float(ta.sample_games), tb.effective_sample_size or float(tb.sample_games)
-    da = eb_shrink(ta.avg_dragons_for, na, 0.5 * ctx.league_avg_dragons, 12.0)
-    db = eb_shrink(tb.avg_dragons_for, nb, 0.5 * ctx.league_avg_dragons, 12.0)
-    pref = da / max(1e-6, da + db) - 0.5
-    qw, ql = min(0.88, max(0.52, 0.68 + 0.25 * pref)), min(0.48, max(0.12, 0.32 + 0.25 * pref))
-    p_sa = p_sb = 0.0
-    for k in range(4, len(pmf)):
-        ne = min(7, k)
-        sa_w = sum(math.comb(ne, j) * (qw ** j) * ((1.0 - qw) ** (ne - j)) for j in range(4, ne + 1))
-        sb_w = sum(math.comb(ne, j) * ((1.0 - qw) ** j) * (qw ** (ne - j)) for j in range(4, ne + 1))
-        sa_l = sum(math.comb(ne, j) * (ql ** j) * ((1.0 - ql) ** (ne - j)) for j in range(4, ne + 1))
-        sb_l = sum(math.comb(ne, j) * ((1.0 - ql) ** j) * (ql ** (ne - j)) for j in range(4, ne + 1))
-        p_sa += float(pmf[k]) * (p_map_a * sa_w + (1.0 - p_map_a) * sa_l)
-        p_sb += float(pmf[k]) * (p_map_a * sb_w + (1.0 - p_map_a) * sb_l)
-    p_yes = _clip(p_sa + p_sb)
-    if outcome_key in {"yes", "no"}:
-        return p_yes if outcome_key == "yes" else (1.0 - p_yes)
-    return _clip(p_sa) if outcome_key == "A" else _clip(p_sb)
+    if siege:
+        siege_share = sum(siege) / len(siege)
+        return _clip(0.38 * ft_share + 0.24 * siege_share + 0.18 * ag_share + 0.20 * p_map_a)
+    return _clip(0.48 * ft_share + 0.26 * ag_share + 0.26 * p_map_a)
 
 
 def first_baron_prob_a(ctx: MatchQuantitativeContext, p_map_a: float) -> float:
@@ -146,14 +102,49 @@ def tower_handicap_prob(ctx: MatchQuantitativeContext, p_map_a: float, side: str
 def total_inhibitors_over_prob(ctx: MatchQuantitativeContext, p_map_a: float, line: float) -> float:
     if line < 1.0:
         return 0.995
+    ta, tb = ctx.team_a, ctx.team_b
+    na, nb = ta.effective_sample_size or float(ta.sample_games), tb.effective_sample_size or float(tb.sample_games)
     mean_dur = expected_map_duration_min(ctx, p_map_a)
     closeness = 1.0 - abs(2.0 * p_map_a - 1.0)
     mu_extra = max(0.15, 0.55 + 0.65 * max(0.0, (mean_dur - 29.0) / 6.0) + 0.45 * closeness * max(0.2, mean_dur / 31.5 - 0.7))
+    obs_totals: list[tuple[float, float]] = []
+    if ta.avg_inhibitors_for is not None and ta.avg_inhibitors_against is not None:
+        obs_totals.append((float(ta.avg_inhibitors_for) + float(ta.avg_inhibitors_against), na))
+    if tb.avg_inhibitors_for is not None and tb.avg_inhibitors_against is not None:
+        obs_totals.append((float(tb.avg_inhibitors_for) + float(tb.avg_inhibitors_against), nb))
+    if obs_totals:
+        prior_tot = 1.0 + mu_extra
+        obs_avg = sum(v for v, _ in obs_totals) / len(obs_totals)
+        eff_n = sum(w for _, w in obs_totals) / len(obs_totals)
+        shrunk_tot = eb_shrink(obs_avg, eff_n, prior_tot, 12.0)
+        mu_extra = max(0.15, shrunk_tot - 1.0)
     return nb_over_prob(mu_extra, dispersion_r=3.5, line=line - 1.0)
 
 
+def first_inhibitor_prob_a(ctx: MatchQuantitativeContext, p_map_a: float) -> float:
+    ta, tb = ctx.team_a, ctx.team_b
+    na, nb = ta.effective_sample_size or float(ta.sample_games), tb.effective_sample_size or float(tb.sample_games)
+    has_inh = ta.avg_inhibitors_for is not None and tb.avg_inhibitors_for is not None
+    has_wr = ta.win_rate_ahead_15 is not None and tb.win_rate_ahead_15 is not None
+    if has_inh:
+        ia = eb_shrink(float(ta.avg_inhibitors_for), na, 0.95, 12.0)
+        ib = eb_shrink(float(tb.avg_inhibitors_for), nb, 0.95, 12.0)
+        base = 0.72 * p_map_a + 0.28 * (ia / max(1e-6, ia + ib))
+    else:
+        base = p_map_a
+    if has_wr:
+        wa = eb_shrink(float(ta.win_rate_ahead_15), na, 0.76, 12.0)
+        wb = eb_shrink(float(tb.win_rate_ahead_15), nb, 0.76, 12.0)
+        return _clip(base + 0.18 * (wa - wb))
+    if not has_inh:
+        ag_shift = 0.50 + 0.50 * max(-1.0, min(1.0, float(ta.early_agency_score) - float(tb.early_agency_score)))
+        return _clip(0.85 * p_map_a + 0.15 * ag_shift)
+    return _clip(base)
+
+
 __all__ = [
-    "dragon_soul_prob", "evaluate_champion_or_outright_market", "expected_map_duration_min",
-    "first_baron_prob_a", "first_dragon_prob_a", "game_duration_over_prob", "total_barons_over_prob",
-    "total_dragons_over_prob", "total_inhibitors_over_prob", "total_towers_over_prob", "tower_handicap_prob",
+    "dragon_handicap_prob", "dragon_soul_prob", "elder_dragon_prob", "evaluate_champion_or_outright_market",
+    "expected_map_duration_min", "first_baron_prob_a", "first_dragon_prob_a", "first_inhibitor_prob_a",
+    "first_tower_prob_a", "game_duration_over_prob", "total_barons_over_prob", "total_dragons_over_prob",
+    "total_inhibitors_over_prob", "total_towers_over_prob", "tower_handicap_prob",
 ]

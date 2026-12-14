@@ -68,12 +68,43 @@ def _fatigue_penalty(team: TeamQuantitativeStats) -> float:
     return 0.04 + 0.08 * shortfall * load_extra
 
 
+def _oe_micro_log_odds(ctx: MatchQuantitativeContext) -> float:
+    ta, tb = ctx.team_a, ctx.team_b
+    adj = 0.0
+    if ta.win_rate_ahead_15 is not None and tb.win_rate_ahead_15 is not None:
+        adj += 0.25 * (float(ta.win_rate_ahead_15) - float(tb.win_rate_ahead_15))
+    if ta.comeback_rate_behind_15 is not None and tb.comeback_rate_behind_15 is not None:
+        adj += 0.15 * (float(ta.comeback_rate_behind_15) - float(tb.comeback_rate_behind_15))
+    lane_vals = list(ctx.lane_diff_at_15.values())
+    if not lane_vals and ta.lane_gd15_by_role and tb.lane_gd15_by_role:
+        lane_vals = [
+            float(ta.lane_gd15_by_role[r]) - float(tb.lane_gd15_by_role[r])
+            for r in ta.lane_gd15_by_role if r in tb.lane_gd15_by_role
+        ]
+    if lane_vals:
+        adj += 0.08 * math.tanh((sum(lane_vals) / len(lane_vals)) / 500.0)
+    return max(-0.14, min(0.14, adj))
+
+
 def compute_neutral_map_prob(ctx: MatchQuantitativeContext) -> float:
     ta, tb = ctx.team_a, ctx.team_b
-    region_adj = _effective_elo_offset(ta) - _effective_elo_offset(tb)
-    elo_diff = (ta.elo - tb.elo) + region_adj
+    use_global = (
+        ta.global_elo is not None and tb.global_elo is not None
+        and ta.global_games_rated >= 5 and tb.global_games_rated >= 5
+    )
+    if use_global:
+        region_adj = 0.25 * (_effective_elo_offset(ta) - _effective_elo_offset(tb))
+        elo_diff = (float(ta.global_elo) - float(tb.global_elo)) + region_adj
+        rd_a = float(ta.global_rd) if ta.global_rd is not None else ta.glicko_rd
+        rd_b = float(tb.global_rd) if tb.global_rd is not None else tb.glicko_rd
+        combined_rd = math.hypot(rd_a, rd_b)
+        oe_micro = _oe_micro_log_odds(ctx)
+    else:
+        region_adj = _effective_elo_offset(ta) - _effective_elo_offset(tb)
+        elo_diff = (ta.elo - tb.elo) + region_adj
+        combined_rd = math.hypot(ta.glicko_rd, tb.glicko_rd)
+        oe_micro = 0.0
 
-    combined_rd = math.hypot(ta.glicko_rd, tb.glicko_rd)
     g_phi = 1.0 / math.sqrt(1.0 + (3.0 * (_LN10_OVER_400 ** 2) * (combined_rd ** 2)) / (math.pi ** 2))
     elo_log_odds = g_phi * _LN10_OVER_400 * elo_diff
 
@@ -88,7 +119,7 @@ def compute_neutral_map_prob(ctx: MatchQuantitativeContext) -> float:
     fatigue_adj = _fatigue_penalty(tb) - _fatigue_penalty(ta)
 
     rel = ctx.data_reliability if ctx.data_reliability is not None else 0.5
-    blended = rel * (0.62 * elo_log_odds + 0.28 * form_log_odds + 0.10 * h2h_log_odds + fatigue_adj)
+    blended = rel * (0.62 * elo_log_odds + 0.28 * form_log_odds + 0.10 * h2h_log_odds + fatigue_adj + oe_micro)
     return _clip_prob(sigmoid(blended))
 
 
