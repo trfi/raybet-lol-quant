@@ -112,6 +112,7 @@ impl Db {
                      PRAGMA temp_store = FILE;",
                 )?;
                 conn.execute_batch(&schema::full_schema_sql())?;
+                ensure_sync_files_content_changed_at(conn)?;
                 conn.execute(
                     "UPDATE sync_runs
                      SET status = 'aborted',
@@ -575,4 +576,24 @@ fn build_health_snapshot(input: HealthInput) -> HealthSnapshot {
         sync_version,
         last_error: out_error,
     }
+}
+
+fn ensure_sync_files_content_changed_at(conn: &rusqlite::Connection) -> rusqlite::Result<()> {
+    let mut stmt = conn.prepare("PRAGMA table_info(sync_files)")?;
+    let cols: Vec<String> = stmt
+        .query_map([], |r| r.get::<_, String>(1))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    if !cols.iter().any(|c| c == "content_changed_at") {
+        conn.execute(
+            "ALTER TABLE sync_files ADD COLUMN content_changed_at TEXT",
+            [],
+        )?;
+        conn.execute(
+            "UPDATE sync_files
+             SET content_changed_at = COALESCE(modified_time, synced_at)
+             WHERE content_changed_at IS NULL",
+            [],
+        )?;
+    }
+    Ok(())
 }

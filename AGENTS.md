@@ -28,6 +28,7 @@ Stack: Python FastAPI + SQLAlchemy 2.0 (async SQLite WAL) + APScheduler (`backen
 - `backend/scheduler/` — APScheduler pre-match pipeline, provider adapters, normalizer, and SSE event bus
 - `backend/notifications/` — Telegram alert integration
 - `frontend/src/` — React + TypeScript UI and API/SSE clients (`frontend/src/api/`)
+- `oe-api/` — standalone Rust Oracle's Elixir API (`axum` + SQLite WAL + 3-tier Google Drive sync + Global Glicko-2)
 - `tests/` — pytest suites (`test_api.py`, `test_engine.py`, `test_lol_stats.py`, `test_raybet.py`)
 - `docs/` — authoritative design and contract documentation
 
@@ -40,6 +41,7 @@ Consult the relevant file in `docs/` before modifying a subsystem, and update it
 - `docs/prediction_engine.md` — probability modeling, Jev/LLM fusion, EV, tiering, and Quarter-Kelly sizing
 - `docs/raybet_api.md` — reverse-engineered Raybet (rbvn6.com) dual-service API and mirror handling
 - `docs/lol_data_sources.md` — LoL esports data providers, caching, and team/player entity resolution
+- `docs/oe_api.md` — standalone Rust Oracle's Elixir service, SQLite WAL schema, 3-tier Drive sync, and Global Glicko-2
 - `docs/frontend_ui.md` — React desk structure, state flow, and UI conventions
 - `docs/design_system.md` — Broadcast color/type tokens, contrast rationale, and interaction rules
 - `docs/deployment_dokploy.md` — Dokploy VPS deployment, Docker Compose config, volumes, and healthchecks

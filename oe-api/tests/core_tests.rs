@@ -1744,6 +1744,170 @@ async fn db_v2_to_v3_inplace_migration_preserves_games_and_populates_ratings() {
     recreated.close().await;
 }
 
+#[tokio::test]
+async fn zero_key_freeze_tracks_content_changed_at_across_unchanged_polls() {
+    let server = MockServer::start().await;
+    let dir = TempDir::new().unwrap();
+    let clock = Arc::new(FixedClock::new(
+        Utc.with_ymd_and_hms(2027, 2, 16, 10, 0, 0).unwrap(),
+    ));
+
+    let mut cfg = Config::test_default(dir.path().join("oe.sqlite3"));
+    cfg.sync_years = SyncYearsPolicy::Explicit(vec![2026]);
+    cfg.file_id_overrides.clear();
+    cfg.file_id_overrides.insert(2026, "id_2026_zk".to_string());
+    cfg.drive_embed_base_url = server.uri();
+    cfg.drive_usercontent_url = format!("{}/download", server.uri());
+    let cfg = Arc::new(cfg);
+
+    let db = Db::open_at(&cfg, clock.now()).await.unwrap();
+    let controller = SyncController::new(Arc::clone(&cfg), db.clone(), clock.clone()).unwrap();
+
+    let csv_2026 = generate_synthetic_csv("ZK26", 12, 2026, "2026-11-15", "LCK", "FreezeTeam");
+
+    Mock::given(method("GET"))
+        .and(path("/download"))
+        .and(query_param("id", "id_2026_zk"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .insert_header("content-type", "text/csv")
+                .set_body_string(csv_2026.clone()),
+        )
+        .expect(2)
+        .mount(&server)
+        .await;
+
+    // Poll 1 (2027-02-16): initial zero-key download sets content_changed_at = 2027-02-16 10:00:00
+    let r1 = controller.sync_once("scheduled", None, false).await.unwrap();
+    assert_eq!(r1.status, "ok");
+    assert_eq!(r1.years_updated, vec![2026]);
+
+    // Poll 2 (+10d -> 2027-02-26): identical SHA must update synced_at without moving content_changed_at
+    clock.advance(chrono::Duration::days(10));
+    let r2 = controller.sync_once("scheduled", None, false).await.unwrap();
+    assert_eq!(r2.status, "no_change");
+    assert!(r2.years_updated.is_empty());
+
+    let (synced_2, changed_2, frozen_2): (String, Option<String>, i32) = db
+        .read(|conn| {
+            Ok(conn.query_row(
+                "SELECT synced_at, content_changed_at, is_frozen FROM sync_files WHERE source_year = 2026",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )?)
+        })
+        .await
+        .unwrap();
+    assert_eq!(synced_2, "2027-02-26 10:00:00");
+    assert_eq!(changed_2.as_deref(), Some("2027-02-16 10:00:00"));
+    assert_eq!(frozen_2, 0);
+
+    // Poll 3 (+12d -> 2027-03-10): 22d since content_changed_at (only 12d since synced_at) -> freezes WITHOUT downloading!
+    clock.advance(chrono::Duration::days(12));
+    let r3 = controller.sync_once("scheduled", None, false).await.unwrap();
+    assert_eq!(r3.status, "no_change");
+    assert!(r3.years_updated.is_empty());
+
+    let frozen_3: i32 = db
+        .read(|conn| {
+            Ok(conn.query_row(
+                "SELECT is_frozen FROM sync_files WHERE source_year = 2026",
+                [],
+                |r| r.get(0),
+            )?)
+        })
+        .await
+        .unwrap();
+    assert_eq!(frozen_3, 1);
+
+    db.close().await;
+}
+
+#[tokio::test]
+async fn hanging_download_headers_timeout_and_release_single_flight_lock() {
+    let server = MockServer::start().await;
+    let dir = TempDir::new().unwrap();
+    let clock = Arc::new(FixedClock::new(
+        Utc.with_ymd_and_hms(2026, 3, 17, 12, 0, 0).unwrap(),
+    ));
+
+    let mut cfg = Config::test_default(dir.path().join("oe.sqlite3"));
+    cfg.sync_years = SyncYearsPolicy::Explicit(vec![2026]);
+    cfg.google_drive_api_key = Some("test-api-key".to_string());
+    cfg.drive_api_base_url = server.uri();
+    cfg.drive_embed_base_url = server.uri();
+    cfg.drive_usercontent_url = format!("{}/download", server.uri());
+    let cfg = Arc::new(cfg);
+
+    let db = Db::open_at(&cfg, clock.now()).await.unwrap();
+    let drive = Arc::new(
+        DriveClient::with_timeouts(
+            Arc::clone(&cfg),
+            clock.clone(),
+            Duration::from_millis(200),
+            Duration::from_secs(2),
+        )
+        .unwrap(),
+    );
+    let controller = SyncController::with_drive_client(Arc::clone(&cfg), db.clone(), clock.clone(), drive);
+
+    let csv_2026 = generate_synthetic_csv("TO26", 10, 2026, "2026-03-16", "LCK", "TimeoutTeam");
+    let sha_26 = sha256_hex(csv_2026.as_bytes());
+
+    Mock::given(method("GET"))
+        .and(path("/drive/v3/files"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "files": [{
+                "id": "id_2026_to",
+                "name": "2026_LoL_esports_match_data_from_OraclesElixir.csv",
+                "size": csv_2026.len().to_string(),
+                "modifiedTime": "2026-03-16T12:00:00Z",
+                "sha256Checksum": sha_26
+            }]
+        })))
+        .mount(&server)
+        .await;
+
+    // Phase 1: hanging response headers stall well past 200ms chunk_timeout
+    {
+        let _hang_guard = Mock::given(method("GET"))
+            .and(path("/drive/v3/files/id_2026_to"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_delay(Duration::from_secs(5))
+                    .insert_header("content-type", "text/csv")
+                    .set_body_string(csv_2026.clone()),
+            )
+            .mount_as_scoped(&server)
+            .await;
+
+        let started = std::time::Instant::now();
+        let res = controller.sync_once("manual", Some(vec![2026]), false).await.unwrap();
+        assert!(started.elapsed() < Duration::from_secs(3), "sync_once hung past header timeout");
+        assert_eq!(res.status, "failed");
+        assert!(!controller.is_running(), "single-flight run_lock must be released on timeout");
+    }
+
+    // Phase 2: subsequent sync succeeds cleanly now that headers respond promptly
+    {
+        let _ok_guard = Mock::given(method("GET"))
+            .and(path("/drive/v3/files/id_2026_to"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .insert_header("content-type", "text/csv")
+                    .set_body_string(csv_2026.clone()),
+            )
+            .mount_as_scoped(&server)
+            .await;
+
+        let res = controller.sync_once("manual", Some(vec![2026]), false).await.unwrap();
+        assert_eq!(res.status, "ok");
+        assert_eq!(res.years_updated, vec![2026]);
+    }
+
+    db.close().await;
+}
+
 #[test]
 fn glicko2_effective_score_clamp_and_inloop_inactivity_inflation() {
     // P1-3: missing GD@15 must clamp to [0.05, 0.95] so partial leagues match complete-league scale

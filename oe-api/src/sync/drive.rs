@@ -163,6 +163,7 @@ impl DriveClient {
         let http = reqwest::Client::builder()
             .cookie_store(true)
             .connect_timeout(Duration::from_secs(15))
+            .read_timeout(chunk_timeout)
             .user_agent("oe-api/0.1")
             .build()
             .map_err(|e| format!("failed to build reqwest client: {}", e.without_url()))?;
@@ -174,6 +175,28 @@ impl DriveClient {
             chunk_timeout,
             total_timeout,
         })
+    }
+
+    async fn send_with_timeout(
+        &self,
+        req: reqwest::RequestBuilder,
+        label: &str,
+    ) -> Result<reqwest::Response, DriveError> {
+        tokio::time::timeout(self.chunk_timeout, req.send())
+            .await
+            .map_err(|_| {
+                DriveError::Timeout(format!(
+                    "{label} timed out after {}ms waiting for response headers",
+                    self.chunk_timeout.as_millis()
+                ))
+            })?
+            .map_err(|e| {
+                if e.is_timeout() {
+                    DriveError::Timeout(e.without_url().to_string())
+                } else {
+                    DriveError::Network(e.without_url().to_string())
+                }
+            })
     }
 
     async fn get_oauth_access_token(&self) -> Result<String, DriveError> {
@@ -443,13 +466,14 @@ impl DriveClient {
         );
 
         let resp = self
-            .http
-            .get(&direct_url)
-            .query(&[("alt", "media"), ("acknowledgeAbuse", "true")])
-            .bearer_auth(&token)
-            .send()
-            .await
-            .map_err(|e| DriveError::Network(e.without_url().to_string()))?;
+            .send_with_timeout(
+                self.http
+                    .get(&direct_url)
+                    .query(&[("alt", "media"), ("acknowledgeAbuse", "true")])
+                    .bearer_auth(&token),
+                "oauth2 direct download",
+            )
+            .await?;
 
         let status = resp.status();
         if status.is_success() {
@@ -466,7 +490,7 @@ impl DriveClient {
 
         if status.as_u16() == 403 || status.as_u16() == 429 {
             let body = resp.text().await.unwrap_or_default();
-            if is_quota_body(&body) || status.as_u16() == 403 || status.as_u16() == 429 {
+            if is_quota_body(&body) || status.as_u16() == 429 {
                 tracing::info!(
                     year = meta.source_year,
                     "OAuth2 direct download returned {}; falling back to copy -> stream -> delete",
@@ -476,6 +500,10 @@ impl DriveClient {
                     .download_oauth2_copy_stream_delete(&token, meta, dest_path)
                     .await;
             }
+            return Err(DriveError::HttpStatus {
+                status: status.as_u16(),
+                detail: sanitize_error_snippet(&body),
+            });
         }
 
         Err(DriveError::HttpStatus {
@@ -532,13 +560,14 @@ impl DriveClient {
 
         let dl_res: Result<(String, u64), DriveError> = async {
             let resp = self
-                .http
-                .get(&dl_url)
-                .query(&[("alt", "media"), ("acknowledgeAbuse", "true")])
-                .bearer_auth(token)
-                .send()
-                .await
-                .map_err(|e| DriveError::Network(e.without_url().to_string()))?;
+                .send_with_timeout(
+                    self.http
+                        .get(&dl_url)
+                        .query(&[("alt", "media"), ("acknowledgeAbuse", "true")])
+                        .bearer_auth(token),
+                    "oauth2 copy download",
+                )
+                .await?;
 
             let status = resp.status();
             if !status.is_success() {
@@ -607,16 +636,15 @@ impl DriveClient {
                 meta.file_id
             );
             let resp = self
-                .http
-                .get(&api_url)
-                .query(&[
-                    ("alt", "media"),
-                    ("acknowledgeAbuse", "true"),
-                    ("key", api_key.as_str()),
-                ])
-                .send()
-                .await
-                .map_err(|e| DriveError::Network(e.without_url().to_string()))?;
+                .send_with_timeout(
+                    self.http.get(&api_url).query(&[
+                        ("alt", "media"),
+                        ("acknowledgeAbuse", "true"),
+                        ("key", api_key.as_str()),
+                    ]),
+                    "api_key download",
+                )
+                .await?;
 
             let status = resp.status();
             if status.is_success() {
@@ -655,16 +683,15 @@ impl DriveClient {
 
         // Zero-key usercontent download with cookie jar + download-form uuid follow-up
         let resp = self
-            .http
-            .get(&self.config.drive_usercontent_url)
-            .query(&[
-                ("id", meta.file_id.as_str()),
-                ("export", "download"),
-                ("confirm", "t"),
-            ])
-            .send()
-            .await
-            .map_err(|e| DriveError::Network(e.without_url().to_string()))?;
+            .send_with_timeout(
+                self.http.get(&self.config.drive_usercontent_url).query(&[
+                    ("id", meta.file_id.as_str()),
+                    ("export", "download"),
+                    ("confirm", "t"),
+                ]),
+                "usercontent download",
+            )
+            .await?;
 
         let status = resp.status();
         if status.as_u16() == 403 || status.as_u16() == 429 {
@@ -694,17 +721,16 @@ impl DriveClient {
                     self.config.drive_usercontent_url.clone()
                 };
                 let confirm_resp = self
-                    .http
-                    .get(&follow_url)
-                    .query(&[
-                        ("id", meta.file_id.as_str()),
-                        ("export", "download"),
-                        ("confirm", "t"),
-                        ("uuid", uuid.as_str()),
-                    ])
-                    .send()
-                    .await
-                    .map_err(|e| DriveError::Network(e.without_url().to_string()))?;
+                    .send_with_timeout(
+                        self.http.get(&follow_url).query(&[
+                            ("id", meta.file_id.as_str()),
+                            ("export", "download"),
+                            ("confirm", "t"),
+                            ("uuid", uuid.as_str()),
+                        ]),
+                        "usercontent confirm download",
+                    )
+                    .await?;
                 if !confirm_resp.status().is_success() {
                     let code = confirm_resp.status().as_u16();
                     if code == 403 || code == 429 {

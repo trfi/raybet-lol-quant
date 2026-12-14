@@ -29,7 +29,7 @@ The production stack deploys two separate Dokploy Application services from the 
 
 1. Create a second Dokploy Application pointing to the same repository with Build Path / Context oe-api, Dockerfile oe-api/Dockerfile, and Watch Paths oe-api/**.
 2. Attach the container to the same dokploy-network so raybet-desk reaches http://oe-api:8080 without traversing public Traefik or proxies (leave port 8080 internal unless external REST/Scalar /docs access is required).
-3. Enforce resource and disk limits: set Memory Limit to 256 MB (oe-api relies on mimalloc override and bounded SQLite pools) and mount a persistent volume (>= 1 GB) at /app/data (for oe.sqlite3, WAL peaks, and /app/data/tmp staging).
+3. Enforce resource and disk limits: set Memory Limit to 256 MB (oe-api relies on mimalloc override and bounded SQLite pools) and mount a persistent volume (>= 2 GB recommended, >= 1 GB minimum) at /app/data (for oe.sqlite3, WAL peaks, and /app/data/tmp staging).
 4. Set oe-api Environment Variables (based on oe-api/.env.example; see docs/oe_api.md for full list):
    - OE_SYNC_YEARS=rolling:2: tracks the latest 2 Drive seasons safely across year rollovers
    - GOOGLE_DRIVE_CLIENT_ID, GOOGLE_DRIVE_CLIENT_SECRET, GOOGLE_DRIVE_REFRESH_TOKEN: recommended 24/7 OAuth2 credentials to bypass anonymous Google Drive downloadQuotaExceeded limits

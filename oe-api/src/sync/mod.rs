@@ -124,6 +124,7 @@ struct ExistingSyncFile {
     is_frozen: bool,
     modified_time: Option<String>,
     synced_at: String,
+    content_changed_at: Option<String>,
 }
 
 pub struct SyncController {
@@ -711,7 +712,9 @@ impl SyncController {
                             year,
                             now,
                             prev.modified_time.as_deref(),
-                            &prev.synced_at,
+                            prev.content_changed_at
+                                .as_deref()
+                                .unwrap_or(&prev.synced_at),
                         ) {
                             let _ = self.mark_year_frozen(year).await;
                             continue;
@@ -833,15 +836,18 @@ impl SyncController {
                                         }
                                     }
                                     Err(err) => {
+                                        let _ = fs::remove_file(&tmp_csv);
                                         errors.push(format!("year {year}: {err}"));
                                     }
                                 }
                             }
                             Err(err) => {
+                                let _ = fs::remove_file(&tmp_csv);
                                 if err.is_quota() {
                                     any_quota_exceeded = true;
                                 }
                                 errors.push(format!("year {year}: {err}"));
+                                break;
                             }
                         }
                     }
@@ -887,6 +893,13 @@ impl SyncController {
             .await;
 
         if status == "ok" || status == "no_change" {
+            if discovery.used_api
+                && !any_quota_exceeded
+                && !self.config.has_oauth2()
+                && self.config.has_api_key()
+            {
+                self.quota_shifted_to_zero_key.store(false, Ordering::Relaxed);
+            }
             let _ = self.db.refresh_health_on_success(false, finished_at).await;
         } else {
             self.db
@@ -949,7 +962,7 @@ impl SyncController {
         self.db
             .read(|conn| {
                 let mut stmt = conn.prepare(
-                    "SELECT source_year, sha256, game_count, is_frozen, modified_time, synced_at
+                    "SELECT source_year, sha256, game_count, is_frozen, modified_time, synced_at, content_changed_at
                      FROM sync_files",
                 )?;
                 let mut map = HashMap::new();
@@ -964,6 +977,7 @@ impl SyncController {
                             is_frozen: r.get::<_, i32>(3)? != 0,
                             modified_time: r.get(4)?,
                             synced_at: r.get(5)?,
+                            content_changed_at: r.get(6)?,
                         },
                     );
                 }

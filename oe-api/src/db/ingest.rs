@@ -1045,8 +1045,8 @@ fn swap_staging_into_main(
             "INSERT INTO main.sync_files (
                 source_year, drive_file_id, file_name, modified_time, sha256,
                 file_size, row_count, game_count, dropped_games, conflict_rows,
-                is_frozen, source_mode, synced_at
-            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)
+                is_frozen, source_mode, synced_at, content_changed_at
+            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?13)
             ON CONFLICT(source_year) DO UPDATE SET
                 drive_file_id = excluded.drive_file_id,
                 file_name = excluded.file_name,
@@ -1059,7 +1059,11 @@ fn swap_staging_into_main(
                 conflict_rows = excluded.conflict_rows,
                 is_frozen = excluded.is_frozen,
                 source_mode = excluded.source_mode,
-                synced_at = excluded.synced_at",
+                synced_at = excluded.synced_at,
+                content_changed_at = CASE
+                    WHEN main.sync_files.sha256 != excluded.sha256 THEN excluded.content_changed_at
+                    ELSE COALESCE(main.sync_files.content_changed_at, excluded.content_changed_at)
+                END",
             params![
                 sy,
                 meta.drive_file_id,

@@ -267,7 +267,8 @@ CREATE TABLE IF NOT EXISTS sync_files (
     conflict_rows INT NOT NULL,
     is_frozen INT NOT NULL DEFAULT 0,
     source_mode TEXT NOT NULL,
-    synced_at TEXT NOT NULL
+    synced_at TEXT NOT NULL,
+    content_changed_at TEXT
 );
 
 CREATE TABLE IF NOT EXISTS sync_runs (
