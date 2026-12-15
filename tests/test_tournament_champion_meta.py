@@ -148,7 +148,7 @@ def test_gol_dilution_guard_and_api_contract() -> None:
 
 @pytest.mark.asyncio
 async def test_service_outright_skips_two_team_lookup_and_scores_from_tournament(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    svc = LolStatsService(cache_db_path=tmp_path / "cache.db", oe_csv_dir=tmp_path / "missing_oe")
+    svc = LolStatsService(cache_db_path=tmp_path / "cache.db")
     tourn_40 = [
         _g(f"W_{i}", blue_kills=10 + (i % 15), red_kills=6 + (i // 15), blue_picks=["Orianna", "Vi", "KSante", "Kai'Sa", "Rell"], blue_bans=["Aurora", "Yone"])
         for i in range(40)
@@ -205,7 +205,7 @@ async def test_leaguepedia_canonical_tournament_fallback_and_pool_depth_discrimi
     assert infer_canonical_tournament("Worlds 2026 Main Event", lck_games, ["T1"], ["Gen.G"]) == ""
 
     # 3. End-to-end LolStatsService fallback populates tournament_meta, champion_meta, and in_tournament_games
-    svc = LolStatsService(cache_db_path=tmp_path / "cache_fb.db", oe_csv_dir=tmp_path / "missing_oe")
+    svc = LolStatsService(cache_db_path=tmp_path / "cache_fb.db")
     res_a = EntityResolutionResult(raw_name="DKB XPERION NXT", canonical_name="DKB XPERION NXT", confidence=0.98, method="exact_alias", is_low_data=False)
     res_b = EntityResolutionResult(raw_name="The Bandits Prime", canonical_name="The Bandits Prime", confidence=0.98, method="exact_alias", is_low_data=False)
 

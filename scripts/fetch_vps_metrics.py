@@ -86,15 +86,6 @@ def _safe_get(client: httpx.Client, path: str, headers: dict[str, str]) -> dict[
         return {"_error": f"{type(exc).__name__}"}
 
 
-def _select_actionable_unmodeled(clean_diag: dict[str, Any]) -> list[dict[str, Any]]:
-    raw = clean_diag.get("actionable_unmodeled_markets")
-    if isinstance(raw, list):
-        return raw
-    return [
-        u for u in (clean_diag.get("unmodelable_markets_sample") or []) if u.get("market_type") != "kills_odd_even"
-    ]
-
-
 def _pick_sample_match_ids(match_items: list[dict[str, Any]], diag: dict[str, Any]) -> list[str]:
     priority_ids: list[str] = []
     wire = ((diag.get("raybet_schema_discovery") or {}).get("exotic_and_outright_wire_samples") or [])
@@ -220,7 +211,7 @@ def main() -> int:
         if float(m.get("data_reliability") or 0.0) < 0.40 or m.get("is_low_data_warning") or str(m.get("bo_format") or "").upper() == "OUTRIGHT"
     ][:20]
 
-    actionable_unmodeled = _select_actionable_unmodeled(clean_diag)
+    actionable_unmodeled = clean_diag.get("actionable_unmodeled_markets") if isinstance(clean_diag.get("actionable_unmodeled_markets"), list) else []
 
     report = {
         "ok": True,

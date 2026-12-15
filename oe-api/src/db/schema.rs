@@ -1,15 +1,5 @@
 pub const SCHEMA_USER_VERSION: i32 = 3;
 
-pub const BASE_V2_TABLES: &[&str] = &[
-    "games",
-    "team_game_stats",
-    "player_game_stats",
-    "game_drafts",
-    "entity_directory",
-    "sync_files",
-    "sync_runs",
-];
-
 pub const REQUIRED_TABLES: &[&str] = &[
     "games",
     "team_game_stats",

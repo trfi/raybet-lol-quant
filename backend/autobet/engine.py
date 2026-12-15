@@ -3,7 +3,6 @@ from __future__ import annotations
 
 import asyncio
 from collections import deque
-import inspect
 import math
 from typing import Any
 
@@ -431,10 +430,7 @@ class AutoBetEngine:
             confirm_live=(mode == "live" and cfg.allow_live_execution),
         )
         try:
-            pb_kwargs: dict[str, Any] = {}
-            if "source" in inspect.signature(place_bet).parameters:
-                pb_kwargs["source"] = "auto_bet"
-            res = await place_bet(session, req, **pb_kwargs)
+            res = await place_bet(session, req, source="auto_bet")
             if isinstance(res, JSONResponse):
                 await self._record(
                     session, match_id=pred.match_id, match_name=match_name, selection_label=sel_label,

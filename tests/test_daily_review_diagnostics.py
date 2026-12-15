@@ -169,14 +169,7 @@ async def test_daily_review_meta_radar_settlement_clv_and_discovery(review_clien
     assert "secret_i18n_tok" not in res.text and "tok_wire_secret" not in res.text
     body = res.json()
 
-    assert {x["market_type"] for x in body["unmodelable_markets_sample"]} == {
-        "kills_odd_even", "baron_form_rng", "baron_stolen_prop",
-        "both_teams_first_2_towers", "both_teams_first_2_dragons", "both_teams_rift_herald",
-        "atakhan_form_rng", "atakhan_location_rng", "atakhan_slain_time_prop",
-        "elder_dragon_prop", "dragon_stolen_prop", "first_dragon_time_prop",
-        "first_high_ground_tower_location_prop", "first_inhibitor_location_prop",
-        "first_dragon", "unknown_prop", "most_picked_champion",
-    }
+    assert "unmodelable_markets_sample" not in body
     assert {x["market_type"] for x in body["actionable_unmodeled_markets"]} == {"unknown_prop", "most_picked_champion"}
 
     radar = body["active_meta_radar"]
@@ -202,11 +195,3 @@ async def test_daily_review_meta_radar_settlement_clv_and_discovery(review_clien
     assert {w["market_name_en"] for w in disc["exotic_and_outright_wire_samples"]} == {"First Elder Dragon", "Most Picked Champion"}
     assert len(disc["unresolved_champion_selections"]) == 1 and disc["unresolved_champion_selections"][0]["raw_name"] == "Azir"
     assert {t["en_key"] for t in disc["unmapped_i18n_lol_templates"]} == {"First Voidgrub Slain", "First Pentakill", "Champion Ban Phase"}
-
-
-def test_fetch_vps_metrics_preserves_empty_actionable_unmodeled_list() -> None:
-    from scripts.fetch_vps_metrics import _select_actionable_unmodeled
-
-    sample = [{"market_type": "dragon_attribute_rng", "count": 5}, {"market_type": "kills_odd_even", "count": 3}]
-    assert _select_actionable_unmodeled({"actionable_unmodeled_markets": [], "unmodelable_markets_sample": sample}) == []
-    assert _select_actionable_unmodeled({"unmodelable_markets_sample": sample}) == [{"market_type": "dragon_attribute_rng", "count": 5}]

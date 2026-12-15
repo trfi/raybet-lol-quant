@@ -79,42 +79,23 @@ def get_lol_stats_service(proxy_url: str | None = None) -> Any | None:
 
     cached = _LOL_STATS_CACHE.get("default")
     if cached is not None:
-        setter = getattr(cached, "set_proxy_url", None)
-        if callable(setter):
-            setter(normalized_proxy)
-        elif hasattr(cached, "http"):
-            cached.http.proxy_url = normalized_proxy
-        oe_cfg = getattr(cached, "configure_oe_api", None)
-        if callable(oe_cfg):
-            oe_cfg(
-                oe_api_url=oe_api_url,
-                oe_api_key=oe_api_key,
-                oe_api_timeout_sec=oe_api_timeout_sec,
-            )
+        cached.set_proxy_url(normalized_proxy)
+        cached.configure_oe_api(
+            oe_api_url=oe_api_url,
+            oe_api_key=oe_api_key,
+            oe_api_timeout_sec=oe_api_timeout_sec,
+        )
         return cached
 
-    kwargs: dict[str, Any] = {"proxy_url": normalized_proxy}
-    disambiguator = _build_llm_disambiguator()
-    try:
-        sig = inspect.signature(svc_cls.__init__)
-        params = sig.parameters
-        if disambiguator is not None and "llm_disambiguator" in params:
-            kwargs["llm_disambiguator"] = disambiguator
-        if "oe_api_url" in params:
-            kwargs["oe_api_url"] = oe_api_url
-        if "oe_api_key" in params:
-            kwargs["oe_api_key"] = oe_api_key
-        if "oe_api_timeout_sec" in params:
-            kwargs["oe_api_timeout_sec"] = oe_api_timeout_sec
-    except Exception:
-        pass
-
-    svc = svc_cls(**kwargs)
+    svc = svc_cls(
+        proxy_url=normalized_proxy,
+        llm_disambiguator=_build_llm_disambiguator(),
+        oe_api_url=oe_api_url,
+        oe_api_key=oe_api_key,
+        oe_api_timeout_sec=oe_api_timeout_sec,
+    )
     _LOL_STATS_CACHE["default"] = svc
     return svc
-
-
-_get_lol_stats_service = get_lol_stats_service
 
 
 def clear_lol_stats_service_cache() -> None:
@@ -132,13 +113,7 @@ async def fetch_raybet_prematch_matches(include_props: bool = True) -> tuple[lis
     try:
         fn = getattr(mod, "fetch_prematch_lol_matches", None)
         if fn is not None:
-            sig = inspect.signature(fn)
-            kwargs: dict[str, Any] = {}
-            if "include_props" in sig.parameters:
-                kwargs["include_props"] = include_props
-            if "proxy_url" in sig.parameters:
-                kwargs["proxy_url"] = proxy
-            matches = await _maybe_await(fn(**kwargs))
+            matches = await _maybe_await(fn(include_props=include_props, proxy_url=proxy))
             ms = int((time.perf_counter() - t0) * 1000)
             return list(matches), ProviderHealth("healthy", ms, f"Đã tải {len(matches)} trận LOL từ rbvn6.com", iso_now())
         return [], ProviderHealth("offline", 0, "Không tìm thấy fetch_prematch_lol_matches", iso_now())
@@ -170,11 +145,7 @@ async def fetch_raybet_prematch_match_summaries(
         try:
             fn = getattr(mod, "fetch_prematch_lol_match_summaries", None)
             if fn is not None:
-                sig = inspect.signature(fn)
-                kwargs: dict[str, Any] = {}
-                if "proxy_url" in sig.parameters:
-                    kwargs["proxy_url"] = proxy
-                matches = list(await _maybe_await(fn(**kwargs)))
+                matches = list(await _maybe_await(fn(proxy_url=proxy)))
                 ms = int((time.perf_counter() - t0) * 1000)
                 health = ProviderHealth("healthy", ms, f"Đã tải {len(matches)} trận LOL sắp đấu từ rbvn6.com", iso_now())
                 _MATCH_SUMMARIES_CACHE = {
@@ -368,11 +339,7 @@ async def _probe_lol_stats(proxy: str | None, *, force_ai_ping: bool = False) ->
     if svc is None:
         return ProviderHealth("unconfigured", 0, "Chưa kiểm tra", iso_now())
     try:
-        sig = inspect.signature(svc.check_health)
-        if "force_ping" in sig.parameters:
-            st = await svc.check_health(force_ping=force_ai_ping)
-        else:
-            st = await svc.check_health()
+        st = await svc.check_health(force_ping=force_ai_ping)
         return ProviderHealth(
             str(st.get("status", "healthy")),
             int(st.get("latency_ms", 0)),
@@ -421,22 +388,8 @@ async def _probe_ai_provider(key: str, *, force_ai_ping: bool = False) -> Provid
             client = getattr(eng, key, None)
             chk = getattr(client, "check_health", None)
             if callable(chk):
-                sig = inspect.signature(chk)
-                if "force_ping" in sig.parameters:
-                    res = await _maybe_await(chk(force_ping=force_ai_ping))
-                else:
-                    res = await _maybe_await(chk())
+                res = await _maybe_await(chk(force_ping=force_ai_ping))
                 item = res.model_dump() if hasattr(res, "model_dump") else dict(res or {})
-                return ProviderHealth(
-                    str(item.get("status", "healthy")),
-                    int(item.get("latency_ms", 0)),
-                    str(item.get("message", f"{key} online")),
-                    iso_now(),
-                )
-        if hasattr(eng_mod, "check_ai_health"):
-            ai = await _maybe_await(eng_mod.check_ai_health())
-            if isinstance(ai, dict) and key in ai:
-                item = ai[key]
                 return ProviderHealth(
                     str(item.get("status", "healthy")),
                     int(item.get("latency_ms", 0)),

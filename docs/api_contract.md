@@ -81,7 +81,6 @@ Auth-protected (`401` when `DASHBOARD_PASSWORD` is active). Query param: `days` 
   "pipeline_runs_24h": { "total": 288, "completed": 286, "failed": 2, "running": 0, "avg_duration_sec": 18.42, "recent_errors": [{ "run_id": "run_20261209_031500", "started_at": "2026-12-09T03:15:00Z", "error_message": "Upstream timeout" }] },
   "autobet_decisions_24h": { "total": 94, "by_outcome": { "placed": 6, "skipped": 82, "blocked": 6 }, "top_skip_block_reasons": [{ "reason_vi": "Bỏ qua do độ tin cậy dữ liệu thấp (15% < 40%)", "count": 48, "outcome": "skipped" }] },
   "market_snapshots_stats": { "total_rows": 14820, "rows_24h": 1240, "opening_count": 3100, "closing_count": 2840 },
-  "unmodelable_markets_sample": [{ "market_type": "exotic_prop", "market_name_vi": "Kèo phụ khác", "count": 14 }],
   "actionable_unmodeled_markets": [{ "market_type": "unknown_prop", "market_name_vi": "Mục tiêu mới", "count": 6 }],
   "bets_totals": {
     "live": { "total": 42, "settled": 38, "pending": 4, "won": 25, "lost": 12, "void": 1 },

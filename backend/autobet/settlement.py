@@ -2,8 +2,6 @@
 from __future__ import annotations
 
 import asyncio
-import importlib
-import inspect
 import time
 from datetime import datetime, timedelta, timezone
 from typing import Any
@@ -69,50 +67,17 @@ async def _fetch_upstream_settlements(
     *,
     date_hints: dict[str, str] | None = None,
 ) -> dict[str, dict[str, Any]]:
-    try:
-        mod = importlib.import_module("backend.providers.raybet")
-        fn = getattr(mod, "fetch_bet_settlements", None)
-    except Exception:
-        fn = None
-    if fn is None or not bets:
+    if not bets:
         return {}
+    from backend.providers.raybet import fetch_bet_settlements
 
     payload = _build_settlement_payload(bets)
     proxy = get_config_store().effective_proxy()
-    kwargs: dict[str, Any] = {"proxy_url": proxy}
-    if date_hints:
-        try:
-            sig = inspect.signature(fn)
-            if "date_hints" in sig.parameters or any(
-                p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values()
-            ):
-                kwargs["date_hints"] = date_hints
-        except (TypeError, ValueError):
-            pass
     try:
-        res = fn(payload, **kwargs)
-        settlements = await res if inspect.isawaitable(res) else (res or {})
+        settlements = await fetch_bet_settlements(payload, proxy_url=proxy, date_hints=date_hints)
         return settlements if isinstance(settlements, dict) else {}
     except Exception:
         return {}
-
-
-async def _call_fetch_upstream(
-    bets: list[BetLedgerRecord],
-    *,
-    date_hints: dict[str, str] | None = None,
-) -> dict[str, dict[str, Any]]:
-    fn = _fetch_upstream_settlements
-    if date_hints:
-        try:
-            sig = inspect.signature(fn)
-            if "date_hints" in sig.parameters or any(
-                p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values()
-            ):
-                return await fn(bets, date_hints=date_hints)
-        except (TypeError, ValueError):
-            pass
-    return await fn(bets)
 
 
 async def _stamp_clv_if_missing(session: AsyncSession, rec: BetLedgerRecord, stamped_matches: set[str]) -> None:
@@ -217,7 +182,7 @@ async def _settle_pending_subset(
 ) -> list[dict[str, Any]]:
     if not pending:
         return []
-    settlements = await _call_fetch_upstream(pending, date_hints=date_hints)
+    settlements = await _fetch_upstream_settlements(pending, date_hints=date_hints)
     if not settlements:
         return []
     return await _apply_settlements(session, pending, settlements, notify=True)
@@ -257,7 +222,7 @@ async def settle_match_pending_bets(
                         hint = ref_dt.astimezone(_VN_TZ).strftime("%Y-%m-%d")
 
         hints = {mid: hint} if hint else None
-        settlements = await _call_fetch_upstream(pending, date_hints=hints)
+        settlements = await _fetch_upstream_settlements(pending, date_hints=hints)
         if not settlements:
             return []
 
@@ -295,7 +260,7 @@ async def settle_single_bet_by_order_id(
         rec = (await session.execute(stmt)).scalar_one_or_none()
         if rec is None:
             return None
-        settlements = await _call_fetch_upstream([rec])
+        settlements = await _fetch_upstream_settlements([rec])
         if not settlements:
             return None
         settled = await _apply_settlements(session, [rec], settlements, notify=True)
@@ -309,12 +274,9 @@ async def refresh_balance_after_live_settlement() -> None:
     store = get_config_store()
     cfg = store.settings
     try:
-        mod = importlib.import_module("backend.providers.raybet")
-        fn = getattr(mod, "check_session_health", None)
-        if fn is None:
-            return
-        res = fn(proxy_url=store.effective_proxy(), data_dir=cfg.data_dir)
-        info = await res if inspect.isawaitable(res) else res
+        from backend.providers.raybet import check_session_health
+
+        info = await check_session_health(proxy_url=store.effective_proxy(), data_dir=cfg.data_dir)
     except Exception:
         return
 
@@ -424,7 +386,7 @@ async def run_pending_settlement_pass(
                 reason = "pre_start_throttled" if pre_start_bets else "outright_throttled"
                 return {"checked": False, "reason": reason, "settled_count": 0, "settled": []}
 
-        settlements = await _call_fetch_upstream(due_bets, date_hints=date_hints)
+        settlements = await _fetch_upstream_settlements(due_bets, date_hints=date_hints)
         settled: list[dict[str, Any]] = []
         if settlements:
             due_ids = [b.bet_id for b in due_bets if b.bet_id in settlements]

@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import asyncio
-import inspect
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -181,11 +180,7 @@ class NewMatchWatcher:
     async def _execute(self, *, trigger: str) -> dict[str, Any]:
         self.state.running = True
         try:
-            fetch_fn = fetch_raybet_prematch_match_summaries
-            if trigger == "manual" and "force_refresh" in inspect.signature(fetch_fn).parameters:
-                summaries, health = await fetch_fn(force_refresh=True)
-            else:
-                summaries, health = await fetch_fn()
+            summaries, health = await fetch_raybet_prematch_match_summaries(force_refresh=(trigger == "manual"))
             checked_at = iso_now()
             self.state.last_checked_at = checked_at
 

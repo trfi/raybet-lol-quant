@@ -131,38 +131,22 @@ def test_oe_league_mapping_and_tier_classification() -> None:
     assert classify_oe_tier("Showmatch Cup") == 3
 
 
-def test_local_csv_reader_upgrades(tmp_path: Path) -> None:
-    oe_dir = tmp_path / "oe"
-    oe_dir.mkdir()
-    csv_path = oe_dir / "2026_sample.csv"
-    csv_path.write_text(
-        "\n".join(
-            [
-                "gameid,league,year,split,playoffs,date,patch,position,side,teamname,playername,champion,result,gamelength,kills,deaths,assists,teamkills,total cs,totalgold,damagetochampions,killsat10,golddiffat15,firstblood,firsttower,firstdragon,firstbaron,ban1,ban2,ban3,ban4,ban5,pick1,pick2,pick3,pick4,pick5",
-                "LOLTMNT01_555,LCP,2026,Split 1,1,2026-03-10 10:00:00,16.04,mid,Blue,Đà Nẵng Esports,MidA,Azir,1,1860,6,1,8,19,290,14100,26000,,,,,,,,,,,,,,,,",
-                "LOLTMNT01_555,LCP,2026,Split 1,1,2026-03-10 10:00:00,16.04,team,Blue,Đà Nẵng Esports,,,1,1860,19,9,45,19,,61500,,4,1900,1,1,0,1,Skarner,Ashe,,Ziggs,NA,Rumble,Vi,Azir,Varus,Nautilus",
-                "LOLTMNT01_555,LCP,2026,Split 1,1,2026-03-10 10:00:00,16.04,mid,Red,Gen.G Esports,Chovy,Orianna,0,1860,3,4,4,9,280,12100,19000,,,,,,,,,,,,,,,,",
-                "LOLTMNT01_555,LCP,2026,Split 1,1,2026-03-10 10:00:00,16.04,team,Red,Gen.G Esports,,,0,1860,9,19,20,9,,53200,,1,-1900,0,0,1,0,Yone,Aurora,Jax,Poppy,Alistar,,,,,",
-            ]
-        ),
-        encoding="utf-8",
-    )
-    oe = OraclesElixirSource(RateLimitedHttpClient(cache=DiskCache(tmp_path / "c.db")), csv_dir=oe_dir)
-    assert oe.load_local_csvs() == 1
-    games = oe.get_games_for_team("Da Nang Esports")
-    assert len(games) == 1
-    g = games[0]
-    assert g.tier == 1
-    assert g.patch == "26.4"
-    assert g.tournament == "LCP 2026 Split 1 Playoffs"
-    assert g.blue_gold == 61500
-    assert g.red_gold == 53200
-    assert g.first_baron_side == "blue"
-    assert g.blue_bans == ["Skarner", "Ashe", "Ziggs"]
-    assert g.red_bans == ["Yone", "Aurora", "Jax", "Poppy", "Alistar"]
-    assert g.blue_picks == ["Rumble", "Vi", "Azir", "Varus", "Nautilus"]
-    assert g.red_picks == ["Orianna"]
-    assert g.riot_platform_game_id == "LOLTMNT01_555"
+def test_dto_to_game_record_hydrates_patch_tier_riot_id_and_preserves_none() -> None:
+    golden = _load_golden()
+    complete_raw = dict(golden["raybet_game_record_dtos"][0])
+    complete_raw.pop("tier", None)
+    complete_raw["patch"] = "16.04"
+    g1 = OraclesElixirSource._dto_to_game_record(complete_raw)
+    assert g1.tier == 1
+    assert g1.patch == "26.4"
+    assert g1.riot_platform_game_id == g1.game_id
+    assert g1.blue_inhibitors is not None and g1.blue_turret_plates is not None
+    assert g1.first_herald_side in {"blue", "red", "unknown"}
+
+    partial_raw = dict(golden["raybet_game_record_dtos"][1])
+    g2 = OraclesElixirSource._dto_to_game_record(partial_raw)
+    assert g2.kills_at_10_blue is None and g2.gold_diff_at_15_blue is None
+    assert g2.blue_turret_plates is None and g2.first_herald_side == "unknown"
 
 
 @pytest.mark.asyncio
@@ -219,8 +203,6 @@ async def test_proxy_enabled_direct_bypass_and_no_proxy_pool_failure(tmp_path: P
     monkeypatch.setattr(httpx, "AsyncClient", _capture_client)
 
     oe = OraclesElixirSource(
-        RateLimitedHttpClient(cache=DiskCache(tmp_path / "c.db"), proxy_url="http://demo:secret@192.0.2.10:8080"),
-        csv_dir=tmp_path / "missing",
         oe_api_url="http://oe-api:8080",
         oe_api_key="secret-key",
         oe_api_timeout_sec=1.5,
@@ -239,11 +221,7 @@ async def test_proxy_enabled_direct_bypass_and_no_proxy_pool_failure(tmp_path: P
 
     fail_transport = httpx.MockTransport(fail_handler)
     monkeypatch.setattr(httpx, "AsyncClient", lambda *a, **kw: real_async_client(*a, **{**kw, "transport": fail_transport}))
-    oe_down = OraclesElixirSource(
-        RateLimitedHttpClient(cache=DiskCache(tmp_path / "c2.db"), proxy_url="http://demo:secret@192.0.2.10:8080"),
-        csv_dir=tmp_path / "missing",
-        oe_api_url="http://oe-api:8080",
-    )
+    oe_down = OraclesElixirSource(oe_api_url="http://oe-api:8080")
     res_down = await oe_down.fetch_match_bundle(team_a_aliases=["T1"])
     assert res_down["available"] is False
     assert oe_down.is_circuit_open is True
@@ -253,7 +231,7 @@ async def test_proxy_enabled_direct_bypass_and_no_proxy_pool_failure(tmp_path: P
 
 
 @pytest.mark.asyncio
-async def test_503_warming_up_timeout_circuit_breaker_and_local_csv_fallback(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_503_warming_up_timeout_and_circuit_breaker_fail_soft(monkeypatch: pytest.MonkeyPatch) -> None:
     calls = 0
     real_async_client = httpx.AsyncClient
 
@@ -269,54 +247,33 @@ async def test_503_warming_up_timeout_circuit_breaker_and_local_csv_fallback(tmp
     transport = httpx.MockTransport(warming_handler)
     monkeypatch.setattr(httpx, "AsyncClient", lambda *a, **kw: real_async_client(*a, **{**kw, "transport": transport}))
 
-    oe_dir = tmp_path / "oe"
-    oe_dir.mkdir()
-    (oe_dir / "fallback.csv").write_text(
-        "\n".join(
-            [
-                "gameid,league,year,split,playoffs,date,patch,position,side,teamname,playername,champion,result,gamelength,kills,deaths,assists,teamkills,total cs,totalgold,damagetochampions,killsat10,golddiffat15,firstblood,firsttower,firstdragon,firstbaron",
-                "LOLTMNT01_777,LCK,2026,Split 1,0,2026-03-14 10:00:00,16.05,team,Blue,T1,,,1,1800,16,8,35,16,,59000,,3,1400,1,1,1,1",
-                "LOLTMNT01_777,LCK,2026,Split 1,0,2026-03-14 10:00:00,16.05,team,Red,Gen.G,,,0,1800,8,16,18,8,,51000,,1,-1400,0,0,0,0",
-            ]
-        ),
-        encoding="utf-8",
-    )
-
-    oe = OraclesElixirSource(
-        RateLimitedHttpClient(cache=DiskCache(tmp_path / "c.db")),
-        csv_dir=oe_dir,
-        oe_api_url="http://oe-api:8080",
-    )
+    oe = OraclesElixirSource(oe_api_url="http://oe-api:8080")
     bundle1 = await oe.fetch_match_bundle(team_a_aliases=["T1"], team_b_aliases=["Gen.G"])
     assert calls == 1
     assert oe.last_status == "api:warming_up"
     assert oe.is_circuit_open is True
-    assert bundle1["available"] is True
-    assert bundle1["source"] == "local_csv"
-    assert len(bundle1["team_a_games"]) == 1
+    assert bundle1["available"] is False
+    assert bundle1["source"] == "unavailable"
 
     # Second call within 30s must NOT hit HTTP again due to open circuit breaker
     bundle2 = await oe.fetch_match_bundle(team_a_aliases=["T1"])
     assert calls == 1
-    assert bundle2["source"] == "local_csv"
+    assert bundle2["available"] is False
+    assert bundle2["source"] == "unavailable"
 
-    # Timeout with no local CSV returns source_unavailable (available=False)
+    # Timeout trips circuit breaker and returns unavailable cleanly
     def timeout_handler(_request: httpx.Request) -> httpx.Response:
         raise httpx.ReadTimeout("timed out")
 
     t_transport = httpx.MockTransport(timeout_handler)
     monkeypatch.setattr(httpx, "AsyncClient", lambda *a, **kw: real_async_client(*a, **{**kw, "transport": t_transport}))
-    oe_no_csv = OraclesElixirSource(
-        RateLimitedHttpClient(cache=DiskCache(tmp_path / "c2.db")),
-        csv_dir=tmp_path / "empty_dir",
-        oe_api_url="http://oe-api:8080",
-    )
-    bundle_t = await oe_no_csv.fetch_match_bundle(team_a_aliases=["T1"])
+    oe_timeout = OraclesElixirSource(oe_api_url="http://oe-api:8080")
+    bundle_t = await oe_timeout.fetch_match_bundle(team_a_aliases=["T1"])
     assert bundle_t["available"] is False
     assert bundle_t["source"] == "unavailable"
-    assert oe_no_csv.last_status == "api:degraded"
+    assert oe_timeout.last_status == "api:degraded"
     await oe.aclose()
-    await oe_no_csv.aclose()
+    await oe_timeout.aclose()
 
 
 def test_lp_oe_dual_source_merge_preserves_counts_cutoff_playin_bans_and_first_baron() -> None:
@@ -624,7 +581,6 @@ async def test_outright_standard_oe_flow_health_and_aliases(tmp_path: Path, monk
 
     svc = LolStatsService(
         cache_db_path=tmp_path / "cache.db",
-        oe_csv_dir=tmp_path / "missing_oe",
         oe_api_url="http://oe-api:8080",
         oe_api_key="k",
     )
@@ -777,62 +733,10 @@ async def _async_empty() -> list[Any]:
 def test_isolation_from_local_dotenv_oe_api_url(tmp_path: Path) -> None:
     assert Settings().oe_api_url == ""
     assert get_config_store().settings.oe_api_url == ""
-    svc = LolStatsService(cache_db_path=tmp_path / "cache.db", oe_csv_dir=tmp_path / "missing")
+    svc = LolStatsService(cache_db_path=tmp_path / "cache.db")
     assert svc.oe_source.oe_api_url == ""
     assert svc.oe_source.is_api_configured is False
     assert svc.oe_source.api_enabled is False
-
-
-def test_local_csv_extended_telemetry_and_na_preservation(tmp_path: Path) -> None:
-    oe_dir = tmp_path / "oe"
-    oe_dir.mkdir()
-    cols = (
-        "gameid,league,year,split,playoffs,date,patch,position,side,teamname,playername,champion,result,gamelength,"
-        "kills,deaths,assists,teamkills,total cs,totalgold,damagetochampions,dpm,damageshare,cspm,visionscore,"
-        "dragons,elementaldrakes,elders,heralds,void_grubs,turretplates,inhibitors,barons,towers,"
-        "killsat10,deathsat10,golddiffat10,killsat15,deathsat15,golddiffat15,xpdiffat15,csdiffat15,"
-        "firstblood,firsttower,firstdragon,firstbaron,firstherald,firstmidtower,firsttothreetowers"
-    )
-    (oe_dir / "2026_ext.csv").write_text(
-        "\n".join(
-            [
-                cols,
-                "LOLTMNT01_EXT1,LCK,2026,Split 1,0,2026-03-14 10:00:00,16.05,mid,Blue,T1,Faker,Azir,1,1800,6,1,8,18,295,14200,28000,933.3,0.32,9.83,38.0,,,,,,,,,,2,,,,,750,,,,,,,,,",
-                "LOLTMNT01_EXT1,LCK,2026,Split 1,0,2026-03-14 10:00:00,16.05,team,Blue,T1,,,1,1800,18,7,40,18,,61000,,,,,,4,3,1,1,4,7,2,1,9,4,1,1100,8,2,2200,1650,24,1,1,1,1,1,1,1",
-                "LOLTMNT01_EXT1,LCK,2026,Split 1,0,2026-03-14 10:00:00,16.05,team,Red,Gen.G,,,0,1800,7,18,15,7,,51500,,,,,,1,1,0,0,2,2,0,0,3,1,4,-1100,2,8,-2200,-1650,-24,0,0,0,0,0,0,0",
-                "LOLTMNT01_EXT2,LPL,2026,Split 1,0,2026-03-13 10:00:00,16.05,mid,Blue,T1,Faker,Orianna,1,1800,4,2,6,12,260,12000,20000,NA,,NA,NA,,,,,,,,,,NA,,,,,NA,,,,,,,,,",
-                "LOLTMNT01_EXT2,LPL,2026,Split 1,0,2026-03-13 10:00:00,16.05,team,Blue,T1,,,1,1800,12,10,28,12,,55000,,,,,,2,NA,NA,NA,NA,NA,NA,1,7,NA,NA,NA,NA,NA,NA,NA,NA,0,0,0,0,0,0,0",
-                "LOLTMNT01_EXT2,LPL,2026,Split 1,0,2026-03-13 10:00:00,16.05,team,Red,Gen.G,,,0,1800,10,12,20,10,,52000,,,,,,1,NA,NA,NA,NA,NA,NA,0,4,NA,NA,NA,NA,NA,NA,NA,NA,0,0,0,0,0,0,0",
-            ]
-        ),
-        encoding="utf-8",
-    )
-    oe = OraclesElixirSource(RateLimitedHttpClient(cache=DiskCache(tmp_path / "c.db")), csv_dir=oe_dir)
-    assert oe.load_local_csvs() == 2
-    by_id = {g.game_id: g for g in oe.get_games_for_team("T1")}
-    g1 = by_id["LOLTMNT01_EXT1"]
-    assert g1.blue_inhibitors == 2 and g1.red_inhibitors == 0
-    assert g1.blue_elemental_drakes == 3 and g1.red_elemental_drakes == 1
-    assert g1.blue_elders == 1 and g1.red_elders == 0
-    assert g1.blue_heralds == 1 and g1.red_heralds == 0
-    assert g1.blue_void_grubs == 4 and g1.red_void_grubs == 2
-    assert g1.blue_turret_plates == 7 and g1.red_turret_plates == 2
-    assert g1.first_herald_side == "blue" and g1.first_midtower_side == "blue" and g1.first_to_three_towers_side == "blue"
-    assert g1.deaths_at_10_blue == 1 and g1.deaths_at_10_red == 4 and g1.gold_diff_at_10_blue == 1100
-    assert g1.kills_at_15_blue == 8 and g1.deaths_at_15_red == 8 and g1.xp_diff_at_15_blue == 1650 and g1.cs_diff_at_15_blue == 24
-    assert len(g1.players) == 1
-    p1 = g1.players[0]
-    assert p1.dpm == pytest.approx(933.3) and p1.damage_share == pytest.approx(0.32)
-    assert p1.cspm == pytest.approx(9.83) and p1.vision_score == pytest.approx(38.0)
-    assert p1.kills_at_10 == 2 and p1.gold_diff_at_15 == 750
-
-    g2 = by_id["LOLTMNT01_EXT2"]
-    assert g2.blue_inhibitors is None and g2.blue_elemental_drakes is None and g2.blue_elders is None
-    assert g2.blue_void_grubs is None and g2.blue_turret_plates is None
-    assert g2.deaths_at_10_blue is None and g2.gold_diff_at_10_blue is None
-    assert g2.kills_at_15_blue is None and g2.xp_diff_at_15_blue is None and g2.cs_diff_at_15_blue is None
-    assert g2.first_herald_side == "unknown" and g2.first_midtower_side == "unknown" and g2.first_to_three_towers_side == "unknown"
-    assert g2.players[0].dpm is None and g2.players[0].damage_share is None and g2.players[0].gold_diff_at_15 is None
 
 
 @pytest.mark.asyncio
@@ -909,7 +813,6 @@ async def test_oe_primary_fresh_skip_lp_delta_and_fallbacks(tmp_path: Path, monk
 
     svc = LolStatsService(
         cache_db_path=tmp_path / "cache.db",
-        oe_csv_dir=tmp_path / "missing_oe",
         oe_api_url="http://oe-api:8080",
     )
 

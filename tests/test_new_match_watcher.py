@@ -246,7 +246,7 @@ async def test_new_match_watcher_baseline_filter_notify_and_retry(isolated_db, m
         _make_detail("1002", "LOL Caster and Host Championship", "OIG", "WEG", start_offset_hours=3),
     ]
 
-    async def fake_fetch():
+    async def fake_fetch(**_kw):
         return list(current_batch), ProviderHealth("healthy", 25, "ok", iso_now())
 
     monkeypatch.setattr("backend.scheduler.new_match_watcher.fetch_raybet_prematch_match_summaries", fake_fetch)
@@ -378,7 +378,7 @@ async def test_scheduler_runs_new_match_watch_independently_of_autoscan(isolated
 
 @pytest.mark.asyncio
 async def test_new_match_watcher_api_routes_and_config(isolated_db, monkeypatch):
-    async def fake_fetch():
+    async def fake_fetch(**_kw):
         return [_make_detail("2001", "LCP Season", "GAM", "CFO")], ProviderHealth("healthy", 18, "ok", iso_now())
 
     monkeypatch.setattr("backend.scheduler.new_match_watcher.fetch_raybet_prematch_match_summaries", fake_fetch)

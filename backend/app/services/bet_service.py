@@ -1,8 +1,6 @@
 """1-Click bet preview, Dry-Run simulation, and guarded Live bet execution."""
 from __future__ import annotations
 
-import importlib
-import inspect
 import json
 import math
 from datetime import datetime, timezone
@@ -19,29 +17,18 @@ from backend.db.models import BetLedgerRecord, MatchRecord, PredictionRecord
 from backend.scheduler.events import get_event_bus
 
 
-async def _maybe_await(val: Any) -> Any:
-    return await val if inspect.isawaitable(val) else val
-
-
 async def _query_live_odds(match_id: str, market_id: str, selection_id: str) -> dict[str, Any] | None:
+    from backend.providers.raybet import preview_bet_selection
+
+    proxy = get_config_store().effective_proxy()
     try:
-        mod = importlib.import_module("backend.providers.raybet")
+        res = await preview_bet_selection(match_id, market_id, selection_id, proxy_url=proxy)
+        if hasattr(res, "model_dump"):
+            return res.model_dump()
+        if isinstance(res, dict):
+            return res
     except Exception:
         return None
-    proxy = get_config_store().effective_proxy()
-    for fn_name in ("preview_bet_selection", "check_selection_odds", "get_selection_preview"):
-        fn = getattr(mod, fn_name, None)
-        if fn is not None:
-            try:
-                sig = inspect.signature(fn)
-                kwargs = {"proxy_url": proxy} if "proxy_url" in sig.parameters else {}
-                res = await _maybe_await(fn(match_id, market_id, selection_id, **kwargs))
-                if hasattr(res, "model_dump"):
-                    return res.model_dump()
-                if isinstance(res, dict):
-                    return res
-            except Exception:
-                return None
     return None
 
 
@@ -260,16 +247,12 @@ async def _execute_live_if_armed(
     if not is_live:
         return None, {"simulated": True}
     try:
-        mod = importlib.import_module("backend.providers.raybet")
-        bettor_cls = getattr(mod, "RaybetBettor", None)
-        if bettor_cls is None:
-            raise HTTPException(status_code=503, detail="RaybetBettor chưa sẵn sàng cho chế độ LIVE")
-        bettor = bettor_cls(proxy_url=get_config_store().effective_proxy())
-        live_res = await _maybe_await(
-            bettor.place_bet(
-                match_id=req.match_id, market_id=req.market_id, selection_id=req.selection_id,
-                stake_k=stake_k, expected_odds=live_odds, dry_run=False, allow_live_execution=True,
-            )
+        from backend.providers.raybet import RaybetBettor
+
+        bettor = RaybetBettor(proxy_url=get_config_store().effective_proxy())
+        live_res = await bettor.place_bet(
+            match_id=req.match_id, market_id=req.market_id, selection_id=req.selection_id,
+            stake_k=stake_k, expected_odds=live_odds, dry_run=False, allow_live_execution=True,
         )
         raw = live_res.model_dump() if hasattr(live_res, "model_dump") else (live_res if isinstance(live_res, dict) else {"result": str(live_res)})
         order_id = str(raw.get("order_id") or raw.get("raybet_order_id") or "") or None

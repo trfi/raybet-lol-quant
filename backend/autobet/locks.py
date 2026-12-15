@@ -116,31 +116,12 @@ def has_duplicate_market_or_selection(
     return False
 
 
-def _fallback_classify_correlation_group(
-    market_type: str, round_label: str, selection_name_vi: str, team_a: str = "", team_b: str = ""
-) -> str:
-    mt = (market_type or "").strip().lower()
-    rl = (round_label or "Toàn trận").strip()
-    sel = (selection_name_vi or "").strip().lower()
-    if mt in {"match_winner", "map_winner", "map_handicap", "exact_map_score", "kill_handicap"}:
-        ta = (team_a or "").strip().lower()
-        tb = (team_b or "").strip().lower()
-        if ta and ta in sel:
-            return "side:A"
-        if tb and tb in sel:
-            return "side:B"
-        return f"side:{sel[:24] or 'unknown'}"
-    return f"{mt or 'other'}:{rl}"
-
-
 def resolve_correlation_group(
     market_type: str, round_label: str, selection_name_vi: str, team_a: str = "", team_b: str = ""
 ) -> str:
-    try:
-        from backend.engine.kelly import classify_correlation_group
-        return classify_correlation_group(market_type, round_label, selection_name_vi, team_a, team_b)
-    except Exception:
-        return _fallback_classify_correlation_group(market_type, round_label, selection_name_vi, team_a, team_b)
+    from backend.engine.kelly import classify_correlation_group
+
+    return classify_correlation_group(market_type, round_label, selection_name_vi, team_a, team_b)
 
 
 def count_same_correlation_group_bets(

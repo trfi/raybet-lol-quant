@@ -55,7 +55,7 @@ def test_acronym_and_scoring():
 async def test_entity_resolver_curated_and_llm_fallback(tmp_path: Path):
     cache = DiskCache(tmp_path / "cache.db")
     http = RateLimitedHttpClient(cache=cache)
-    oe = OraclesElixirSource(http, csv_dir=tmp_path / "oe")
+    oe = OraclesElixirSource()
 
     async def fake_llm(raw: str, tournament: str, candidates: list[str]) -> str | None:
         if raw == "Mystery Squad" and "Alpha Gaming" in candidates:
@@ -84,36 +84,39 @@ async def test_entity_resolver_curated_and_llm_fallback(tmp_path: Path):
     assert res_unknown.is_low_data is True
 
 
-def test_oracles_elixir_csv_indexer(tmp_path: Path):
-    oe_dir = tmp_path / "oe"
-    oe_dir.mkdir()
-    csv_path = oe_dir / "sample_2026.csv"
-    csv_path.write_text(
-        "\n".join(
-            [
-                "gameid,league,split,date,patch,position,side,teamname,playername,champion,result,gamelength,kills,deaths,assists,teamkills,total cs,totalgold,damagetochampions,killsat10,golddiffat15,firstblood,firsttower,firstdragon",
-                "G1,LEC,Summer,2026-11-01,26.22,top,Blue,Team Alpha,TopA,Renekton,1,1800,4,1,5,18,240,12000,19000,,,,,",
-                "G1,LEC,Summer,2026-11-01,26.22,sup,Blue,Team Alpha,SupA,Rell,1,1800,2,2,14,18,35,8500,5000,,,,,",
-                "G1,LEC,Summer,2026-11-01,26.22,team,Blue,Team Alpha,,,1,1800,18,10,40,18,,,,3,2100,1,1,1",
-                "G1,LEC,Summer,2026-11-01,26.22,mid,Red,Team Beta,MidB,Syndra,0,1800,6,3,3,10,270,13000,24000,,,,,",
-                "G1,LEC,Summer,2026-11-01,26.22,sup,Red,Team Beta,SupB,Nautilus,0,1800,1,5,7,10,30,7200,4100,,,,,",
-                "G1,LEC,Summer,2026-11-01,26.22,team,Red,Team Beta,,,0,1800,10,18,22,10,,,,1,-2100,0,0,0",
-            ]
-        ),
-        encoding="utf-8",
-    )
-    http = RateLimitedHttpClient(cache=DiskCache(tmp_path / "c.db"))
-    oe = OraclesElixirSource(http, csv_dir=oe_dir)
-    loaded = oe.load_local_csvs()
-    assert loaded == 1
-    games = oe.get_games_for_team("Team Alpha")
-    assert len(games) == 1
-    g = games[0]
+def test_oracles_elixir_dto_hydration():
+    raw = {
+        "game_id": "LOLTMNT01_9001",
+        "source": "oracles_elixir",
+        "date_utc": "2026-11-01 12:00:00",
+        "tournament": "LEC 2026 Summer",
+        "league": "LEC",
+        "patch": "16.22",
+        "duration_min": 30.0,
+        "blue_team": "Team Alpha",
+        "red_team": "Team Beta",
+        "winner_side": "blue",
+        "blue_kills": 18,
+        "red_kills": 10,
+        "kills_at_10_blue": 3,
+        "kills_at_10_red": 1,
+        "gold_diff_at_15_blue": 2100,
+        "first_blood_side": "blue",
+        "first_tower_side": "blue",
+        "first_dragon_side": "blue",
+        "players": [
+            {"game_id": "LOLTMNT01_9001", "date_utc": "2026-11-01 12:00:00", "team": "Team Alpha", "side": "blue", "player_name": "TopA", "role": "TOP", "champion": "Renekton", "kills": 4, "deaths": 1, "assists": 5, "won": True},
+            {"game_id": "LOLTMNT01_9001", "date_utc": "2026-11-01 12:00:00", "team": "Team Alpha", "side": "blue", "player_name": "SupA", "role": "SUPPORT", "champion": "Rell", "kills": 2, "deaths": 2, "assists": 14, "won": True},
+        ],
+    }
+    g = OraclesElixirSource._dto_to_game_record(raw)
+    assert g.tier == 1
+    assert g.patch == "26.22"
+    assert g.riot_platform_game_id == "LOLTMNT01_9001"
     assert g.winner_side == "blue"
-    assert g.kills_at_10_blue == 3
-    assert g.kills_at_10_red == 1
+    assert g.kills_at_10_blue == 3 and g.kills_at_10_red == 1
     assert g.first_blood_side == "blue"
-    assert len(g.players) == 4
+    assert len(g.players) == 2
 
 
 def test_aggregator_builds_complete_context():
@@ -206,7 +209,7 @@ async def test_leaguepedia_ttls_and_healthcheck_reuse_and_error_codes(tmp_path: 
     assert TTL_TOURNAMENT_TEAMS_SEC == 12 * 3600
     assert TTL_TEAM_ALIAS_SEC == 3 * 86400
 
-    svc = LolStatsService(cache_db_path=tmp_path / "cache.db", oe_csv_dir=tmp_path / "missing_oe")
+    svc = LolStatsService(cache_db_path=tmp_path / "cache.db")
     recorded_ttls: dict[str, int] = {}
 
     async def fake_cargo_query(**kwargs):
@@ -312,7 +315,7 @@ async def test_entity_resolver_blocks_disbanded_or_foreign_short_tags_and_strips
 
     cache = DiskCache(tmp_path / "cache_38486291.db")
     http = RateLimitedHttpClient(cache=cache)
-    oe = OraclesElixirSource(http, csv_dir=tmp_path / "missing_oe")
+    oe = OraclesElixirSource()
     prm = "Prime League 2nd Division Fall Relegation"
 
     # 1. Disbanded + VCS/Vietnam PvB must NOT short-circuit or fuzzy-match in Prime League

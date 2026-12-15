@@ -20,7 +20,6 @@ from backend.db.models import (
     BetLedgerRecord,
     MarketSnapshotRecord,
     PipelineRunRecord,
-    PredictionRecord,
 )
 from backend.db.repository import _as_utc
 from backend.proxy_pool import mask_proxy_entry
@@ -179,34 +178,6 @@ async def _aggregate_market_snapshots_stats(
     }
 
 
-async def _aggregate_unmodelable_markets_sample(
-    session: AsyncSession,
-) -> list[dict[str, Any]]:
-    stmt = (
-        select(
-            PredictionRecord.market_type,
-            PredictionRecord.market_name_vi,
-            func.count(PredictionRecord.signal_id).label("cnt"),
-        )
-        .where(PredictionRecord.stat_prob.is_(None))
-        .group_by(PredictionRecord.market_type, PredictionRecord.market_name_vi)
-        .order_by(
-            desc(func.count(PredictionRecord.signal_id)),
-            PredictionRecord.market_type.asc(),
-            PredictionRecord.market_name_vi.asc(),
-        )
-        .limit(20)
-    )
-    return [
-        {
-            "market_type": str(market_type or ""),
-            "market_name_vi": str(market_name_vi or ""),
-            "count": int(cnt or 0),
-        }
-        for market_type, market_name_vi, cnt in (await session.execute(stmt)).all()
-    ]
-
-
 async def _aggregate_bets_totals(
     session: AsyncSession, cutoff_bets: datetime
 ) -> dict[str, dict[str, int]]:
@@ -269,7 +240,6 @@ async def get_daily_review_diagnostics(
         "pipeline_runs_24h": await _aggregate_pipeline_runs_24h(session, cutoff_24h),
         "autobet_decisions_24h": await _aggregate_autobet_decisions_24h(session, cutoff_24h),
         "market_snapshots_stats": await _aggregate_market_snapshots_stats(session, cutoff_24h),
-        "unmodelable_markets_sample": await _aggregate_unmodelable_markets_sample(session),
         "bets_totals": await _aggregate_bets_totals(session, cutoff_bets),
         "actionable_unmodeled_markets": await aggregate_actionable_unmodeled_markets(session),
         "active_meta_radar": await aggregate_active_meta_radar(session),

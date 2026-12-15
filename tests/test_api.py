@@ -1120,7 +1120,7 @@ async def test_independent_pending_settlement_job_and_outright_throttle(api_clie
         queried_bet_ids: list[list[str]] = []
         verdicts: dict[str, dict[str, object]] = {}
 
-        async def fake_fetch_settlements(bets):
+        async def fake_fetch_settlements(bets, **_kw):
             nonlocal fetch_calls
             fetch_calls += 1
             queried_bet_ids.append([b.bet_id for b in bets])

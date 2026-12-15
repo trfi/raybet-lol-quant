@@ -2,8 +2,6 @@
 from __future__ import annotations
 
 import asyncio
-import importlib
-import inspect
 import json
 from typing import Any
 
@@ -134,11 +132,7 @@ async def get_system_status() -> dict[str, Any]:
 @router.post("/system/refresh-auth")
 async def refresh_auth_and_health() -> dict[str, Any]:
     bus = get_event_bus()
-    sig = inspect.signature(check_all_providers_health)
-    if "force_ai_ping" in sig.parameters:
-        account, providers = await check_all_providers_health(force_ai_ping=True)
-    else:
-        account, providers = await check_all_providers_health()
+    account, providers = await check_all_providers_health(force_ai_ping=True)
     bus.state.providers = providers
     bus.state.account_balance_k = float(account.get("balance_k") or 0.0)
     bus.state.account_session_valid = bool(account.get("session_valid", False))
@@ -294,17 +288,16 @@ async def patch_runtime_config(patch: ConfigPatchRequest) -> dict[str, Any]:
 
 @router.get("/config/llm-models")
 async def get_llm_models() -> dict[str, Any]:
+    from backend.engine.llm_models import (
+        list_available_fallback_llm_models,
+        list_available_llm_models,
+    )
+
     store = get_config_store()
     cfg = store.settings
-    available: list[dict[str, Any]] = []
+    proxy = store.effective_proxy()
     try:
-        mod = importlib.import_module("backend.engine")
-        fn = getattr(mod, "list_available_llm_models", None)
-        if fn is not None:
-            sig = inspect.signature(fn)
-            kwargs = {"proxy_url": store.effective_proxy()} if "proxy_url" in sig.parameters else {}
-            res = fn(**kwargs)
-            available = await res if inspect.isawaitable(res) else list(res or [])
+        available = list(await list_available_llm_models(proxy_url=proxy) or [])
     except Exception:
         available = []
 
@@ -314,22 +307,8 @@ async def get_llm_models() -> dict[str, Any]:
         current = str(default_item.get("id", ""))
 
     fb_creds = load_llm_fallback_credentials(cfg.data_dir)
-    fallback_available: list[dict[str, Any]] = []
     try:
-        fn_fb = None
-        for mod_name in ("backend.engine.llm_models", "backend.engine"):
-            try:
-                m = importlib.import_module(mod_name)
-                fn_fb = getattr(m, "list_available_fallback_llm_models", None)
-                if fn_fb is not None:
-                    break
-            except Exception:
-                continue
-        if fn_fb is not None:
-            sig = inspect.signature(fn_fb)
-            kwargs = {"proxy_url": store.effective_proxy()} if "proxy_url" in sig.parameters else {}
-            res = fn_fb(**kwargs)
-            fallback_available = await res if inspect.isawaitable(res) else list(res or [])
+        fallback_available = list(await list_available_fallback_llm_models(proxy_url=proxy) or [])
     except Exception:
         fallback_available = []
 

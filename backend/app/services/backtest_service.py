@@ -1,8 +1,6 @@
 """Walk-forward and real-odds replay backtest runner delegating to backend.engine.backtest."""
 from __future__ import annotations
 
-import importlib
-import inspect
 import json
 from datetime import datetime, timezone
 from typing import Any
@@ -14,10 +12,6 @@ from backend.app.serializers import serialize_backtest
 from backend.config import get_settings
 from backend.db.models import BacktestRunRecord, BetLedgerRecord, MarketSnapshotRecord, PredictionRecord
 from backend.db.repository import compute_clv_pct, list_backtests
-
-
-async def _maybe_await(val: Any) -> Any:
-    return await val if inspect.isawaitable(val) else val
 
 
 async def get_latest_backtest(session: AsyncSession) -> dict[str, Any]:
@@ -149,31 +143,24 @@ async def run_backtest_job(
         norm_bet_mode = "all"
 
     try:
-        mod = importlib.import_module("backend.engine.backtest")
+        from backend.engine.backtest import (
+            run_real_odds_replay_backtest,
+            run_walk_forward_backtest,
+        )
+
         if selected_mode == "replay":
-            fn = getattr(mod, "run_real_odds_replay_backtest", None)
-            if fn is not None:
-                settled_bets = await _build_replay_dataset(session, max_matches, bet_mode=norm_bet_mode)
-                cfg = get_settings()
-                res = await _maybe_await(fn(settled_bets, initial_bankroll_k=float(cfg.bankroll_k)))
-                result = res.model_dump() if hasattr(res, "model_dump") else (res if isinstance(res, dict) else {})
-            else:
-                result = {"mode": "replay", "error": "run_real_odds_replay_backtest chưa sẵn sàng"}
+            settled_bets = await _build_replay_dataset(session, max_matches, bet_mode=norm_bet_mode)
+            cfg = get_settings()
+            res = run_real_odds_replay_backtest(settled_bets, initial_bankroll_k=float(cfg.bankroll_k))
+            result = res.model_dump() if hasattr(res, "model_dump") else (res if isinstance(res, dict) else {})
         else:
-            for fn_name in ("run_walk_forward_backtest", "run_backtest", "evaluate_historical_backtest"):
-                fn = getattr(mod, fn_name, None)
-                if fn is not None:
-                    sig = inspect.signature(fn)
-                    kwargs: dict[str, Any] = {}
-                    if "max_matches" in sig.parameters:
-                        kwargs["max_matches"] = max_matches
-                    if min_win_prob is not None and "min_win_prob" in sig.parameters:
-                        kwargs["min_win_prob"] = min_win_prob
-                    if min_ev_pct is not None and "min_ev_pct" in sig.parameters:
-                        kwargs["min_ev_pct"] = min_ev_pct
-                    res = await _maybe_await(fn(**kwargs))
-                    result = res.model_dump() if hasattr(res, "model_dump") else (res if isinstance(res, dict) else {})
-                    break
+            kwargs: dict[str, Any] = {"max_matches": max_matches}
+            if min_win_prob is not None:
+                kwargs["min_win_prob"] = min_win_prob
+            if min_ev_pct is not None:
+                kwargs["min_ev_pct"] = min_ev_pct
+            res = await run_walk_forward_backtest(**kwargs)
+            result = res.model_dump() if hasattr(res, "model_dump") else (res if isinstance(res, dict) else {})
     except Exception as exc:
         result = {"mode": selected_mode, "error": str(exc)}
 

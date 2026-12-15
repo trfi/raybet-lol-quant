@@ -179,7 +179,6 @@ class LolStatsService:
         *,
         proxy_url: str | None = None,
         cache_db_path: Path | str | None = None,
-        oe_csv_dir: Path | str | None = None,
         llm_disambiguator: LLMDisambiguator | None = None,
         oe_api_url: str = "",
         oe_api_key: str = "",
@@ -191,8 +190,6 @@ class LolStatsService:
         self.golgg = GolGGClient(self.http)
         self.lolesports = LoLEsportsClient(self.http)
         self.oe_source = OraclesElixirSource(
-            self.http,
-            csv_dir=oe_csv_dir,
             oe_api_url=oe_api_url,
             oe_api_key=oe_api_key,
             oe_api_timeout_sec=oe_api_timeout_sec,

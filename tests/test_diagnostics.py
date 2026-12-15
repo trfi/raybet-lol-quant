@@ -102,7 +102,8 @@ async def test_diagnostics_window_days_validation_and_empty_db(diag_client: Asyn
         "opening_count": 0,
         "closing_count": 0,
     }
-    assert body["unmodelable_markets_sample"] == []
+    assert "unmodelable_markets_sample" not in body
+    assert body["actionable_unmodeled_markets"] == []
     assert body["bets_totals"] == {
         "live": {"total": 0, "settled": 0, "pending": 0, "won": 0, "lost": 0, "void": 0},
         "dry_run": {"total": 0, "settled": 0, "pending": 0, "won": 0, "lost": 0, "void": 0},
@@ -372,7 +373,7 @@ async def test_diagnostics_market_snapshots_and_unmodelable_markets(diag_client:
         "closing_count": 2,
     }
 
-    unmod = body["unmodelable_markets_sample"]
+    unmod = body["actionable_unmodeled_markets"]
     assert len(unmod) == 20
     assert unmod[0] == {"market_type": "exotic_type_00", "market_name_vi": "Kèo lạ 00", "count": 5}
     assert unmod[1] == {"market_type": "exotic_type_01", "market_name_vi": "Kèo lạ 01", "count": 4}
