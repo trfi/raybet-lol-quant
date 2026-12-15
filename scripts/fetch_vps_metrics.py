@@ -124,6 +124,10 @@ def _extract_match_meta_sample(detail: dict[str, Any]) -> dict[str, Any]:
     slim_team = lambda d: {
         k: d.get(k) for k in (
             "patch_version", "patch_games_count", "in_tournament_games", "region_code",
+            "global_elo", "global_rd", "global_games_rated",
+            "win_rate_ahead_15", "comeback_rate_behind_15", "avg_gd15",
+            "first_herald_rate", "avg_turret_plates", "avg_void_grubs",
+            "avg_inhibitors_for", "avg_elemental_drakes", "avg_elders",
             "champion_pool_depth", "early_agency_score", "rest_hours", "maps_played_last_72h",
         ) if isinstance(d, dict) and k in d
     }
@@ -138,6 +142,7 @@ def _extract_match_meta_sample(detail: dict[str, Any]) -> dict[str, Any]:
             "top_picks_3": (cm.get("top_picks") or [])[:3],
             "top_bans_3": (cm.get("top_bans") or [])[:3],
         } if cm else None,
+        "lane_diff_at_15": hs.get("lane_diff_at_15") or None,
         "team_readiness": {"team_a": slim_team(tc.get("team_a")), "team_b": slim_team(tc.get("team_b"))},
         "warnings": (hs.get("warnings") or [])[:6],
     }
@@ -222,7 +227,7 @@ def main() -> int:
         "collected_at_vn": now_utc.astimezone(VN_TZ).strftime("%Y-%m-%d %H:%M:%S+07:00"),
         "host": safe_host,
         "system_status": status,
-        "config_summary": {k: v for k, v in cfg.items() if k not in {"telegram_bot_token", "proxy_url", "proxy_urls", "proxy_pool_status"}},
+        "config_summary": {k: v for k, v in cfg.items() if k not in {"telegram_bot_token", "proxy_url", "proxy_urls", "proxy_pool_status", "oe_api_key"}},
         "autobet": {
             "enabled": autobet.get("enabled"), "mode": autobet.get("mode"), "paused_reason": autobet.get("paused_reason"),
             "today_date_vn": autobet.get("today_date_vn"), "today_auto_bets_count": autobet.get("today_auto_bets_count"),
