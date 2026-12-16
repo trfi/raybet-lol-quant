@@ -15,8 +15,8 @@ The production stack deploys two separate Dokploy Application services from the 
 4. Set required Environment Variables on raybet-desk based on .env.example:
    - DASHBOARD_PASSWORD: strong operator password (mandatory on any public VPS; enables HMAC-signed Bearer token auth across /api/* while keeping /api/health open for container probes)
    - RAYBET_LOCALSTORAGE_JSON (or RAYBET_USER_TOKEN, RAYBET_JWT, RAYBET_DEVICE_ID): initial Raybet session seed for a fresh container before any UI hot-update
-   - LLM_BASE_URL, LLM_API_KEY, LLM_MODEL, TYPESAFE_API_KEY: primary AI provider credentials
-   - LLM_FALLBACK_ENABLED=true, LLM_FALLBACK_BASE_URL, LLM_FALLBACK_API_KEY, LLM_FALLBACK_MODEL: optional Secondary LLM Provider #2 for automatic failover when Provider #1 fails (or mount /app/data/llm-api-2.txt)
+   - LLM_BASE_URL, LLM_API_KEY, LLM_MODEL, GEMINI_API_KEY (optional GEMINI_DECISION_BASE_URL=https://generativelanguage.googleapis.com, GEMINI_DECISION_MODEL=gemini-decision-2, DECISION_MAX_MARKETS_PER_BATCH=60, DECISION_MAX_INPUT_TOKENS=12000, DECISION_CONFIDENCE_WEIGHTING_ENABLED=false, DECISION_ALLOW_LARGE_CHOICE=false): primary AI provider credentials loaded strictly from environment variables (never from /app/data/*.txt). Remove legacy TYPESAFE_API_KEY, JEV_BASE_URL, and JEV_MODEL variables from Dokploy before deploying.
+   - LLM_FALLBACK_ENABLED=true, LLM_FALLBACK_BASE_URL, LLM_FALLBACK_API_KEY, LLM_FALLBACK_MODEL: optional Secondary LLM Provider #2 for automatic failover when Provider #1 fails (env vars only)
    - PROXY_ENABLED=false, PROXY_URL, PROXY_URLS: optional network proxy settings (static, rotating, or semicolon-separated failover backup list supporting http://user:pass@host:port, socks5://user:pass@host:port, host:port:user:pass such as 192.0.2.10:8080:demo_user:demo_pass, or host:port)
    - OE_API_URL=http://oe-api:8080, OE_API_KEY, OE_API_TIMEOUT_SEC=2.5: connects raybet-desk directly to oe-api over dokploy-network (OraclesElixirSource bypasses PROXY_URL/ProxyPoolManager)
    - TELEGRAM_ENABLED=true, TELEGRAM_BOT_TOKEN, TELEGRAM_CHAT_ID: 24/7 Telegram alerts for session expiry, auto-bets, settlements, and bankroll risk locks

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from datetime import datetime, timezone
+from typing import Any
 
 from pydantic import BaseModel, Field
 
@@ -74,6 +75,11 @@ class MatchPredictionReport(BaseModel):
     llm_attempted: bool = False
     llm_skipped_reason: str = ""
     llm_available: bool | None = None
+    decision_available: bool | None = None
+    decision_model: str = ""
+    decision_reliability_confidence: float | None = None
+    decision_market_confidences: dict[str, float] = Field(default_factory=dict)
+    decision_risk: dict[str, Any] | None = None
     series_summary: dict[str, float] = Field(default_factory=dict)
     kill_distribution: list[dict[str, float | str]] = Field(default_factory=list)
     markets: list[MarketEvaluation] = Field(default_factory=list)

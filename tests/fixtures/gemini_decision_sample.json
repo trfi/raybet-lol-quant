@@ -1,0 +1,48 @@
+{
+  "answers": {
+    "m_m2": {
+      "confidence": 0.2778455058902038,
+      "choice": "o2",
+      "probabilities": {
+        "o3": 0.2539122610664619,
+        "o0": 0.19781119748832365,
+        "o1": 0.27043103555501063,
+        "o2": 0.2778455058902038
+      },
+      "type": "choice"
+    },
+    "m_m1": {
+      "confidence": 0.5894962182677577,
+      "noul": 0.4105037817322423,
+      "type": "noul"
+    },
+    "data_edge_reliability": {
+      "confidence": 0.6490206768006972,
+      "score": 2.2106068045491356,
+      "probabilities": {
+        "0": 0.01823246582555761,
+        "3": 0.3334643545402365,
+        "2": 0.5619105612942203,
+        "1": 0.0863926183399854
+      },
+      "legend": {
+        "2": "Moderate sample; blend quantitative model and market",
+        "0": "Showmatch or near-zero sample; anchor tightly to market",
+        "3": "High sample in mature patch; trust quantitative signals",
+        "1": "Low sample or day-1 new patch; strong shrinkage toward market"
+      },
+      "type": "score"
+    }
+  },
+  "usage": {
+    "total_tokens": 516,
+    "total_input_tokens": 516,
+    "input_tokens_by_modality": [
+      {
+        "modality": "text",
+        "tokens": 516
+      }
+    ],
+    "total_output_tokens": 0
+  }
+}

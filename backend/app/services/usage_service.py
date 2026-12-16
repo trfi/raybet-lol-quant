@@ -1,4 +1,4 @@
-"""AI token & USD cost persistence sink and aggregation service (LLM + TypeSafe Jev)."""
+"""AI token & USD cost persistence sink and aggregation service (LLM + Gemini Decision 2)."""
 from __future__ import annotations
 
 import asyncio

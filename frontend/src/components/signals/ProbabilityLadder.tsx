@@ -9,7 +9,7 @@ export function ProbabilityLadder({ signal }: ProbabilityLadderProps) {
   const rows = [
     { key: 'book', label: 'Raybet (khử biên)', value: signal.implied_prob_devig },
     { key: 'stat', label: 'Quant', value: signal.stat_prob },
-    { key: 'jev', label: 'TypeSafe Jev', value: signal.jev_prob },
+    { key: 'jev', label: 'Gemini Decision 2', value: signal.jev_prob },
     { key: 'llm', label: 'LLM', value: signal.llm_prob },
     { key: 'ens', label: 'Ensemble', value: signal.win_prob },
   ];

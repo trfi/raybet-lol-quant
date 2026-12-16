@@ -99,6 +99,11 @@ def assemble_match_report(
     llm_attempted: bool = False,
     llm_skipped_reason: str = "",
     llm_available: bool | None = None,
+    decision_available: bool | None = None,
+    decision_model: str = "",
+    decision_reliability_confidence: float | None = None,
+    decision_market_confidences: dict[str, float] | None = None,
+    decision_risk: dict[str, Any] | None = None,
 ) -> MatchPredictionReport:
     eff_prop_rel = prop_rel if prop_rel is not None else rel
     bo_str = "OUTRIGHT" if (match.is_outright or match.bo_format == 0) else f"BO{match.bo_format}"
@@ -176,6 +181,10 @@ def assemble_match_report(
         data_reliability_label=reliability_label(rel), tournament_patch=ctx.tournament_patch,
         tournament_stage=ctx.tournament_stage, is_low_data_warning=ctx.is_showmatch or rel < 0.40,
         llm_attempted=llm_attempted, llm_skipped_reason=llm_skipped_reason, llm_available=llm_available,
+        decision_available=decision_available, decision_model=decision_model,
+        decision_reliability_confidence=decision_reliability_confidence,
+        decision_market_confidences=dict(decision_market_confidences or {}),
+        decision_risk=decision_risk,
         series_summary=series_sum, kill_distribution=hist, markets=market_evals,
         top_signals=top_signals, warnings=warnings,
     )

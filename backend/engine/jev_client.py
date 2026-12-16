@@ -1,22 +1,20 @@
-"""TypeSafe AI System One (Jev jev-latest) calibrated probabilistic evaluation client."""
+"""Google Gemini Decision 2 (gemini-decision-2) calibrated probabilistic evaluation client."""
 from __future__ import annotations
 
 from collections import OrderedDict
 from dataclasses import dataclass, field
 import hashlib
+import json
 import time
 from typing import Any
 
-import httpx
-
-from backend.config import load_jev_credentials
-from backend.engine.jev_state import (
-    _build_jev_cache_key,
-    _build_jev_questions,
-    _build_jev_state,
-    calibrate_jev_market_probs,
-    record_jev_usage,
+from backend.config import get_settings, load_jev_credentials
+from backend.engine.jev_disambiguation import DisambiguationResult, disambiguate_team_with_decision
+from backend.engine.jev_questions import (
+    _build_jev_questions, estimate_base_state_tokens, parse_decision_answers, select_markets_within_budget,
 )
+from backend.engine.jev_state import _build_jev_cache_key, _build_jev_state, record_jev_usage
+from backend.engine.jev_transport import DEFAULT_DECISION_BASE_URL, post_decisions, validate_decision_base_url
 from backend.engine.schemas import EngineMatchInput, MatchQuantitativeContext, ProviderHealthResult
 
 _CACHE: OrderedDict[str, tuple[float, "JevBatchEvaluation"]] = OrderedDict()
@@ -53,34 +51,36 @@ def _cache_set(key: str, val: "JevBatchEvaluation") -> None:
 
 def _mark_jev_success(model: str, latency_ms: int, fingerprint: str) -> None:
     global _LAST_SUCCESS_AT, _LAST_SUCCESS_MODEL, _LAST_SUCCESS_LATENCY_MS, _LAST_SUCCESS_FINGERPRINT
-    _LAST_SUCCESS_AT = time.time()
-    _LAST_SUCCESS_MODEL = model
-    _LAST_SUCCESS_LATENCY_MS = latency_ms
-    _LAST_SUCCESS_FINGERPRINT = fingerprint
+    _LAST_SUCCESS_AT, _LAST_SUCCESS_MODEL, _LAST_SUCCESS_LATENCY_MS, _LAST_SUCCESS_FINGERPRINT = (
+        time.time(), model, latency_ms, fingerprint,
+    )
 
 
 @dataclass
 class JevBatchEvaluation:
     available: bool = False
+    skipped: bool = False
     model_version: str = ""
     latency_ms: int = 0
     reliability_score: float | None = None
+    reliability_confidence: float | None = None
     market_probs: dict[str, list[float]] = field(default_factory=dict)
+    market_confidences: dict[str, float] = field(default_factory=dict)
+    volatility_risk: tuple[float, float] | None = None
     error: str = ""
 
 
 class JevClient:
     def __init__(
-        self,
-        api_key: str | None = None,
-        base_url: str | None = None,
-        model: str | None = None,
-        timeout_sec: float = 20.0,
+        self, api_key: str | None = None, base_url: str | None = None, model: str | None = None,
+        timeout_sec: float = 20.0, *, allow_custom_host: bool = False,
     ) -> None:
         creds = load_jev_credentials()
         self.api_key = api_key if api_key is not None else creds.api_key
-        self.base_url = (base_url or creds.base_url or "https://api.typesafe.ai").rstrip("/")
-        self.model = model or creds.model or "jev-latest"
+        raw_url = (base_url or creds.base_url or DEFAULT_DECISION_BASE_URL).rstrip("/")
+        self.allow_custom_host = bool(allow_custom_host)
+        self.base_url = validate_decision_base_url(raw_url, allow_custom_host=self.allow_custom_host) if self.api_key else raw_url
+        self.model = model or creds.model or "gemini-decision-2"
         self.timeout_sec = timeout_sec
 
     @property
@@ -92,7 +92,7 @@ class JevClient:
 
     async def check_health(self, force_ping: bool = False) -> ProviderHealthResult:
         if not self.is_configured:
-            return ProviderHealthResult(provider="jev", status="unconfigured", latency_ms=0, message="Missing TypeSafe API key")
+            return ProviderHealthResult(provider="jev", status="unconfigured", latency_ms=0, message="Missing GEMINI_API_KEY")
         fp = self._client_fingerprint()
         if (
             not force_ping
@@ -101,41 +101,64 @@ class JevClient:
             and (not _LAST_SUCCESS_FINGERPRINT or _LAST_SUCCESS_FINGERPRINT == fp)
         ):
             mdl = _LAST_SUCCESS_MODEL or self.model
-            return ProviderHealthResult(provider="jev", status="healthy", latency_ms=_LAST_SUCCESS_LATENCY_MS, model=mdl, message=f"TypeSafe Jev {mdl} ready (cached)")
+            return ProviderHealthResult(provider="jev", status="healthy", latency_ms=_LAST_SUCCESS_LATENCY_MS, model=mdl, message=f"Gemini Decision 2 ({mdl}) ready (cached)")
         t0 = time.perf_counter()
         try:
-            async with httpx.AsyncClient(timeout=12.0) as client:
-                resp = await client.post(
-                    f"{self.base_url}/v1/systemone",
-                    headers={"Authorization": f"Bearer {self.api_key}", "Content-Type": "application/json"},
-                    json={"model": self.model, "state": {"ping": "lol_quant_healthcheck", "prior": 0.5}, "questions": {"ok": {"type": "noul", "instructions": "Is the system ready?"}}},
-                )
-            ms = int((time.perf_counter() - t0) * 1000)
+            resp, ms = await post_decisions(
+                base_url=self.base_url, api_key=self.api_key, model=self.model,
+                input_text=json.dumps({"ping": "lol_quant_healthcheck", "prior": 0.5}, separators=(",", ":")),
+                questions={"ok": {"type": "noul", "instructions": "Is the system ready?"}},
+                timeout_sec=12.0, allow_custom_host=self.allow_custom_host, max_retries_on_429=0,
+            )
             if resp.status_code == 200:
                 body = resp.json()
-                resolved = str(body.get("model", self.model))
+                resolved = str(body.get("model") or self.model)
                 _mark_jev_success(resolved, ms, fp)
-                await record_jev_usage(body, resp.headers, resolved, "healthcheck", "", 1, ms)
-                return ProviderHealthResult(provider="jev", status="healthy", latency_ms=ms, model=resolved, message=f"TypeSafe Jev {resolved} ready")
-            return ProviderHealthResult(provider="jev", status="degraded", latency_ms=ms, model=self.model, message=f"Jev HTTP {resp.status_code}")
+                try:
+                    await record_jev_usage(body, resp.headers, resolved, "healthcheck", "", 1, ms)
+                except Exception:
+                    pass
+                return ProviderHealthResult(provider="jev", status="healthy", latency_ms=ms, model=resolved, message=f"Gemini Decision 2 ({resolved}) ready")
+            return ProviderHealthResult(provider="jev", status="degraded", latency_ms=ms, model=self.model, message=f"Gemini Decision HTTP {resp.status_code}")
         except Exception as exc:
-            ms = int((time.perf_counter() - t0) * 1000)
-            return ProviderHealthResult(provider="jev", status="offline", latency_ms=ms, model=self.model, message=f"Jev error: {type(exc).__name__}")
+            return ProviderHealthResult(provider="jev", status="offline", latency_ms=int((time.perf_counter() - t0) * 1000), model=self.model, message=f"Gemini Decision error: {type(exc).__name__}")
+
+    async def disambiguate_team_name_result(
+        self, raw_name: str, tournament: str, candidates: list[str]
+    ) -> DisambiguationResult:
+        if not self.is_configured:
+            return DisambiguationResult(status="unavailable")
+        return await disambiguate_team_with_decision(
+            raw_name=raw_name, tournament=tournament, candidates=candidates, api_key=self.api_key,
+            base_url=self.base_url, model=self.model, timeout_sec=self.timeout_sec, allow_custom_host=self.allow_custom_host,
+        )
+
+    async def disambiguate_team_name(self, raw_name: str, tournament: str, candidates: list[str]) -> str | None:
+        res = await self.disambiguate_team_name_result(raw_name, tournament, candidates)
+        return res.matched if res.status == "matched" else None
 
     async def evaluate_match_markets(
-        self,
-        match: EngineMatchInput,
-        ctx: MatchQuantitativeContext,
-        candidate_markets: list[dict[str, Any]],
+        self, match: EngineMatchInput, ctx: MatchQuantitativeContext, candidate_markets: list[dict[str, Any]],
     ) -> JevBatchEvaluation:
-        if not self.is_configured or not candidate_markets:
-            return JevBatchEvaluation(available=False, error="unconfigured_or_empty")
-
-        selected = candidate_markets[:20]
+        if not self.is_configured:
+            return JevBatchEvaluation(available=False, error="unconfigured")
+        if not candidate_markets:
+            return JevBatchEvaluation(available=False, skipped=True)
+        cfg = get_settings()
+        max_mkts = int(getattr(cfg, "decision_max_markets_per_batch", 60) or 60)
+        max_tok = int(getattr(cfg, "decision_max_input_tokens", 12_000) or 12_000)
+        allow_large = bool(getattr(cfg, "decision_allow_large_choice", False))
+        base_tokens = estimate_base_state_tokens(_build_jev_state(match, ctx, []))
+        selected = select_markets_within_budget(
+            candidate_markets, base_state_tokens=base_tokens, max_markets=max_mkts,
+            max_input_tokens=max_tok, allow_large_choice=allow_large,
+        )
+        if not selected:
+            return JevBatchEvaluation(available=False, skipped=True)
         state = _build_jev_state(match, ctx, selected)
-        questions = _build_jev_questions(match, selected)
+        questions = _build_jev_questions(match, selected, allow_large_choice=allow_large)
         if not questions:
-            return JevBatchEvaluation(available=False)
+            return JevBatchEvaluation(available=False, skipped=True)
 
         cache_key = _build_jev_cache_key(self.model, state, questions)
         if (cached := _cache_get(cache_key)) is not None:
@@ -143,50 +166,33 @@ class JevClient:
 
         t0 = time.perf_counter()
         try:
-            async with httpx.AsyncClient(timeout=self.timeout_sec) as client:
-                resp = await client.post(
-                    f"{self.base_url}/v1/systemone",
-                    headers={"Authorization": f"Bearer {self.api_key}", "Content-Type": "application/json"},
-                    json={"model": self.model, "state": state, "questions": questions},
-                )
-            ms = int((time.perf_counter() - t0) * 1000)
+            resp, ms = await post_decisions(
+                base_url=self.base_url, api_key=self.api_key, model=self.model,
+                input_text=json.dumps(state, ensure_ascii=False, separators=(",", ":")),
+                questions=questions, timeout_sec=self.timeout_sec, allow_custom_host=self.allow_custom_host,
+            )
             if resp.status_code != 200:
                 return JevBatchEvaluation(available=False, latency_ms=ms, error=f"HTTP {resp.status_code}")
 
             body = resp.json()
-            resolved = str(body.get("model", self.model))
+            resolved = str(body.get("model") or self.model)
+            rel_score, rel_conf, vol_risk, market_probs, market_confs = parse_decision_answers(
+                body.get("answers", {}), selected, float(ctx.data_reliability or 0.5)
+            )
             _mark_jev_success(resolved, ms, self._client_fingerprint())
-            await record_jev_usage(body, resp.headers, resolved, "match_eval", match.match_id, len(questions), ms)
-
-            answers = body.get("answers", {})
-            rel_ans = answers.get("data_edge_reliability", {})
-            rel_score = float(rel_ans["score"]) / 3.0 if "score" in rel_ans else None
-
-            market_probs: dict[str, list[float]] = {}
-            default_rel = float(ctx.data_reliability or 0.5)
-            for item in selected:
-                mid = item["market_id"]
-                ans = answers.get(f"m_{mid}")
-                if not isinstance(ans, dict):
-                    continue
-                eff_rel = float(item.get("eff_reliability", default_rel))
-                if ans.get("type") == "noul" and "noul" in ans:
-                    p0 = min(0.99, max(0.01, float(ans["noul"])))
-                    raw_vec = [p0, 1.0 - p0]
-                elif ans.get("type") == "choice" and isinstance(ans.get("probabilities"), dict):
-                    probs_map = ans["probabilities"]
-                    raw_vec = [max(1e-4, float(probs_map.get(lbl, 0.0))) for lbl in item["labels"]]
-                else:
-                    continue
-                market_probs[mid] = calibrate_jev_market_probs(
-                    raw_vec, item.get("devig_probs"), item.get("stat_probs"), eff_reliability=eff_rel
-                )
-
-            out = JevBatchEvaluation(available=True, model_version=resolved, latency_ms=ms, reliability_score=rel_score, market_probs=market_probs)
+            out = JevBatchEvaluation(
+                available=True, model_version=resolved, latency_ms=ms,
+                reliability_score=rel_score, reliability_confidence=rel_conf,
+                market_probs=market_probs, market_confidences=market_confs, volatility_risk=vol_risk,
+            )
             _cache_set(cache_key, out)
+            try:
+                await record_jev_usage(body, resp.headers, resolved, "match_eval", match.match_id, len(questions), ms)
+            except Exception:
+                pass
             return out
         except Exception as exc:
             return JevBatchEvaluation(available=False, latency_ms=int((time.perf_counter() - t0) * 1000), error=type(exc).__name__)
 
 
-__all__ = ["JevBatchEvaluation", "JevClient", "_build_jev_cache_key", "_build_jev_questions", "_build_jev_state"]
+__all__ = ["DisambiguationResult", "JevBatchEvaluation", "JevClient", "_build_jev_cache_key", "_build_jev_questions", "_build_jev_state"]

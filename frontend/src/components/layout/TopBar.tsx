@@ -28,7 +28,7 @@ interface TopBarProps {
 const PROVIDERS: { key: keyof SystemStatusResponse['providers']; label: string }[] = [
   { key: 'raybet', label: 'Raybet' },
   { key: 'lol_stats', label: 'LoL Stats' },
-  { key: 'jev', label: 'Jev' },
+  { key: 'jev', label: 'Decision 2' },
   { key: 'llm', label: 'LLM' },
 ];
 

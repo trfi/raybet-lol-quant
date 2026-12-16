@@ -14,6 +14,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from backend.autobet.locks import (
     MIN_RAYBET_STAKE_K,
     check_adverse_steam_lock,
+    check_decision_risk_lock,
     check_quality_lock,
     check_time_to_start_lock,
     compute_daily_risk_state,
@@ -335,6 +336,17 @@ class AutoBetEngine:
                 session, match_id=pred.match_id, match_name=match_name, selection_label=sel_label,
                 tier=pred.tier, odds=pred.decimal_odds, stake_k=stake_k, mode=mode,
                 outcome="skipped", reason_vi=reason_qual, correlation_group=corr_group, **common_meta,
+            )
+            return
+
+        # Gemini Decision 2 Tier-2 Volatility Risk Gate (persisted fail-safe across scans)
+        ok_risk, reason_risk = check_decision_risk_lock(match_rec)
+        if not ok_risk:
+            await self._record(
+                session, match_id=pred.match_id, match_name=match_name, selection_label=sel_label,
+                tier=pred.tier, odds=pred.decimal_odds, stake_k=stake_k, mode=mode,
+                outcome="skipped", reason_code="decision_risk",
+                reason_vi=reason_risk, correlation_group=corr_group, **common_meta,
             )
             return
 

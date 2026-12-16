@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
+import json
 from typing import Any
 
 from sqlalchemy import select
@@ -217,6 +218,29 @@ def check_time_to_start_lock(
         return False, f"Quá sát giờ thi đấu (còn {mins_left:.0f} phút < tối thiểu {min_mins} phút)"
     if max_hours > 0.0 and (mins_left / 60.0) > max_hours:
         return False, f"Còn quá sớm trước giờ thi đấu (còn {mins_left / 60.0:.1f} giờ > tối đa {max_hours:g} giờ)"
+    return True, ""
+
+
+def check_decision_risk_lock(match_rec: Any | None) -> tuple[bool, str]:
+    """Skip Auto-Bet when Gemini Decision 2 flagged Tier-2 volatility risk on this match."""
+    if match_rec is None:
+        return True, ""
+    raw = getattr(match_rec, "historical_context_json", None)
+    if not raw:
+        return True, ""
+    try:
+        hist = json.loads(raw) if isinstance(raw, str) else raw
+    except Exception:
+        return True, ""
+    if not isinstance(hist, dict):
+        return True, ""
+    dr = hist.get("decision_risk")
+    if isinstance(dr, dict) and bool(dr.get("blocked")):
+        reason = str(dr.get("reason_vi") or "").strip()
+        if not reason:
+            p = float(dr.get("p") or 0.0)
+            reason = f"Bỏ qua do rủi ro biến động trận đấu rất cao theo Gemini Decision 2 ({p:.0%})"
+        return False, reason
     return True, ""
 
 

@@ -145,6 +145,7 @@ class TeamQuantitativeStats(BaseModel):
     deaths_at_15_avg: float | None = None
     lane_gd15_by_role: dict[str, float] = Field(default_factory=dict)
     role_damage_shares: list[float] = Field(default_factory=list)
+    recent_games: list[dict[str, Any]] = Field(default_factory=list)
 
 
 class H2HSummary(BaseModel):

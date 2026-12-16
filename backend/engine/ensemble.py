@@ -34,6 +34,8 @@ def combine_market_probabilities(
     *,
     weights_override: dict[str, float] | None = None,
     temperature: float = 1.0,
+    jev_confidence: float | None = None,
+    apply_jev_confidence_weighting: bool = False,
 ) -> list[EnsembleOutcome]:
     n = len(devig_probs)
     if not is_modelable or any(sp is None for sp in stat_probs):
@@ -74,6 +76,10 @@ def combine_market_probabilities(
         if o_sum > 0.0:
             w_mkt, w_stat, w_jev, w_llm = o_mkt / o_sum, o_stat / o_sum, o_jev / o_sum, o_llm / o_sum
 
+    if apply_jev_confidence_weighting and has_jev and jev_confidence is not None:
+        w_jev_eff = w_jev * (0.35 + 0.65 * max(0.0, min(1.0, float(jev_confidence))))
+        w_mkt, w_jev = w_mkt + (w_jev - w_jev_eff), w_jev_eff
+
     temp = max(0.25, min(4.0, float(temperature)))
     unnorm_probs: list[float] = []
     llm_implied: list[float | None] = []
@@ -105,13 +111,7 @@ def combine_market_probabilities(
         s_llm = sum(x for x in llm_implied if x is not None) or 1.0
         llm_implied = [x / s_llm if x is not None else None for x in llm_implied]
 
-    weights = {
-        "market": round(w_mkt, 4),
-        "stat": round(w_stat, 4),
-        "jev": round(w_jev, 4),
-        "llm": round(w_llm, 4),
-    }
-
+    weights = {"market": round(w_mkt, 4), "stat": round(w_stat, 4), "jev": round(w_jev, 4), "llm": round(w_llm, 4)}
     outcomes: list[EnsembleOutcome] = []
     for i in range(n):
         sp = float(stat_probs[i])  # type: ignore[arg-type]
@@ -119,14 +119,7 @@ def combine_market_probabilities(
         disagreement = abs(sp - jp) + 0.5 * abs(sp - devig_probs[i])
         agreement_factor = max(0.35, 1.0 - 1.4 * disagreement)
         conf = round(max(0.05, min(0.98, rel * (0.65 + 0.35 * agreement_factor))), 4)
-        outcomes.append(
-            EnsembleOutcome(
-                win_prob=norm_probs[i],
-                llm_prob=llm_implied[i],
-                confidence=conf,
-                weights_used=weights,
-            )
-        )
+        outcomes.append(EnsembleOutcome(win_prob=norm_probs[i], llm_prob=llm_implied[i], confidence=conf, weights_used=weights))
     return outcomes
 
 

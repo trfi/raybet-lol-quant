@@ -5,7 +5,7 @@
 - Single Source of Truth: Both backend FastAPI routes (backend/app/) and frontend React clients (frontend/src/api/) conform to this JSON contract.
 - Currency Unit (K): Monetary amounts (balance_k, stake_k, kelly_stake_k, max_stake_k, min_stake_k, potential_payout_k, profit_k, bankroll_k) represent thousands of VND matching Raybet UI (for example 206 = 206 K = 206,000 VND; 34 = 34 K).
 - Safety-First Dry-Run Default: Bet placement requires explicit mode ("dry_run" | "live") matching dry_run and confirm_live guards. Live execution is rejected unless armed and odds drift is within tolerance.
-- Zero Secret Leakage: Responses never include raw JWTs, passwords, proxy credentials, TypeSafe Jev keys, or LLM keys; secrets appear masked (****) or as boolean/status indicators.
+- Zero Secret Leakage: Responses never include raw JWTs, passwords, proxy credentials, Gemini Decision API keys (GEMINI_API_KEY), or LLM keys; secrets appear masked (****) or as boolean/status indicators.
 - Base URL & Proxy: Frontend calls /api/* relative paths; Vite dev proxy forwards /api to http://127.0.0.1:8000.
 
 ---
@@ -15,7 +15,7 @@
 ### GET /api/system/status
 Returns account balance, provider health, scheduler state, safety defaults, and KPIs.
 - account: `{ username, balance_k, currency: "VND_K", session_valid, token_expires_in_sec, last_synced_at }`
-- providers: `{ raybet, lol_stats, jev, llm }`, each `{ status: "healthy" | "degraded" | "offline" | "unconfigured", latency_ms, message, last_check_at }` (`llm` remains `healthy` when `PredictionEngine` intentionally skips it for cost control on `low_reliability` or `no_actionable_candidate` matches, transitioning to `degraded` only when an attempted call fails/falls back)
+- providers: `{ raybet, lol_stats, jev, llm }`, each `{ status: "healthy" | "degraded" | "offline" | "unconfigured", latency_ms, message, last_check_at }` (`jev` is powered by Google Gemini Decision 2 `gemini-decision-2` while retaining wire key `jev` for backward compatibility; `llm` remains `healthy` when `PredictionEngine` intentionally skips it for cost control on `low_reliability` or `no_actionable_candidate` matches, transitioning to `degraded` only when an attempted call fails/falls back)
 - scheduler: `{ enabled, running, interval_minutes, last_run_at, next_run_at, resume_at, auto_resume_before_match_enabled, auto_resume_before_match_hours, auto_pause_no_match_enabled, auto_pause_no_match_hours, next_upcoming_match_label, next_upcoming_match_at, current_stage: "idle" | "scraping_raybet" | "fetching_lol_stats" | "running_quant_jev_llm" | "saving_signals" | "error", progress_pct, last_run_summary }`
 - safety: `{ dry_run_default: true, allow_live_execution: false, max_single_stake_k, max_odds_drift_pct }`
 - kpis: `{ upcoming_matches, total_markets_analyzed, active_signals, tier_s_signals, avg_top_win_prob, avg_top_ev_pct }`
@@ -59,7 +59,7 @@ Reads or updates SQLite runtime settings. Masked secret fields (`proxy_url`, `pr
 - GET /api/usage/ai: `{ total_cost_usd, total_tokens, total_calls, last_24h_cost_usd, by_provider: { llm, jev }, by_model: [{ provider, model, calls, input_tokens, output_tokens, total_tokens, question_count, cost_usd }], recent_logs: [{ id, created_at, provider, model, call_type, match_id, input_tokens, output_tokens, total_tokens, question_count, cost_usd, cost_source, latency_ms }] }` (50 newest logs).
 
 ### System Probe, Proxy & Backup Endpoints
-- POST /api/system/refresh-auth: Validates Raybet session/balance and all 4 providers (`force_ai_ping=True` on Jev), returning `{ account, providers }`. Explicit auth failure always forces `session_valid: false`.
+- POST /api/system/refresh-auth: Validates Raybet session/balance and all 4 providers (`force_ai_ping=True` on Gemini Decision 2 / `jev`), returning `{ account, providers }`. Explicit auth failure always forces `session_valid: false`.
 - POST /api/system/proxies/reset: Resets all cooldowns/failure counts; returns `{ status: "ok", proxy_pool_status }`.
 - POST /api/system/proxies/{index}/test: Probes proxy at 0-based `index` (`404` if out of range); returns `{ ok, index, proxy, latency_ms, exit_ip, message, proxy_pool_status }`.
 - POST /api/system/proxies/{index}/select: Switches active proxy to `index` (`404` if out of range) and syncs LolStatsService; returns `{ status: "ok", active_index, active_proxy, message, proxy_pool_status }`.
@@ -374,7 +374,7 @@ Returns paginated Auto-Bet decisions from the 3000 newest rows in SQLite ordered
 
 ### GET /api/autobet/skipped-analysis & POST /api/autobet/skipped-analysis/sync-results
 - GET `/api/autobet/skipped-analysis`: Evaluates counterfactual win/loss/void outcomes and hypothetical P&L/ROI for unplaced (`skipped` and `blocked`) Auto-Bet decisions against `matches.settlement_results_json`. Excludes `duplicate` skips and any selection/market subsequently placed (in non-cancelled `bet_ledger` or `placed` decisions), and deduplicates across `skipped`/`blocked` by `(match_id, selection_id or selection_label, mode)` keeping the newest record. Legacy rows missing `selection_id`, `win_prob`, or `ev_pct` resolve metadata from active predictions, `archived_predictions_json`, `raw_markets_json`, and `reason_vi`.
-  - Query parameters: `days` (`"7" | "30" | "all"`, default `"all"`), `mode` (`"all" | "dry_run" | "live"`, default `"all"`), `stake_mode` (`"kelly" | "flat"`, default `"kelly"`, flat = `100 K`), `reason` (canonical `reason_code` or `"all"`), `result` (`"all" | "settled" | "won" | "lost" | "void" | "pending"`), `page` (`>= 1`), `page_size` (`10`-`100`).
+  - Query parameters: `days` (`"7" | "30" | "all"`, default `"all"`), `mode` (`"all" | "dry_run" | "live"`, default `"all"`), `stake_mode` (`"kelly" | "flat"`, default `"kelly"`, flat = `100 K`), `reason` (canonical `reason_code` including `decision_risk`, or `"all"`), `result` (`"all" | "settled" | "won" | "lost" | "void" | "pending"`), `page` (`>= 1`), `page_size` (`10`-`100`).
   - Response: `{ filters, thresholds, summary, by_reason, win_prob_buckets, ev_buckets, result_counts, page, page_size, total, total_pages, items }`. `summary`, `by_reason`, `win_prob_buckets`, and `ev_buckets` reflect the global `(days, mode, stake_mode)` slice; `win_prob_buckets` and `ev_buckets` mark `below_threshold` and `crosses_threshold` against active `auto_bet_min_win_prob` / `auto_bet_min_ev_pct`.
 - POST `/api/autobet/skipped-analysis/sync-results?days=7|30|all`: Triggers read-only Raybet `/v2/odds` result sync (zero AI calls) for unresolved matches referenced by skipped/blocked decisions, including overdue `pre_match`, `started`, and `finished` matches missing `settlement_results_json`. Returns `{ ok, checked, updated, finished, message }`.
 

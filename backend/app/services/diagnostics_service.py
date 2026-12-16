@@ -30,6 +30,8 @@ _INLINE_CRED_RE = re.compile(r"(://[^:/@\s]*:)([^\s@]+)(@)")
 _BARE_PROXY_RE = re.compile(r"\b(\d{1,3}(?:\.\d{1,3}){3}:\d{1,5}:[^:\s]+:)([^\s,;\"'<>]+)")
 _BOT_TOKEN_RE = re.compile(r"(/bot)([^/\s\"'<>]+)(/|$)", re.IGNORECASE)
 _BEARER_RE = re.compile(r"(Bearer\s+)([^\s,;\"'<>]+)", re.IGNORECASE)
+_GOOG_API_HEADER_RE = re.compile(r"(x-goog-api-key\s*[:=]\s*)([^\s,;\"'<>]+)", re.IGNORECASE)
+_GOOGLE_AIZA_RE = re.compile(r"\bAIza[0-9A-Za-z_-]{30,45}\b")
 _QUERY_SECRET_RE = re.compile(
     r"([?&](?:api_key|apikey|token|access_token|secret|password|key)=)([^&\s\"'<>]+)",
     re.IGNORECASE,
@@ -45,6 +47,8 @@ def scrub_sensitive_text(raw: str | None, max_len: int = 500) -> str:
     text = _BARE_PROXY_RE.sub(r"\1****", text)
     text = _BOT_TOKEN_RE.sub(r"\1****\3", text)
     text = _BEARER_RE.sub(r"\1****", text)
+    text = _GOOG_API_HEADER_RE.sub(r"\1****", text)
+    text = _GOOGLE_AIZA_RE.sub("AIza****", text)
     text = _QUERY_SECRET_RE.sub(r"\1****", text)
     return text[:max_len]
 

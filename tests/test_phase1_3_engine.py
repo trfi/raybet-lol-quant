@@ -71,13 +71,16 @@ async def test_jev_healthcheck_throttling_and_llm_skip_on_showmatch(monkeypatch:
         calls += 1
         return httpx.Response(
             200,
-            json={"model": "jev-1.14.0", "answers": {"ok": {"type": "noul", "noul": 0.99}}, "usage": {"input_tokens": 100, "output_tokens": 0}},
+            json={
+                "answers": {"ok": {"type": "noul", "noul": 0.99, "confidence": 0.99}},
+                "usage": {"total_input_tokens": 100, "total_output_tokens": 0, "total_tokens": 100},
+            },
             request=httpx.Request("POST", url),
         )
 
     monkeypatch.setattr(httpx.AsyncClient, "post", fake_post)
     jev_mod._LAST_SUCCESS_AT = 0.0
-    client = JevClient(api_key="test_key_only", base_url="https://mock.typesafe.local")
+    client = JevClient(api_key="test_key_only", base_url="https://mock.decision.local", allow_custom_host=True)
 
     h1 = await client.check_health(force_ping=False)
     assert h1.status == "healthy"

@@ -7,6 +7,7 @@ REASON_ORDER: tuple[str, ...] = (
     "low_win_prob",
     "low_ev",
     "low_reliability",
+    "decision_risk",
     "tier_disallowed",
     "time_window",
     "adverse_steam",
@@ -20,6 +21,7 @@ REASON_LABELS: dict[str, str] = {
     "low_win_prob": "Tỉ lệ thắng thấp",
     "low_ev": "EV thấp",
     "low_reliability": "Độ tin cậy thấp",
+    "decision_risk": "Cảnh báo rủi ro AI",
     "tier_disallowed": "Tier không cho phép",
     "time_window": "Cửa sổ thời gian",
     "adverse_steam": "Steam ngược chiều",
@@ -61,6 +63,8 @@ def classify_reason_code(
         return "low_ev"
     if "độ tin cậy dữ liệu thấp" in text:
         return "low_reliability"
+    if "rủi ro biến động trận đấu" in text or "cảnh báo rủi ro ai" in text:
+        return "decision_risk"
     if "không nằm trong danh sách cho phép" in text and "tier" in text:
         return "tier_disallowed"
     if (

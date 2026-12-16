@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import json
 import os
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
@@ -34,7 +34,7 @@ class RaybetCredentials:
 @dataclass(frozen=True)
 class LlmCredentials:
     base_url: str = ""
-    api_key: str = ""
+    api_key: str = field(default="", repr=False)
     model: str = ""
 
     @property
@@ -44,9 +44,9 @@ class LlmCredentials:
 
 @dataclass(frozen=True)
 class JevCredentials:
-    api_key: str = ""
-    base_url: str = "https://api.typesafe.ai"
-    model: str = "jev-latest"
+    api_key: str = field(default="", repr=False)
+    base_url: str = "https://generativelanguage.googleapis.com"
+    model: str = "gemini-decision-2"
 
     @property
     def is_configured(self) -> bool:
@@ -170,35 +170,33 @@ def load_raybet_credentials(data_dir: Path = DATA_DIR) -> RaybetCredentials:
     )
 
 
-def load_llm_credentials(data_dir: Path = DATA_DIR) -> LlmCredentials:
-    kv = _parse_kv_file(data_dir / "llm-api.txt")
+def load_llm_credentials(data_dir: Path = DATA_DIR, settings: Any | None = None) -> LlmCredentials:
     base_url = _normalize_llm_base_url(
-        _lookup_kv_ci(kv, "baseUrl", "base_url", "url", "endpoint")
+        str(getattr(settings, "llm_base_url", "") or "").strip()
         or os.getenv("LLM_BASE_URL", "").strip()
     )
     api_key = (
-        _lookup_kv_ci(kv, "apiKey", "api_key", "key", "token")
+        str(getattr(settings, "llm_api_key", "") or "").strip()
         or os.getenv("LLM_API_KEY", "").strip()
     )
     model = (
-        _lookup_kv_ci(kv, "model", "default_model")
+        str(getattr(settings, "llm_model", "") or "").strip()
         or os.getenv("LLM_MODEL", "").strip()
     )
     return LlmCredentials(base_url=base_url, api_key=api_key, model=model)
 
 
-def load_llm_fallback_credentials(data_dir: Path = DATA_DIR) -> LlmCredentials:
-    kv = _parse_kv_file(data_dir / "llm-api-2.txt")
+def load_llm_fallback_credentials(data_dir: Path = DATA_DIR, settings: Any | None = None) -> LlmCredentials:
     base_url = _normalize_llm_base_url(
-        _lookup_kv_ci(kv, "baseUrl", "base_url", "url", "endpoint")
+        str(getattr(settings, "llm_fallback_base_url", "") or "").strip()
         or os.getenv("LLM_FALLBACK_BASE_URL", "").strip()
     )
     api_key = (
-        _lookup_kv_ci(kv, "apiKey", "api_key", "key", "token")
+        str(getattr(settings, "llm_fallback_api_key", "") or "").strip()
         or os.getenv("LLM_FALLBACK_API_KEY", "").strip()
     )
     model = (
-        _lookup_kv_ci(kv, "model", "default_model")
+        str(getattr(settings, "llm_fallback_model", "") or "").strip()
         or os.getenv("LLM_FALLBACK_MODEL", "").strip()
     )
     return LlmCredentials(base_url=base_url, api_key=api_key, model=model)
@@ -223,15 +221,18 @@ def load_proxy_file_entries(data_dir: Path = DATA_DIR) -> list[str]:
 
 
 def load_jev_credentials(data_dir: Path = DATA_DIR, settings: Any | None = None) -> JevCredentials:
-    path = data_dir / "typesafe-api-key.txt"
-    api_key = ""
-    if path.exists():
-        text = path.read_text(encoding="utf-8", errors="ignore").strip()
-        if text:
-            first = text.splitlines()[0].strip()
-            parts = first.split(None, 1)
-            api_key = parts[1].strip() if len(parts) == 2 and parts[0].lower() in {"key", "apikey", "api_key"} else first
-    api_key = api_key or os.getenv("TYPESAFE_API_KEY", "").strip()
-    base_url = getattr(settings, "jev_base_url", None) or os.getenv("JEV_BASE_URL", "https://api.typesafe.ai")
-    model = getattr(settings, "jev_model", None) or os.getenv("JEV_MODEL", "jev-latest")
+    api_key = (
+        str(getattr(settings, "gemini_api_key", "") or "").strip()
+        or os.getenv("GEMINI_API_KEY", "").strip()
+    )
+    base_url = (
+        str(getattr(settings, "gemini_decision_base_url", "") or "").strip()
+        or os.getenv("GEMINI_DECISION_BASE_URL", "").strip()
+        or "https://generativelanguage.googleapis.com"
+    )
+    model = (
+        str(getattr(settings, "gemini_decision_model", "") or "").strip()
+        or os.getenv("GEMINI_DECISION_MODEL", "").strip()
+        or "gemini-decision-2"
+    )
     return JevCredentials(api_key=api_key, base_url=base_url, model=model)

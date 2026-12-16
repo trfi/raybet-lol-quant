@@ -34,7 +34,7 @@ export function AiUsagePanel({ usage, loading, onRefresh }: AiUsagePanelProps) {
           hint={`${llm?.calls ?? 0} lượt · ${formatTokens(llm?.input_tokens ?? 0)} in / ${formatTokens(llm?.output_tokens ?? 0)} out`}
         />
         <Stat
-          label="TypeSafe Jev"
+          label="Gemini Decision 2 (ước lượng)"
           value={formatUsd(jev?.cost_usd ?? 0, 4)}
           hint={`${jev?.calls ?? 0} lượt · ${jev?.question_count ?? 0} câu hỏi · ${formatTokens(jev?.total_tokens ?? 0)} token`}
         />
@@ -75,7 +75,7 @@ export function AiUsagePanel({ usage, loading, onRefresh }: AiUsagePanelProps) {
       <div className="mt-6">
         <h3 className="m-0 mb-2 text-[15px] font-semibold">Lượt gọi gần đây ({usage?.recent_logs.length ?? 0})</h3>
         {!usage || usage.recent_logs.length === 0 ? (
-          <p className="m-0 text-[13.5px] text-muted">Chưa có lượt gọi LLM hoặc Jev nào. Chúng xuất hiện sau lượt quét đầu tiên.</p>
+          <p className="m-0 text-[13.5px] text-muted">Chưa có lượt gọi LLM hoặc Gemini Decision 2 nào. Chúng xuất hiện sau lượt quét đầu tiên.</p>
         ) : (
           <div className="max-h-80 overflow-auto">
             <table className="w-full min-w-[680px] text-left text-[13.5px]">

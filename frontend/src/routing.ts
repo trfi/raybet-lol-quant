@@ -12,7 +12,7 @@ export type Route =
 
 export const SETTINGS_SECTIONS: { id: SettingsSection; label: string }[] = [
   { id: 'autobet', label: 'Khóa vốn Auto-Bet' },
-  { id: 'llm', label: 'LLM & Jev' },
+  { id: 'llm', label: 'LLM & Decision' },
   { id: 'proxy', label: 'Proxy' },
   { id: 'telegram', label: 'Telegram & phiên' },
   { id: 'system', label: 'Hệ thống' },

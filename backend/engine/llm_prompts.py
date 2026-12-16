@@ -188,7 +188,7 @@ def build_default_reasoning_vi(
         return f"Dữ liệu lịch sử mỏng (độ tin cậy {data_reliability:.0%}); xác suất tổng hợp ({win_prob:.1%}) được co mạnh về xác suất khử biên thị trường ({devig_prob:.1%}) để tránh tín hiệu ảo."
     parts = [f"[{round_label} - {market_name_vi}: {selection_name_vi}] Xác suất thắng tổng hợp đạt {win_prob:.1%} so với thị trường khử biên {devig_prob:.1%} (EV {ev_pct:+.1f}%)."]
     if stat_prob is not None and jev_prob is not None:
-        parts.append(f"Mô hình định lượng ({stat_prob:.1%}) và TypeSafe Jev ({jev_prob:.1%}) đồng thuận về độ lệch giá trị.")
+        parts.append(f"Mô hình định lượng ({stat_prob:.1%}) và Gemini Decision 2 ({jev_prob:.1%}) đồng thuận về độ lệch giá trị.")
     elif stat_prob is not None:
         parts.append(f"Mô hình định lượng ước tính xác suất thực đạt {stat_prob:.1%} (độ tin cậy dữ liệu {data_reliability:.0%}).")
     return " ".join(parts)

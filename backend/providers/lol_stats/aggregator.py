@@ -20,6 +20,7 @@ from .models import (
     MatchHistoricalContext,
     PlayerGameStat,
     PlayerPropProfile,
+    RecentGameCompact,
     ReliabilityLabel,
     RoleType,
     TeamAggregateStats,
@@ -461,6 +462,44 @@ def _dedupe_games(
             by_tuple[tkey].append(idx)
 
     return sorted(merged, key=lambda x: x.date_utc, reverse=True)
+
+
+def _build_recent_games_compact(
+    games: list[GameRecord], aliases: list[str], limit: int = 12
+) -> list[RecentGameCompact]:
+    out: list[RecentGameCompact] = []
+    for g in games[:limit]:
+        is_blue = _matches_alias(g.blue_team, aliases)
+        side: SideType = "blue" if is_blue else "red"
+        opp = g.red_team if is_blue else g.blue_team
+        gd15_val: int | None = None
+        if g.gold_diff_at_15_blue is not None:
+            gd15_val = int(g.gold_diff_at_15_blue if is_blue else -g.gold_diff_at_15_blue)
+        fb = (g.first_blood_side == side) if g.first_blood_side in {"blue", "red"} else None
+        ft = (g.first_tower_side == side) if g.first_tower_side in {"blue", "red"} else None
+        picks = [str(c).strip() for c in (g.blue_picks if is_blue else g.red_picks) if str(c).strip()][:5]
+        out.append(
+            RecentGameCompact(
+                date=(g.date_utc or "")[:10],
+                tournament=g.tournament or g.league or "",
+                patch=patch_prefix(g.patch or ""),
+                opponent=opp or "",
+                side=side,
+                won=(g.winner_side == side),
+                duration_min=round(float(g.duration_min or 0.0), 1),
+                kills_for=int(g.blue_kills if is_blue else g.red_kills),
+                kills_against=int(g.red_kills if is_blue else g.blue_kills),
+                gd15=gd15_val,
+                dragons_for=int(g.blue_dragons if is_blue else g.red_dragons),
+                dragons_against=int(g.red_dragons if is_blue else g.blue_dragons),
+                barons_for=int(g.blue_barons if is_blue else g.red_barons),
+                towers_for=int(g.blue_towers if is_blue else g.red_towers),
+                first_blood=fb,
+                first_tower=ft,
+                picks=picks,
+            )
+        )
+    return out
 
 
 def aggregate_team_stats(
@@ -1029,6 +1068,7 @@ def aggregate_team_stats(
         roster_continuity=roster_continuity,
         active_roster=roster_profiles,
         recent_game_ids=[g.game_id for g in games[:15]],
+        recent_games=_build_recent_games_compact(games, aliases, limit=12),
     )
 
 

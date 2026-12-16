@@ -80,6 +80,17 @@ def _coerce_player(p: Any, default_name: str) -> PlayerRoleStats:
     )
 
 
+def _coerce_recent_games(raw: Any, limit: int = 12) -> list[dict[str, Any]]:
+    if not isinstance(raw, (list, tuple)):
+        return []
+    out: list[dict[str, Any]] = []
+    for item in raw[:limit]:
+        gd = _to_dict(item)
+        if gd:
+            out.append(gd)
+    return out
+
+
 def _coerce_team(d: dict[str, Any], default_name: str, fallback_sample: Any) -> TeamQuantitativeStats:
     games = int(d.get("sample_games") or d.get("games_played") or d.get("games") or fallback_sample or 0)
     players = [_coerce_player(p, default_name) for p in (d.get("players") or d.get("active_roster") or [])]
@@ -138,4 +149,5 @@ def _coerce_team(d: dict[str, Any], default_name: str, fallback_sample: Any) -> 
         kills_at_15_for=_opt_num(d, ("kills_at_15_for",)), deaths_at_15_avg=_opt_num(d, ("deaths_at_15_avg",)),
         lane_gd15_by_role=_coerce_float_map(d.get("lane_gd15_by_role")),
         role_damage_shares=_coerce_opt_role_shares(d.get("role_damage_shares")),
+        recent_games=_coerce_recent_games(d.get("recent_games"), limit=12),
     )

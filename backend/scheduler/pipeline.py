@@ -4,6 +4,7 @@ from __future__ import annotations
 import asyncio
 from collections.abc import Callable
 from datetime import datetime, timezone
+import json
 from typing import Any
 
 from apscheduler.events import EVENT_JOB_ERROR, EVENT_JOB_EXECUTED, EVENT_JOB_MISSED
@@ -15,7 +16,7 @@ from sqlalchemy import select
 
 from backend.config import get_config_store, parse_iso_utc
 from backend.db.engine import backup_sqlite_db, get_session
-from backend.db.models import BetLedgerRecord, PipelineRunRecord
+from backend.db.models import BetLedgerRecord, MatchRecord, PipelineRunRecord
 from backend.db.repository import (
     add_market_snapshots,
     archive_stale_matches,
@@ -191,12 +192,14 @@ class PreMatchPipeline:
             sem = asyncio.Semaphore(MAX_CONCURRENT_MATCH_ANALYSIS)
             db_lock = asyncio.Lock()
             completed = 0
+            jev_failed_in_run = False
+            jev_succeeded_in_run = False
             llm_failed_in_run = False
             llm_succeeded_in_run = False
             notifier = get_telegram_notifier()
 
             async def _analyze_and_persist(raw_m: Any, mdata: dict[str, Any]) -> int:
-                nonlocal completed, total_signals, llm_failed_in_run, llm_succeeded_in_run
+                nonlocal completed, total_signals, jev_failed_in_run, jev_succeeded_in_run, llm_failed_in_run, llm_succeeded_in_run
                 match_label = f"{mdata['team_home']} vs {mdata['team_away']}".strip() or mdata["match_id"]
                 async with sem:
                     hist_ctx, stats_health = await enrich_match_historical_stats(
@@ -244,7 +247,16 @@ class PreMatchPipeline:
                 async with db_lock:
                     self.bus.state.providers["lol_stats"] = stats_health
                     if "jev" in ai_health:
-                        self.bus.state.providers["jev"] = ai_health["jev"]
+                        jev_h = ai_health["jev"]
+                        if jev_h.status == "degraded":
+                            jev_failed_in_run = True
+                            self.bus.state.providers["jev"] = jev_h
+                        elif extra.get("decision_available") is not None:
+                            if jev_h.status == "healthy":
+                                jev_succeeded_in_run = True
+                            self.bus.state.providers["jev"] = jev_h
+                        elif not jev_failed_in_run or jev_succeeded_in_run:
+                            self.bus.state.providers["jev"] = jev_h
                     if "llm" in ai_health:
                         llm_h = ai_health["llm"]
                         if llm_h.status == "degraded":
@@ -258,6 +270,25 @@ class PreMatchPipeline:
                             self.bus.state.providers["llm"] = llm_h
                     self.bus.state.current_stage = "saving_signals"
                     async with get_session() as session:
+                        if extra.get("decision_available") is True:
+                            if extra.get("decision_risk") is not None:
+                                mdata["historical_context"]["decision_risk"] = extra["decision_risk"]
+                            if extra.get("decision_model"):
+                                mdata["historical_context"]["decision_model"] = extra["decision_model"]
+                            if extra.get("decision_reliability_confidence") is not None or extra.get("decision_market_confidences"):
+                                mdata["historical_context"]["decision_shadow"] = {
+                                    "reliability_confidence": extra.get("decision_reliability_confidence"),
+                                    "market_confidences": extra.get("decision_market_confidences") or {},
+                                }
+                        else:
+                            prev_rec = await session.get(MatchRecord, mdata["match_id"])
+                            if prev_rec and prev_rec.historical_context_json:
+                                try:
+                                    prev_hist = json.loads(prev_rec.historical_context_json)
+                                    if isinstance(prev_hist, dict) and isinstance(prev_hist.get("decision_risk"), dict):
+                                        mdata["historical_context"]["decision_risk"] = prev_hist["decision_risk"]
+                                except Exception:
+                                    pass
                         await upsert_match(session, mdata)
                         snaps = build_snapshots(mdata["match_id"], mdata["raw_markets"])
                         if snaps:

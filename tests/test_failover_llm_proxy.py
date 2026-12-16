@@ -266,19 +266,27 @@ def test_proxy_pool_manager_failover_cooldown_and_sanitization():
 # ---------------------------------------------------------------------------
 
 
-def test_load_llm_fallback_and_proxy_files_from_tmp_path(tmp_path: Path):
+def test_load_llm_fallback_and_proxy_files_from_tmp_path(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    # API key files in data/ must be ignored; LLM credentials load strictly from env/settings
     (tmp_path / "llm-api.txt").write_text(
-        "baseUrl=https://primary.example.invalid/v1/chat/completions/\napiKey=sk-test-primary\nmodel=gpt-6.2-astra\n",
+        "baseUrl=https://file-ignored.example.invalid/v1\napiKey=sk-ignored-file\nmodel=ignored\n",
         encoding="utf-8",
     )
     (tmp_path / "llm-api-2.txt").write_text(
-        "BASE_URL: https://fallback.example.invalid/v1/chat/completions\nAPI_KEY: sk-test-fallback\nDEFAULT_MODEL: deepseek-reasoner\n",
+        "BASE_URL: https://file-ignored-2.example.invalid/v1\nAPI_KEY: sk-ignored-file-2\n",
         encoding="utf-8",
     )
     (tmp_path / "rotate-proxy.txt").write_text(
         f"# backup proxies\n{RAW_PROXY_1}\nproxy_url={RAW_PROXY_2}\n",
         encoding="utf-8",
     )
+
+    monkeypatch.setenv("LLM_BASE_URL", "https://primary.example.invalid/v1/chat/completions/")
+    monkeypatch.setenv("LLM_API_KEY", "sk-test-primary")
+    monkeypatch.setenv("LLM_MODEL", "gpt-6.2-astra")
+    monkeypatch.setenv("LLM_FALLBACK_BASE_URL", "https://fallback.example.invalid/v1/chat/completions")
+    monkeypatch.setenv("LLM_FALLBACK_API_KEY", "sk-test-fallback")
+    monkeypatch.setenv("LLM_FALLBACK_MODEL", "deepseek-reasoner")
 
     primary = load_llm_credentials(tmp_path)
     assert primary.is_configured is True
@@ -302,11 +310,13 @@ def test_load_llm_fallback_and_proxy_files_from_tmp_path(tmp_path: Path):
 
 
 @pytest.mark.asyncio
-async def test_api_config_multi_proxy_mask_preservation_and_reset(isolated_api_client: AsyncClient, tmp_path: Path):
-    (tmp_path / "llm-api-2.txt").write_text(
-        "baseUrl=https://fallback.example.invalid/v1\napiKey=sk-test-fallback-secret\nmodel=fallback-fast\n",
-        encoding="utf-8",
-    )
+async def test_api_config_multi_proxy_mask_preservation_and_reset(
+    isolated_api_client: AsyncClient, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    store = get_config_store()
+    monkeypatch.setattr(store.settings, "llm_fallback_base_url", "https://fallback.example.invalid/v1")
+    monkeypatch.setattr(store.settings, "llm_fallback_api_key", "sk-test-fallback-secret")
+    monkeypatch.setattr(store.settings, "llm_fallback_model", "fallback-fast")
 
     # Save two host:port:user:pass proxies
     r1 = await isolated_api_client.patch(
@@ -370,14 +380,13 @@ async def test_api_llm_models_returns_primary_and_fallback_metadata(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ):
-    (tmp_path / "llm-api.txt").write_text(
-        "baseUrl=https://primary.example.invalid/v1\napiKey=sk-test-primary\nmodel=gpt-6.2-astra\n",
-        encoding="utf-8",
-    )
-    (tmp_path / "llm-api-2.txt").write_text(
-        "baseUrl=https://fallback.example.invalid/v1\napiKey=sk-test-fallback\nmodel=fallback-default\n",
-        encoding="utf-8",
-    )
+    store = get_config_store()
+    monkeypatch.setattr(store.settings, "llm_base_url", "https://primary.example.invalid/v1")
+    monkeypatch.setattr(store.settings, "llm_api_key", "sk-test-primary")
+    monkeypatch.setattr(store.settings, "llm_model", "gpt-6.2-astra")
+    monkeypatch.setattr(store.settings, "llm_fallback_base_url", "https://fallback.example.invalid/v1")
+    monkeypatch.setattr(store.settings, "llm_fallback_api_key", "sk-test-fallback")
+    monkeypatch.setattr(store.settings, "llm_fallback_model", "fallback-default")
 
     def _mock_handler(request: httpx.Request) -> httpx.Response:
         if request.url.host == "primary.example.invalid" and request.url.path.endswith("/models"):
@@ -751,11 +760,10 @@ async def test_list_available_fallback_llm_models_proxy_failover_and_model_fallb
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ):
-    (tmp_path / "llm-api-2.txt").write_text(
-        "baseUrl=https://fallback.example.invalid/v1\napiKey=sk-test-fallback\nmodel=custom-fb-model\n",
-        encoding="utf-8",
-    )
     store = get_config_store()
+    monkeypatch.setattr(store.settings, "llm_fallback_base_url", "https://fallback.example.invalid/v1")
+    monkeypatch.setattr(store.settings, "llm_fallback_api_key", "sk-test-fallback")
+    monkeypatch.setattr(store.settings, "llm_fallback_model", "custom-fb-model")
     store.settings.data_dir = tmp_path
     store.settings.proxy_enabled = True
     store.settings.proxy_urls = [NORM_PROXY_1, NORM_PROXY_2]
@@ -897,16 +905,13 @@ def test_api_llm_provider_test_primary_and_fallback(tmp_path: Path, monkeypatch:
     from backend.app.main import app
     from backend.db.engine import close_db
 
-    (tmp_path / "llm-api.txt").write_text(
-        "baseUrl=https://primary.example.invalid/v1\napiKey=sk-test-primary\nmodel=gpt-6.2-sol\n",
-        encoding="utf-8",
-    )
-    (tmp_path / "llm-api-2.txt").write_text(
-        "baseUrl=https://fallback.example.invalid/v1\napiKey=sk-test-fallback\nmodel=gemini-4-hydrogen\n",
-        encoding="utf-8",
-    )
-
     store = get_config_store()
+    monkeypatch.setattr(store.settings, "llm_base_url", "https://primary.example.invalid/v1")
+    monkeypatch.setattr(store.settings, "llm_api_key", "sk-test-primary")
+    monkeypatch.setattr(store.settings, "llm_model", "gpt-6.2-sol")
+    monkeypatch.setattr(store.settings, "llm_fallback_base_url", "https://fallback.example.invalid/v1")
+    monkeypatch.setattr(store.settings, "llm_fallback_api_key", "sk-test-fallback")
+    monkeypatch.setattr(store.settings, "llm_fallback_model", "gemini-4-hydrogen")
     store.settings.db_path = tmp_path / "llm_test.sqlite3"
     store.settings.data_dir = tmp_path
     store.settings.proxy_enabled = False

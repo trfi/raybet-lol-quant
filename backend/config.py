@@ -18,8 +18,8 @@ from backend.credentials import (
     LlmCredentials,
     RaybetCredentials,
     load_jev_credentials as _load_jev_raw,
-    load_llm_credentials,
-    load_llm_fallback_credentials,
+    load_llm_credentials as _load_llm_raw,
+    load_llm_fallback_credentials as _load_llm_fallback_raw,
     load_proxy_file_entries,
     load_raybet_credentials,
 )
@@ -137,11 +137,28 @@ class Settings(BaseSettings):
     socketcluster_enabled: bool = Field(default=False, alias="SOCKETCLUSTER_ENABLED")
     snapshot_retention_days: int = Field(default=21, alias="SNAPSHOT_RETENTION_DAYS")
 
+    llm_base_url: str = Field(default="", alias="LLM_BASE_URL")
+    llm_api_key: str = Field(default="", alias="LLM_API_KEY", repr=False)
     llm_model: str = Field(default="", alias="LLM_MODEL")
     llm_fallback_enabled: bool = Field(default=True, alias="LLM_FALLBACK_ENABLED")
+    llm_fallback_base_url: str = Field(default="", alias="LLM_FALLBACK_BASE_URL")
+    llm_fallback_api_key: str = Field(default="", alias="LLM_FALLBACK_API_KEY", repr=False)
     llm_fallback_model: str = Field(default="", alias="LLM_FALLBACK_MODEL")
-    jev_base_url: str = Field(default="https://api.typesafe.ai", alias="JEV_BASE_URL")
-    jev_model: str = Field(default="jev-latest", alias="JEV_MODEL")
+    gemini_api_key: str = Field(default="", alias="GEMINI_API_KEY", repr=False)
+    gemini_decision_base_url: str = Field(
+        default="https://generativelanguage.googleapis.com",
+        alias="GEMINI_DECISION_BASE_URL",
+    )
+    gemini_decision_model: str = Field(
+        default="gemini-decision-2",
+        alias="GEMINI_DECISION_MODEL",
+    )
+    decision_max_markets_per_batch: int = Field(default=60, alias="DECISION_MAX_MARKETS_PER_BATCH")
+    decision_max_input_tokens: int = Field(default=12000, alias="DECISION_MAX_INPUT_TOKENS")
+    decision_confidence_weighting_enabled: bool = Field(
+        default=False, alias="DECISION_CONFIDENCE_WEIGHTING_ENABLED"
+    )
+    decision_allow_large_choice: bool = Field(default=False, alias="DECISION_ALLOW_LARGE_CHOICE")
 
     oe_api_url: str = Field(default="", alias="OE_API_URL")
     oe_api_key: str = Field(default="", alias="OE_API_KEY")
@@ -238,6 +255,14 @@ def normalize_iso_utc(raw: str | None) -> str:
     if dt is None:
         return ""
     return dt.replace(microsecond=0).isoformat().replace("+00:00", "Z")
+
+
+def load_llm_credentials(data_dir: Path = DATA_DIR, settings: Settings | None = None) -> LlmCredentials:
+    return _load_llm_raw(data_dir=data_dir, settings=settings or get_settings())
+
+
+def load_llm_fallback_credentials(data_dir: Path = DATA_DIR, settings: Settings | None = None) -> LlmCredentials:
+    return _load_llm_fallback_raw(data_dir=data_dir, settings=settings or get_settings())
 
 
 def load_jev_credentials(data_dir: Path = DATA_DIR, settings: Settings | None = None) -> JevCredentials:

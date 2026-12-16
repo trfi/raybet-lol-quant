@@ -1,4 +1,4 @@
-"""Comprehensive unit and live-API tests for the Hybrid Quant + TypeSafe Jev + LLM LoL prediction engine."""
+"""Comprehensive unit and live-API tests for the Hybrid Quant + Gemini Decision 2 + LLM LoL prediction engine."""
 from __future__ import annotations
 
 import math
@@ -315,6 +315,7 @@ def test_kelly_caps_and_negative_ev_rejection() -> None:
     assert capped.recommended_stake_k <= 20.6
 
 
+@pytest.mark.live
 @pytest.mark.asyncio
 async def test_graceful_degradation_and_live_ai_health() -> None:
     # Offline / bad keys must degrade cleanly without raising or leaking keys
@@ -326,13 +327,13 @@ async def test_graceful_degradation_and_live_ai_health() -> None:
     assert len(rep.markets) == 17
     assert all(s.reasoning_vi for m in rep.markets for s in m.selections)
 
-    # Live connectivity probe against configured TypeSafe Jev & LLM endpoints
+    # Live connectivity probe against configured Gemini Decision 2 & LLM endpoints
     live_engine = PredictionEngine()
     health = await live_engine.check_health()
     assert health["jev"].status == "healthy"
     assert health["llm"].status == "healthy"
 
-    # Live end-to-end batched match evaluation through real TypeSafe Jev + LLM
+    # Live end-to-end batched match evaluation through real Gemini Decision 2 + LLM
     pro_match = _sample_raybet_oig_weg_match()
     pro_match["tournament"] = "LCK Cup"
     pro_match["markets"] = pro_match["markets"][:6]
@@ -372,6 +373,7 @@ async def test_walk_forward_backtest() -> None:
     assert len(bt["calibration_bins"]) == 5
 
 
+@pytest.mark.live
 @pytest.mark.asyncio
 async def test_dynamic_llm_model_and_live_usage_tracking() -> None:
     # Pricing estimator checks (Jev $0.042/1M input + $0 output; LLM cached discount)

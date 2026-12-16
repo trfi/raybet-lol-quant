@@ -220,6 +220,26 @@ class PlayerPropProfile(BaseModel):
     avg_gold_diff_at_15: float | None = None
 
 
+class RecentGameCompact(BaseModel):
+    date: str = ""
+    tournament: str = ""
+    patch: str = ""
+    opponent: str = ""
+    side: SideType = "unknown"
+    won: bool = False
+    duration_min: float = 0.0
+    kills_for: int = 0
+    kills_against: int = 0
+    gd15: int | None = None
+    dragons_for: int = 0
+    dragons_against: int = 0
+    barons_for: int = 0
+    towers_for: int = 0
+    first_blood: bool | None = None
+    first_tower: bool | None = None
+    picks: list[str] = Field(default_factory=list)
+
+
 class TeamAggregateStats(BaseModel):
     team_name: str
     resolved_name: str
@@ -306,6 +326,7 @@ class TeamAggregateStats(BaseModel):
     roster_continuity: float = 1.0
     active_roster: list[PlayerPropProfile] = Field(default_factory=list)
     recent_game_ids: list[str] = Field(default_factory=list)
+    recent_games: list[RecentGameCompact] = Field(default_factory=list)
 
 
 class H2HRecentMatch(BaseModel):

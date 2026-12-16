@@ -52,12 +52,33 @@ def _build_llm_disambiguator() -> Any | None:
         return None
     try:
         get_eng = getattr(eng_mod, "get_engine", None)
-        llm_client = getattr(get_eng(), "llm", None) if callable(get_eng) else None
+        eng = get_eng() if callable(get_eng) else None
+        jev_client = getattr(eng, "jev", None)
+        llm_client = getattr(eng, "llm", None)
+        if jev_client is None:
+            jev_cls = getattr(eng_mod, "JevClient", None)
+            jev_client = jev_cls() if jev_cls is not None else None
         if llm_client is None:
             llm_cls = getattr(eng_mod, "LlmClient", None)
             llm_client = llm_cls() if llm_cls is not None else None
-        fn = getattr(llm_client, "disambiguate_team_name", None)
-        return fn if callable(fn) else None
+        jev_fn = getattr(jev_client, "disambiguate_team_name_result", None)
+        llm_fn = getattr(llm_client, "disambiguate_team_name", None)
+        if not callable(jev_fn) and not callable(llm_fn):
+            return None
+
+        async def _disambiguate(raw_name: str, tournament: str, candidates: list[str]) -> str | None:
+            if callable(jev_fn) and getattr(jev_client, "is_configured", False):
+                res = await _maybe_await(jev_fn(raw_name, tournament, candidates))
+                status = getattr(res, "status", "unavailable")
+                if status == "matched":
+                    return getattr(res, "matched", None)
+                if status == "no_match":
+                    return None
+            if callable(llm_fn) and getattr(llm_client, "is_configured", False):
+                return await _maybe_await(llm_fn(raw_name, tournament, candidates))
+            return None
+
+        return _disambiguate
     except Exception:
         return None
 
@@ -196,7 +217,7 @@ async def enrich_match_historical_stats(
 async def run_engine_predictions(
     match_obj: Any, historical_ctx: Any, bankroll_k: float, kelly_fraction: float, max_stake_k: float
 ) -> tuple[list[dict[str, Any]], dict[str, Any], dict[str, ProviderHealth]]:
-    """Run hybrid Quant + TypeSafe Jev + LLM prediction engine via backend.engine."""
+    """Run hybrid Quant + Gemini Decision 2 + LLM prediction engine via backend.engine."""
     mod = _try_import("backend.engine")
     cfg = get_config_store().settings
     jev_cred = load_jev_credentials(data_dir=cfg.data_dir)
@@ -204,7 +225,7 @@ async def run_engine_predictions(
     llm_fb = load_llm_fallback_credentials(data_dir=cfg.data_dir)
     llm_configured = llm_cred.is_configured or (cfg.llm_fallback_enabled and llm_fb.is_configured)
     health = {
-        "jev": ProviderHealth("healthy" if jev_cred.is_configured else "unconfigured", 0, "TypeSafe Jev sẵn sàng" if jev_cred.is_configured else "Chưa cấu hình", iso_now()),
+        "jev": ProviderHealth("healthy" if jev_cred.is_configured else "unconfigured", 0, "Gemini Decision 2 sẵn sàng" if jev_cred.is_configured else "Chưa cấu hình", iso_now()),
         "llm": ProviderHealth("healthy" if llm_configured else "unconfigured", 0, "LLM sẵn sàng" if llm_configured else "Chưa cấu hình", iso_now()),
     }
     if mod is None:
@@ -247,10 +268,20 @@ async def run_engine_predictions(
                 if isinstance(report, dict)
                 else getattr(report, "llm_available", None)
             )
+            decision_available = (
+                report.get("decision_available")
+                if isinstance(report, dict)
+                else getattr(report, "decision_available", None)
+            )
             health["jev"].latency_ms = ms
             health["llm"].latency_ms = ms
             if not has_jev and jev_cred.is_configured:
-                health["jev"] = ProviderHealth("degraded", ms, "Jev fallback (không trả xác suất cho trận này)", iso_now())
+                if decision_available is None:
+                    health["jev"] = ProviderHealth("healthy", ms, "Gemini Decision 2 sẵn sàng (bỏ qua kèo không đủ điều kiện)", iso_now())
+                elif decision_available is True:
+                    health["jev"] = ProviderHealth("healthy", ms, "Gemini Decision 2 sẵn sàng", iso_now())
+                else:
+                    health["jev"] = ProviderHealth("degraded", ms, "Gemini Decision 2 fallback (không trả xác suất cho trận này)", iso_now())
             if not has_llm and llm_configured:
                 if llm_attempted is False or bool(llm_skipped_reason):
                     skip_labels = {
@@ -273,6 +304,29 @@ async def run_engine_predictions(
                 "warnings": getattr(report, "warnings", []) or [],
                 "llm_attempted": llm_attempted,
                 "llm_skipped_reason": llm_skipped_reason,
+                "decision_available": (
+                    report.get("decision_available")
+                    if isinstance(report, dict)
+                    else getattr(report, "decision_available", None)
+                ),
+                "decision_model": str(
+                    (report.get("decision_model") if isinstance(report, dict) else getattr(report, "decision_model", "")) or ""
+                ),
+                "decision_reliability_confidence": (
+                    report.get("decision_reliability_confidence")
+                    if isinstance(report, dict)
+                    else getattr(report, "decision_reliability_confidence", None)
+                ),
+                "decision_market_confidences": (
+                    report.get("decision_market_confidences")
+                    if isinstance(report, dict)
+                    else getattr(report, "decision_market_confidences", None)
+                ) or {},
+                "decision_risk": (
+                    report.get("decision_risk")
+                    if isinstance(report, dict)
+                    else getattr(report, "decision_risk", None)
+                ),
             }
             return preds, extra, health
     except Exception as exc:
@@ -358,7 +412,7 @@ async def _probe_ai_provider(key: str, *, force_ai_ping: bool = False) -> Provid
         fallback_health = ProviderHealth(
             "healthy" if jev.is_configured else "unconfigured",
             0,
-            f"TypeSafe Jev ({jev.model})" if jev.is_configured else "Thiếu API key",
+            f"Gemini Decision 2 ({jev.model})" if jev.is_configured else "Thiếu GEMINI_API_KEY",
             now,
         )
     else:

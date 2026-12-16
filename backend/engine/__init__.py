@@ -1,4 +1,4 @@
-"""Hybrid Quantitative + TypeSafe Jev + LLM Pre-Match LoL Prediction & Bet Selection Engine."""
+"""Hybrid Quantitative + Gemini Decision 2 + LLM Pre-Match LoL Prediction & Bet Selection Engine."""
 from __future__ import annotations
 
 from typing import Any
@@ -52,6 +52,11 @@ def get_engine() -> PredictionEngine:
     if _DEFAULT_ENGINE is None:
         _DEFAULT_ENGINE = PredictionEngine()
     return _DEFAULT_ENGINE
+
+
+def reset_engine() -> None:
+    global _DEFAULT_ENGINE
+    _DEFAULT_ENGINE = None
 
 
 async def evaluate_match(
@@ -135,6 +140,7 @@ __all__ = [
     "project_series",
     "register_usage_sink",
     "reliability_label",
+    "reset_engine",
     "run_backtest",
     "run_walk_forward_backtest",
     "unregister_usage_sink",

@@ -1,4 +1,4 @@
-"""Token & USD cost tracking, pricing tables, and persistence sink hooks for LLM and TypeSafe Jev."""
+"""Token & USD cost tracking, pricing tables, and persistence sink hooks for LLM and Gemini Decision 2."""
 from __future__ import annotations
 
 from datetime import datetime, timezone
@@ -10,7 +10,9 @@ from pydantic import BaseModel, Field
 
 logger = logging.getLogger(__name__)
 
-# Official TypeSafe Jev pricing: $0.042 / 1M input tokens, $0.00 / 1M output tokens
+# Official Gemini Decision 2 list pricing: $0.10 / 1M input tokens, $0.00 / 1M output tokens
+GEMINI_DECISION_PRICING_PER_1M: tuple[float, float] = (0.10, 0.0)
+# Historical TypeSafe Jev pricing preserved for legacy log/cost attribution
 JEV_PRICING_PER_1M: tuple[float, float] = (0.042, 0.0)
 
 # OpenAI-compatible Codex / GPT-6.x / 5.6 model pricing per 1M (input_usd, output_usd)
@@ -48,7 +50,7 @@ LLM_MODEL_LABELS: dict[str, str] = {
 class AiUsageEvent(BaseModel):
     provider: Literal["llm", "jev"]
     model: str
-    call_type: Literal["match_eval", "healthcheck"]
+    call_type: Literal["match_eval", "healthcheck", "disambiguate"]
     match_id: str = ""
     input_tokens: int = 0
     output_tokens: int = 0
@@ -71,8 +73,12 @@ _MAX_IN_MEMORY = 200
 def get_model_pricing_per_1m(provider: str, model: str) -> tuple[float, float]:
     p = provider.strip().lower()
     m = (model or "").strip().lower()
-    if p == "jev" or m.startswith("jev"):
+    if m.startswith("gemini-decision"):
+        return GEMINI_DECISION_PRICING_PER_1M
+    if m.startswith("jev"):
         return JEV_PRICING_PER_1M
+    if p == "jev":
+        return GEMINI_DECISION_PRICING_PER_1M
     if m in LLM_MODEL_PRICING_PER_1M:
         return LLM_MODEL_PRICING_PER_1M[m]
     if "astra" in m:
@@ -99,11 +105,14 @@ def estimate_usage_cost(
         return round(float(api_cost_usd), 8), "api"
     in_rate, out_rate = get_model_pricing_per_1m(provider, model)
     in_tok = max(0, int(input_tokens))
-    cached_tok = min(in_tok, max(0, int(cached_input_tokens)))
-    uncached_tok = in_tok - cached_tok
     out_tok = max(0, int(output_tokens))
-    # Cached prompt tokens billed at 25% of standard input rate on Codex/OpenAI endpoints
-    in_cost = (uncached_tok * in_rate + cached_tok * (in_rate * 0.25)) / 1_000_000.0
+    if provider.strip().lower() == "jev":
+        in_cost = (in_tok * in_rate) / 1_000_000.0
+    else:
+        cached_tok = min(in_tok, max(0, int(cached_input_tokens)))
+        uncached_tok = in_tok - cached_tok
+        # Cached prompt tokens billed at 25% of standard input rate on Codex/OpenAI endpoints
+        in_cost = (uncached_tok * in_rate + cached_tok * (in_rate * 0.25)) / 1_000_000.0
     out_cost = (out_tok * out_rate) / 1_000_000.0
     return round(in_cost + out_cost, 8), "estimated"
 

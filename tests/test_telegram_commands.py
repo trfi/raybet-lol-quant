@@ -208,7 +208,7 @@ async def test_help_status_signals_matches_and_health(tg_cmd_env):
     health_reply = await poller.handle_command_update(_upd("/health"))
     assert health_reply is not None
     assert "Raybet" in health_reply
-    assert "TypeSafe Jev" in health_reply
+    assert "Gemini Decision 2" in health_reply
     assert "Proxy:" in health_reply
 
 

@@ -548,7 +548,7 @@ class TelegramCommandPoller:
         cfg = store.settings
         providers = get_event_bus().state.providers
         icon_map = {"healthy": "✅", "degraded": "⚠️", "offline": "❌", "unconfigured": "⚪"}
-        label_map = [("raybet", "Raybet"), ("lol_stats", "LoL Stats"), ("jev", "TypeSafe Jev"), ("llm", "LLM")]
+        label_map = [("raybet", "Raybet"), ("lol_stats", "LoL Stats"), ("jev", "Gemini Decision 2"), ("llm", "LLM")]
 
         lines = ["🩺 <b>[SỨC KHỎE NGUỒN DỮ LIỆU &amp; PROXY]</b>"]
         for key, label in label_map:
