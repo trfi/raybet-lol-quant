@@ -70,7 +70,10 @@ class PredictionEngine:
         self.llm = llm_client or LlmClient()
 
     async def check_health(self, force_ai_ping: bool = False) -> dict[str, ProviderHealthResult]:
-        return {"jev": await self.jev.check_health(force_ping=force_ai_ping), "llm": await self.llm.check_health()}
+        return {
+            "jev": await self.jev.check_health(force_ping=force_ai_ping),
+            "llm": await self.llm.check_health(force_ping=force_ai_ping),
+        }
 
     async def analyze_match_report(
         self, raw_match: Any, raw_ctx: Any = None, *,

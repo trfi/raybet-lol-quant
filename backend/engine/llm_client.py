@@ -93,7 +93,8 @@ class LlmClient:
             attempts.append((self.fallback_base_url, self.fallback_api_key, self.fallback_model, True))
         return attempts
 
-    async def check_health(self) -> ProviderHealthResult:
+    async def check_health(self, force_ping: bool = False) -> ProviderHealthResult:
+        _ = force_ping
         if not self.is_configured:
             return ProviderHealthResult(provider="llm", status="unconfigured", latency_ms=0, message="Missing LLM credentials")
         active = self.model

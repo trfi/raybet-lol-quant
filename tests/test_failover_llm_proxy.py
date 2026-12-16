@@ -750,7 +750,7 @@ async def test_llm_check_health_primary_and_fallback_matrix(
         return real_async_client(*args, **kwargs)
 
     monkeypatch.setattr(llm_client_mod.httpx, "AsyncClient", _patched_client)
-    res = await client.check_health()
+    res = await client.check_health(force_ping=True)
     assert res.status == expected_status
     assert expected_substr in res.message
 
@@ -1031,3 +1031,36 @@ def test_api_check_single_provider_individually(tmp_path: Path, monkeypatch: pyt
         assert called_providers == ["llm", "raybet"]
 
     asyncio.run(close_db())
+
+
+@pytest.mark.asyncio
+async def test_probe_ai_provider_llm_accepts_force_ping(monkeypatch: pytest.MonkeyPatch):
+    from backend.scheduler.adapters import check_single_provider_health
+
+    client = LlmClient(
+        base_url="https://primary.example.invalid/v1",
+        api_key="sk-test-primary",
+        model="gpt-6.2-astra",
+        fallback_base_url="",
+        fallback_api_key="",
+    )
+
+    class _DummyEngine:
+        llm = client
+
+    real_async_client = httpx.AsyncClient
+
+    def _patched_client(*args: Any, **kwargs: Any):
+        kwargs.pop("proxy", None)
+        kwargs["transport"] = httpx.MockTransport(
+            lambda _req: httpx.Response(200, json={"data": [{"id": "gpt-6.2-astra"}]})
+        )
+        return real_async_client(*args, **kwargs)
+
+    monkeypatch.setattr(llm_client_mod.httpx, "AsyncClient", _patched_client)
+    monkeypatch.setattr("backend.engine.get_engine", lambda: _DummyEngine())
+
+    acct, health = await check_single_provider_health("llm", force_ai_ping=True)
+    assert acct is None
+    assert health.status == "healthy"
+    assert "gpt-6.2-astra" in health.message
