@@ -9,6 +9,7 @@ from fastapi.responses import Response
 
 from backend.app.schemas import (
     BacktestRunRequest,
+    BetBulkDeleteRequest,
     BetPlaceRequest,
     BetPreviewRequest,
     BetSettleRequest,
@@ -16,7 +17,7 @@ from backend.app.schemas import (
 from backend.app.serializers import serialize_bet
 from backend.app.services.backtest_service import get_latest_backtest, run_backtest_job
 from backend.app.services.bet_service import place_bet, preview_bet
-from backend.app.services.ledger_service import export_bets_csv, get_bet_ledger
+from backend.app.services.ledger_service import delete_bets_bulk, export_bets_csv, get_bet_ledger
 from backend.db.engine import get_session
 from backend.db.models import BetLedgerRecord
 from backend.db.repository import stamp_closing_lines_for_match
@@ -57,6 +58,12 @@ async def get_bets_export_csv(
         media_type="text/csv; charset=utf-8",
         headers={"Content-Disposition": 'attachment; filename="raybet_bets.csv"'},
     )
+
+
+@router.post("/bets/bulk-delete")
+async def post_bets_bulk_delete(req: BetBulkDeleteRequest) -> dict[str, Any]:
+    async with get_session() as session:
+        return await delete_bets_bulk(session, req.bet_ids)
 
 
 @router.post("/bets/{bet_id}/cancel")

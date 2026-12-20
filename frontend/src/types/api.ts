@@ -956,6 +956,14 @@ export interface BetPlaceResponse {
   message: string;
 }
 
+export interface BetBulkDeleteResponse {
+  ok: boolean;
+  deleted_count: number;
+  deleted_bet_ids: string[];
+  deleted_decisions_count: number;
+  not_found_ids: string[];
+}
+
 export interface BetLedgerItem {
   bet_id: string;
   raybet_order_id: string | null;

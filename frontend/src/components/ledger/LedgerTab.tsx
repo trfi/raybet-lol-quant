@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { api } from '../../api/client';
 import type { BacktestMode, BacktestResponse, BetLedgerItem, BetLedgerResponse } from '../../types/api';
 import { formatClv, formatK, formatOdds, formatPct, formatSignedK, formatSignedPct, signedTextClass } from '../../utils/format';
@@ -9,7 +9,7 @@ import { Stat } from '../ui/Stat';
 import { StateView } from '../ui/StateView';
 import { LedgerSkeleton } from './LedgerSkeleton';
 import { BacktestTierTable } from './BacktestTierTable';
-import { BetHistoryTable } from './BetHistoryTable';
+import { BetHistoryTable, canDeleteBet, isPendingBet } from './BetHistoryTable';
 import { LedgerBreakdownPanel } from './LedgerBreakdownPanel';
 import { LedgerCharts } from './LedgerCharts';
 
@@ -35,10 +35,17 @@ export function LedgerTab({ refreshTick, onBetMutated }: LedgerTabProps) {
   const [exportingCsv, setExportingCsv] = useState(false);
   const [busyBetId, setBusyBetId] = useState<string | null>(null);
   const [cancelTarget, setCancelTarget] = useState<BetLedgerItem | null>(null);
+  const [selectMode, setSelectMode] = useState(false);
+  const [selectedIds, setSelectedIds] = useState<Set<string>>(() => new Set());
+  const [bulkDeleteOpen, setBulkDeleteOpen] = useState(false);
+  const [deletingBulk, setDeletingBulk] = useState(false);
   const [notice, setNotice] = useState<Notice>(null);
 
   const handleModeChange = (nextMode: ModeFilter) => {
     modeInitializedRef.current = true;
+    setSelectMode(false);
+    setSelectedIds(new Set());
+    setBulkDeleteOpen(false);
     setModeFilter(nextMode);
   };
 
@@ -138,6 +145,83 @@ export function LedgerTab({ refreshTick, onBetMutated }: LedgerTabProps) {
     modeFilter === 'all' &&
     (ledger?.mode_counts ? ledger.mode_counts.live > 0 && ledger.mode_counts.dry_run > 0 : false);
 
+  const deletableItems = useMemo(
+    () => (ledger?.items ?? []).filter((b) => canDeleteBet(b)),
+    [ledger],
+  );
+
+  const selectedBets = useMemo(
+    () => deletableItems.filter((b) => selectedIds.has(b.bet_id)),
+    [deletableItems, selectedIds],
+  );
+
+  const allDeletableSelected =
+    deletableItems.length > 0 && selectedBets.length === deletableItems.length;
+
+  const toggleSelectMode = () => {
+    setSelectMode((prev) => {
+      if (prev) {
+        setSelectedIds(new Set());
+        setBulkDeleteOpen(false);
+      }
+      return !prev;
+    });
+  };
+
+  const toggleBetSelection = (betId: string) => {
+    setSelectedIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(betId)) {
+        next.delete(betId);
+      } else {
+        next.add(betId);
+      }
+      return next;
+    });
+  };
+
+  const toggleSelectAll = () => {
+    if (allDeletableSelected) {
+      setSelectedIds(new Set());
+    } else {
+      setSelectedIds(new Set(deletableItems.map((b) => b.bet_id)));
+    }
+  };
+
+  const confirmBulkDelete = async () => {
+    const ids = selectedBets.map((b) => b.bet_id);
+    if (ids.length === 0) return;
+    setDeletingBulk(true);
+    setNotice(null);
+    try {
+      const res = await api.deleteBetsBulk(ids);
+      setBulkDeleteOpen(false);
+      setSelectMode(false);
+      setSelectedIds(new Set());
+      const decNote =
+        res.deleted_decisions_count > 0
+          ? ` và ${res.deleted_decisions_count} log Auto-Bet liên quan`
+          : '';
+      setNotice({
+        text: `Đã xóa ${res.deleted_count} lệnh khỏi sổ lệnh${decNote}.`,
+        error: false,
+      });
+      await loadData();
+      onBetMutated?.();
+    } catch (err) {
+      setBulkDeleteOpen(false);
+      setNotice({ text: errText(err, 'Không xóa được các lệnh đã chọn'), error: true });
+    } finally {
+      setDeletingBulk(false);
+    }
+  };
+
+  const selectedLiveCount = selectedBets.filter((b) => b.mode === 'live').length;
+  const selectedDryCount = selectedBets.length - selectedLiveCount;
+  const selectedPendingCount = selectedBets.filter((b) => isPendingBet(b)).length;
+  const selectedTotalStakeK = selectedBets.reduce((acc, b) => acc + b.stake_k, 0);
+  const selectedTotalProfitK = selectedBets.reduce((acc, b) => acc + b.profit_k, 0);
+
   return (
     <div className="grid grid-cols-1 gap-5">
       <header className="flex flex-wrap items-end justify-between gap-4">
@@ -205,15 +289,73 @@ export function LedgerTab({ refreshTick, onBetMutated }: LedgerTabProps) {
           <LedgerCharts ledger={ledger} backtest={backtest} />
 
           <section aria-labelledby="history-h" aria-busy={loading}>
-            <h2 id="history-h" className="m-0 mb-3 font-display text-xl font-bold">
-              Lịch sử đơn <span className="num text-muted">({ledger.items.length})</span>
-            </h2>
+            <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+              <h2 id="history-h" className="m-0 font-display text-xl font-bold">
+                Lịch sử đơn <span className="num text-muted">({ledger.items.length})</span>
+              </h2>
+              {deletableItems.length > 0 && !selectMode && (
+                <Button variant="outline" size="sm" onClick={toggleSelectMode}>
+                  Chọn xóa
+                </Button>
+              )}
+            </div>
+            {selectMode && ledger.items.length > 0 && (
+              <div
+                role="region"
+                aria-label="Thanh chọn xóa hàng loạt"
+                className="mb-2 flex flex-wrap items-center justify-between gap-3 border border-line-2 bg-raise px-4 py-2.5"
+              >
+                <div className="flex flex-wrap items-center gap-4">
+                  <label className="inline-flex min-h-9 cursor-pointer items-center gap-2.5 text-[13.5px] font-semibold text-fg max-md:min-h-11">
+                    <input
+                      type="checkbox"
+                      checked={allDeletableSelected}
+                      disabled={deletableItems.length === 0}
+                      onChange={toggleSelectAll}
+                      className="h-4 w-4 accent-cobalt"
+                    />
+                    <span>
+                      Chọn tất cả <span className="num text-muted">({deletableItems.length})</span>
+                    </span>
+                  </label>
+                  <span className="num text-[13px] text-muted">
+                    Đã chọn <b className="text-fg">{selectedBets.length}</b> lệnh
+                    {ledger.items.length > deletableItems.length && (
+                      <span className="ml-2 text-dim">
+                        ({ledger.items.length - deletableItems.length} lệnh LIVE đang chờ bị khóa)
+                      </span>
+                    )}
+                  </span>
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <Button variant="ghost" size="sm" disabled={deletingBulk} onClick={toggleSelectMode}>
+                    Hủy chọn
+                  </Button>
+                  <Button
+                    variant="danger"
+                    size="sm"
+                    disabled={selectedBets.length === 0 || deletingBulk}
+                    onClick={() => setBulkDeleteOpen(true)}
+                  >
+                    {deletingBulk ? 'Đang xóa...' : `Xóa ${selectedBets.length} lệnh`}
+                  </Button>
+                </div>
+              </div>
+            )}
             {ledger.items.length === 0 ? (
               <p className="m-0 bg-panel p-5 text-[13.5px] text-muted">
                 Chưa có đơn nào. Mở một signal và đặt đơn Dry-Run để bắt đầu ghi sổ.
               </p>
             ) : (
-              <BetHistoryTable items={ledger.items} busyBetId={busyBetId} onCancelBet={setCancelTarget} onSettleBet={settleBet} />
+              <BetHistoryTable
+                items={ledger.items}
+                busyBetId={busyBetId}
+                selectMode={selectMode}
+                selectedIds={selectedIds}
+                onToggleSelect={toggleBetSelection}
+                onCancelBet={setCancelTarget}
+                onSettleBet={settleBet}
+              />
             )}
           </section>
 
@@ -266,6 +408,61 @@ export function LedgerTab({ refreshTick, onBetMutated }: LedgerTabProps) {
             {cancelTarget.match_label}: {cancelTarget.selection_name_vi}, {formatK(cancelTarget.stake_k)} @ {formatOdds(cancelTarget.executed_odds)}. Đơn sẽ chuyển sang trạng thái Đã hủy và không khôi phục được.
           </p>
         )}
+      </Modal>
+
+      <Modal
+        open={bulkDeleteOpen && selectedBets.length > 0}
+        title={`Xóa ${selectedBets.length} lệnh đã chọn?`}
+        onClose={() => {
+          if (!deletingBulk) setBulkDeleteOpen(false);
+        }}
+        footer={
+          <>
+            <Button disabled={deletingBulk} onClick={() => setBulkDeleteOpen(false)}>
+              Giữ lại
+            </Button>
+            <Button variant="danger" disabled={deletingBulk} onClick={() => void confirmBulkDelete()}>
+              {deletingBulk ? 'Đang xóa...' : 'Xóa vĩnh viễn'}
+            </Button>
+          </>
+        }
+      >
+        <div className="grid gap-3 text-[14px]">
+          <p className="num m-0">
+            Sắp xóa{' '}
+            <b>
+              {[
+                selectedDryCount > 0 ? `${selectedDryCount} lệnh Dry-Run` : null,
+                selectedLiveCount > 0 ? `${selectedLiveCount} lệnh LIVE` : null,
+              ]
+                .filter(Boolean)
+                .join(' và ')}
+            </b>
+            {' · '}Tổng stake <b className="text-fg">{formatK(selectedTotalStakeK)}</b>
+            {selectedTotalProfitK !== 0 && (
+              <>
+                {' · '}Lãi/lỗ{' '}
+                <b className={signedTextClass(selectedTotalProfitK)}>
+                  {formatSignedK(selectedTotalProfitK, 1)}
+                </b>
+              </>
+            )}
+            .
+          </p>
+          <p className="m-0 text-[13.5px] text-muted">
+            Thao tác không thể hoàn tác. Lãi ròng, ROI, CLV, biểu đồ và log đặt lệnh Auto-Bet tương ứng sẽ được cập nhật.
+          </p>
+          {selectedPendingCount > 0 && (
+            <p className="m-0 text-[13.5px] text-muted">
+              Có {selectedPendingCount} lệnh Dry-Run đang chờ kết quả: sau khi xóa sẽ ngừng theo dõi settlement, và Auto-Bet có thể đặt lại kèo này nếu trận chưa bắt đầu.
+            </p>
+          )}
+          {selectedLiveCount > 0 && (
+            <p className="m-0 border border-live/40 bg-live-deep px-3 py-2 text-[13px] text-live-text">
+              Lệnh LIVE chỉ bị xóa khỏi sổ nội bộ, không hủy vé hay hoàn tiền trên Raybet.
+            </p>
+          )}
+        </div>
       </Modal>
     </div>
   );

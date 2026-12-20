@@ -7,11 +7,12 @@ from collections import defaultdict
 from datetime import datetime, timedelta, timezone
 from typing import Any, Callable
 
-from sqlalchemy import func, select
+from fastapi import HTTPException
+from sqlalchemy import delete, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.app.serializers import serialize_bet
-from backend.db.models import BetLedgerRecord
+from backend.db.models import AutoBetDecisionRecord, BetLedgerRecord
 from backend.db.repository import list_bets
 
 VN_TZ = timezone(timedelta(hours=7))
@@ -269,3 +270,83 @@ async def export_bets_csv(
             r.raybet_order_id or "",
         ])
     return buf.getvalue()
+
+
+def _is_pending_live_bet(rec: BetLedgerRecord) -> bool:
+    mode = (rec.mode or "").strip().lower()
+    status = (rec.status or "").strip().lower()
+    return mode == "live" and status in {"pending", "placed_dry_run"}
+
+
+async def delete_bets_bulk(session: AsyncSession, bet_ids: list[str]) -> dict[str, Any]:
+    """Hard-delete selected bets and cascade-delete matching Auto-Bet placed logs."""
+    clean_ids: list[str] = []
+    seen: set[str] = set()
+    for raw in bet_ids:
+        bid = str(raw or "").strip()
+        if bid and bid not in seen:
+            seen.add(bid)
+            clean_ids.append(bid)
+    if not clean_ids:
+        raise HTTPException(status_code=400, detail="Vui lòng chọn ít nhất một đơn cược để xóa.")
+
+    stmt = select(BetLedgerRecord).where(BetLedgerRecord.bet_id.in_(clean_ids))
+    records = list((await session.execute(stmt)).scalars().all())
+    if not records:
+        raise HTTPException(status_code=404, detail="Không tìm thấy đơn cược nào để xóa.")
+
+    blocked_live = [r.bet_id for r in records if _is_pending_live_bet(r)]
+    if blocked_live:
+        raise HTTPException(
+            status_code=400,
+            detail="Không thể xóa đơn LIVE đang chờ kết quả. Chỉ hỗ trợ xóa đơn LIVE đã chốt hoặc đơn Dry-Run.",
+        )
+
+    rec_by_id = {r.bet_id: r for r in records}
+    deleted_ids = [bid for bid in clean_ids if bid in rec_by_id]
+    not_found_ids = [bid for bid in clean_ids if bid not in rec_by_id]
+    deleted_id_set = set(deleted_ids)
+
+    match_ids = {r.match_id for r in records if r.match_id}
+    decision_ids_to_delete: list[int] = []
+    if match_ids:
+        dec_stmt = select(AutoBetDecisionRecord).where(
+            AutoBetDecisionRecord.outcome == "placed",
+            AutoBetDecisionRecord.match_id.in_(match_ids),
+        )
+        placed_decisions = list((await session.execute(dec_stmt)).scalars().all())
+        tokens = tuple(f"({bid})" for bid in deleted_ids)
+        auto_bet_keys: set[tuple[str, str, str]] = {
+            (r.match_id, str(r.selection_id or "").strip(), (r.mode or "dry_run").strip().lower())
+            for r in records
+            if (r.source or "").strip().lower() == "auto_bet" and r.selection_id
+        }
+        for dec in placed_decisions:
+            reason = str(dec.reason_vi or "")
+            if any(tok in reason for tok in tokens):
+                decision_ids_to_delete.append(dec.id)
+                continue
+            if "(" not in reason:
+                key = (dec.match_id, str(dec.selection_id or "").strip(), (dec.mode or "dry_run").strip().lower())
+                if key in auto_bet_keys:
+                    decision_ids_to_delete.append(dec.id)
+
+    if decision_ids_to_delete:
+        await session.execute(
+            delete(AutoBetDecisionRecord).where(AutoBetDecisionRecord.id.in_(decision_ids_to_delete))
+        )
+
+    await session.execute(delete(BetLedgerRecord).where(BetLedgerRecord.bet_id.in_(deleted_ids)))
+    await session.flush()
+
+    from backend.autobet.engine import get_autobet_engine
+
+    get_autobet_engine().prune_placed_decisions(deleted_id_set)
+
+    return {
+        "ok": True,
+        "deleted_count": len(deleted_ids),
+        "deleted_bet_ids": deleted_ids,
+        "deleted_decisions_count": len(decision_ids_to_delete),
+        "not_found_ids": not_found_ids,
+    }

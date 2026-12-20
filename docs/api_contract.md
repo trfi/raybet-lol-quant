@@ -288,6 +288,7 @@ Fetches latest score, per-map scores, match status (`finished` / `cancelled` / `
 - POST /api/bets/place: Request `{ match_id, market_id, selection_id, signal_id, stake_k, expected_odds, max_odds_drift_pct, mode: "dry_run" | "live", dry_run: boolean, confirm_live: boolean }` -> Response (`200`) `{ bet_id, raybet_order_id, mode, status, match_label, round_label, market_name_vi, selection_name_vi, stake_k, executed_odds, potential_payout_k, win_prob_at_bet, ev_pct_at_bet, placed_at, message }`. Errors: `403` (live locked / unconfirmed), `409` (odds drift > tolerance or suspended), `400` (stake out of bounds / insufficient balance).
 - POST /api/bets/{bet_id}/cancel: Cancels `pending` Dry-Run bets (`400` on live or non-pending; `404` if missing), returning updated `BetLedgerItem`.
 - POST /api/bets/{bet_id}/settle: Request `{ "status": "won" | "lost" | "void" }` settles a `pending` Dry-Run bet and returns updated `BetLedgerItem` (`400` if live or not pending).
+- POST /api/bets/bulk-delete: Request `{ "bet_ids": string[] }` (1-500 IDs) hard-deletes selected Dry-Run bets (any status) and settled/non-pending LIVE bets, cascading deletion of matching `outcome="placed"` rows in `auto_bet_decisions` and pruning the Auto-Bet in-memory decision cache. Atomically rejects with `400` if any requested bet is a `pending` LIVE bet (`404` if none exist). Response `{ ok, deleted_count, deleted_bet_ids, deleted_decisions_count, not_found_ids }`.
 
 ---
 

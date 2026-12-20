@@ -1730,3 +1730,171 @@ async def test_autobet_decisions_dedup_skipped_blocked_and_cap_3000(api_client: 
     assert cap_first["items"][0]["selection_label"] == "R1 • Cap #59"
     cap_last = (await api_client.get("/api/autobet/decisions", params={"page": 2, "page_size": 25})).json()
     assert cap_last["items"][-1]["selection_label"] == "R1 • Cap #10"
+
+
+@pytest.mark.asyncio
+async def test_bulk_delete_bets_safety_and_cascade(api_client: AsyncClient) -> None:
+    from sqlalchemy import select
+    from backend.db.models import AutoBetDecisionRecord, BetLedgerRecord
+
+    now = datetime.now(timezone.utc)
+    async with get_session() as session:
+        session.add_all(
+            [
+                BetLedgerRecord(
+                    bet_id="bet_dry_pending",
+                    match_id="m_del_1",
+                    market_id="mkt_1",
+                    selection_id="sel_1",
+                    match_label="T1 vs GEN",
+                    source="auto_bet",
+                    mode="dry_run",
+                    stake_k=50.0,
+                    expected_odds=1.8,
+                    executed_odds=1.8,
+                    potential_payout_k=90.0,
+                    status="pending",
+                    profit_k=0.0,
+                    placed_at=now,
+                ),
+                BetLedgerRecord(
+                    bet_id="bet_dry_won",
+                    match_id="m_del_1",
+                    market_id="mkt_2",
+                    selection_id="sel_2",
+                    match_label="T1 vs GEN",
+                    source="manual",
+                    mode="dry_run",
+                    stake_k=100.0,
+                    expected_odds=2.0,
+                    executed_odds=2.0,
+                    potential_payout_k=200.0,
+                    status="won",
+                    profit_k=100.0,
+                    placed_at=now,
+                    settled_at=now,
+                ),
+                BetLedgerRecord(
+                    bet_id="bet_live_lost",
+                    match_id="m_del_2",
+                    market_id="mkt_3",
+                    selection_id="sel_3",
+                    match_label="HLE vs DK",
+                    source="auto_bet",
+                    mode="live",
+                    stake_k=60.0,
+                    expected_odds=1.9,
+                    executed_odds=1.9,
+                    potential_payout_k=114.0,
+                    status="lost",
+                    profit_k=-60.0,
+                    placed_at=now,
+                    settled_at=now,
+                ),
+                BetLedgerRecord(
+                    bet_id="bet_live_pending",
+                    match_id="m_del_2",
+                    market_id="mkt_4",
+                    selection_id="sel_4",
+                    match_label="HLE vs DK",
+                    source="auto_bet",
+                    mode="live",
+                    stake_k=40.0,
+                    expected_odds=1.85,
+                    executed_odds=1.85,
+                    potential_payout_k=74.0,
+                    status="pending",
+                    profit_k=0.0,
+                    placed_at=now,
+                ),
+                AutoBetDecisionRecord(
+                    timestamp=now,
+                    match_id="m_del_1",
+                    market_id="mkt_1",
+                    selection_id="sel_1",
+                    match_name="T1 vs GEN",
+                    selection_label="R1 • <27.5",
+                    mode="dry_run",
+                    outcome="placed",
+                    reason_code="placed",
+                    reason_vi="Auto-Bet thành công (bet_dry_pending)",
+                ),
+                AutoBetDecisionRecord(
+                    timestamp=now,
+                    match_id="m_del_2",
+                    market_id="mkt_3",
+                    selection_id="sel_3",
+                    match_name="HLE vs DK",
+                    selection_label="Toàn trận • HLE",
+                    mode="live",
+                    outcome="placed",
+                    reason_code="placed",
+                    reason_vi="Auto-Bet thành công (bet_live_lost)",
+                ),
+                AutoBetDecisionRecord(
+                    timestamp=now,
+                    match_id="m_del_2",
+                    market_id="mkt_4",
+                    selection_id="sel_4",
+                    match_name="HLE vs DK",
+                    selection_label="Toàn trận • DK",
+                    mode="live",
+                    outcome="placed",
+                    reason_code="placed",
+                    reason_vi="Auto-Bet thành công (bet_live_pending)",
+                ),
+                AutoBetDecisionRecord(
+                    timestamp=now,
+                    match_id="m_del_1",
+                    market_id="mkt_1",
+                    selection_id="sel_1",
+                    match_name="T1 vs GEN",
+                    selection_label="R1 • <27.5",
+                    mode="dry_run",
+                    outcome="skipped",
+                    reason_code="low_ev",
+                    reason_vi="EV thấp",
+                ),
+            ]
+        )
+
+    # Rejects batch containing a pending LIVE bet atomically
+    blocked = await api_client.post(
+        "/api/bets/bulk-delete",
+        json={"bet_ids": ["bet_dry_pending", "bet_live_pending"]},
+    )
+    assert blocked.status_code == 400
+    assert "LIVE" in blocked.json()["detail"]
+
+    ledger_after_blocked = (await api_client.get("/api/bets", params={"mode": "all"})).json()
+    assert ledger_after_blocked["summary"]["total_bets"] == 4
+
+    # Deletes Dry-Run (pending + won) and settled LIVE bet, cascading Auto-Bet placed logs
+    res = await api_client.post(
+        "/api/bets/bulk-delete",
+        json={"bet_ids": ["bet_dry_pending", "bet_dry_won", "bet_live_lost", "bet_missing"]},
+    )
+    assert res.status_code == 200
+    body = res.json()
+    assert body["ok"] is True
+    assert body["deleted_count"] == 3
+    assert body["deleted_bet_ids"] == ["bet_dry_pending", "bet_dry_won", "bet_live_lost"]
+    assert body["deleted_decisions_count"] == 2
+    assert body["not_found_ids"] == ["bet_missing"]
+
+    ledger_after = (await api_client.get("/api/bets", params={"mode": "all"})).json()
+    assert ledger_after["summary"]["total_bets"] == 1
+    assert ledger_after["items"][0]["bet_id"] == "bet_live_pending"
+
+    async with get_session() as session:
+        remaining_decs = list((await session.execute(select(AutoBetDecisionRecord))).scalars().all())
+        assert len(remaining_decs) == 2
+        outcomes = sorted((d.outcome, d.reason_vi) for d in remaining_decs)
+        assert outcomes == [
+            ("placed", "Auto-Bet thành công (bet_live_pending)"),
+            ("skipped", "EV thấp"),
+        ]
+
+    # Unknown IDs return 404
+    missing = await api_client.post("/api/bets/bulk-delete", json={"bet_ids": ["does_not_exist"]})
+    assert missing.status_code == 404

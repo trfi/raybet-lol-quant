@@ -8,6 +8,7 @@ import type {
   AutoBetStatusResponse,
   BacktestMode,
   BacktestResponse,
+  BetBulkDeleteResponse,
   BetLedgerItem,
   BetLedgerResponse,
   BetPlaceRequest,
@@ -435,6 +436,12 @@ export const api = {
     requestJson<BetLedgerItem>(`/api/bets/${encodeURIComponent(betId)}/settle`, {
       method: 'POST',
       body: JSON.stringify({ status }),
+    }),
+
+  deleteBetsBulk: (betIds: string[]) =>
+    requestJson<BetBulkDeleteResponse>('/api/bets/bulk-delete', {
+      method: 'POST',
+      body: JSON.stringify({ bet_ids: betIds }),
     }),
 
   getBetLedger: (mode: 'all' | 'dry_run' | 'live' = 'all', status = 'all') =>

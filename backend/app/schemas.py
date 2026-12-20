@@ -123,6 +123,10 @@ class BetSettleRequest(BaseModel):
     status: Literal["won", "lost", "void"]
 
 
+class BetBulkDeleteRequest(BaseModel):
+    bet_ids: list[str] = Field(min_length=1, max_length=500)
+
+
 class BacktestRunRequest(BaseModel):
     mode: Literal["walk_forward", "replay"] = "walk_forward"
     bet_mode: Literal["all", "live", "dry_run"] = "all"

@@ -177,6 +177,24 @@ class AutoBetEngine:
             pass
         return list(self._recent_decisions)
 
+    def prune_placed_decisions(self, bet_ids: set[str]) -> None:
+        if not bet_ids or not self._recent_decisions:
+            return
+        tokens = tuple(f"({bid})" for bid in bet_ids if bid)
+        if not tokens:
+            return
+        self._recent_decisions = deque(
+            (
+                d
+                for d in self._recent_decisions
+                if not (
+                    str(d.get("outcome") or "").lower() == "placed"
+                    and any(tok in str(d.get("reason_vi") or "") for tok in tokens)
+                )
+            ),
+            maxlen=RECENT_DECISIONS_LIMIT,
+        )
+
     async def get_decisions_page(
         self,
         *,
