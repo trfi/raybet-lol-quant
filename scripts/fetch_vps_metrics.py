@@ -86,7 +86,11 @@ def _safe_get(client: httpx.Client, path: str, headers: dict[str, str]) -> dict[
         return {"_error": f"{type(exc).__name__}"}
 
 
-def _pick_sample_match_ids(match_items: list[dict[str, Any]], diag: dict[str, Any]) -> list[str]:
+def _pick_sample_match_ids(
+    match_items: list[dict[str, Any]],
+    diag: dict[str, Any],
+    bets_items: list[dict[str, Any]] | None = None,
+) -> list[str]:
     priority_ids: list[str] = []
     wire = ((diag.get("raybet_schema_discovery") or {}).get("exotic_and_outright_wire_samples") or [])
     cold = ((diag.get("active_meta_radar") or {}).get("cold_start_matches") or [])
@@ -94,13 +98,52 @@ def _pick_sample_match_ids(match_items: list[dict[str, Any]], diag: dict[str, An
         mid = str((item or {}).get("match_id") or "")
         if mid and mid not in priority_ids:
             priority_ids.append(mid)
-    for m in match_items:
+
+    def _ts(raw: str | None) -> float:
+        dt = _parse_iso(raw)
+        return dt.timestamp() if dt is not None else 0.0
+
+    def _is_active(m: dict[str, Any]) -> bool:
+        return str(m.get("status") or "").strip().lower() in {"pre_match", "live", "started"}
+
+    def _needs_meta_focus(m: dict[str, Any]) -> bool:
+        return str(m.get("bo_format") or "").upper() == "OUTRIGHT" or bool(m.get("is_low_data_warning")) or not m.get("tournament_patch")
+
+    active_matches = [m for m in match_items if _is_active(m)]
+    active_matches.sort(
+        key=lambda m: (
+            0 if _needs_meta_focus(m) else 1,
+            _ts(m.get("start_time")) or float("inf"),
+            -int(m.get("signal_count") or 0),
+        )
+    )
+    for m in active_matches:
         mid = str(m.get("match_id") or "")
-        if not mid or mid in priority_ids:
-            continue
-        if str(m.get("bo_format") or "").upper() == "OUTRIGHT" or m.get("is_low_data_warning") or not m.get("tournament_patch"):
+        if mid and mid not in priority_ids:
             priority_ids.append(mid)
-    for m in sorted(match_items, key=lambda x: int(x.get("signal_count") or 0), reverse=True):
+
+    by_id = {str(m.get("match_id") or ""): m for m in match_items if m.get("match_id")}
+    recent_bet_matches: dict[str, float] = {}
+    for b in bets_items or []:
+        if str(b.get("status") or "").lower() == "cancelled":
+            continue
+        mid = str(b.get("match_id") or "")
+        if not mid or mid not in by_id:
+            continue
+        ts = _ts(b.get("placed_at") or b.get("settled_at"))
+        if ts >= recent_bet_matches.get(mid, -1.0):
+            recent_bet_matches[mid] = ts
+    for mid, _ in sorted(
+        recent_bet_matches.items(),
+        key=lambda kv: (kv[1], _ts(by_id[kv[0]].get("start_time"))),
+        reverse=True,
+    ):
+        if mid not in priority_ids:
+            priority_ids.append(mid)
+
+    rest = [m for m in match_items if not _is_active(m)]
+    rest.sort(key=lambda m: (_ts(m.get("start_time")), int(m.get("signal_count") or 0)), reverse=True)
+    for m in rest:
         mid = str(m.get("match_id") or "")
         if mid and mid not in priority_ids:
             priority_ids.append(mid)
@@ -178,14 +221,14 @@ def main() -> int:
         diag = _safe_get(client, "/api/diagnostics/daily-review?days=30", headers)
 
         match_items = matches.get("items") if isinstance(matches.get("items"), list) else []
+        all_items = bets_all.get("items") if isinstance(bets_all.get("items"), list) else []
         clean_diag = {} if diag.get("_error") else diag
         sampled_details = []
-        for mid in _pick_sample_match_ids(match_items, clean_diag):
+        for mid in _pick_sample_match_ids(match_items, clean_diag, bets_items=all_items):
             det = _safe_get(client, f"/api/matches/{mid}", headers)
             if not det.get("_error") and det.get("match"):
                 sampled_details.append(_extract_match_meta_sample(det))
 
-    all_items = bets_all.get("items") if isinstance(bets_all.get("items"), list) else []
     live_items = bets_live.get("items") if isinstance(bets_live.get("items"), list) else []
     dry_items = bets_dry.get("items") if isinstance(bets_dry.get("items"), list) else []
     decisions = autobet.get("recent_decisions") if isinstance(autobet.get("recent_decisions"), list) else []

@@ -12,13 +12,13 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from backend.db.models import BetLedgerRecord, MarketSnapshotRecord, MatchRecord, PredictionRecord
 from backend.db.repository import _as_utc
 from backend.providers.raybet.client import get_cached_i18n_vi
-from backend.providers.raybet.i18n_catalog import _PROP_MARKET_TYPES
+from backend.providers.raybet.i18n_catalog import _PROP_MARKET_TYPES, is_mapped_i18n_template
 
 _MAIN_EN = {"Winner", "Correct Map Score", "Match Handicap", "Total Maps"}
 _MAIN_TYPES = {"match_winner", "map_winner", "map_handicap", "exact_map_score", "total_maps_ou"}
-_OBJ_TYPES = {"game_duration_ou", "first_dragon", "total_dragons_ou", "dragon_soul", "dragon_handicap", "elder_dragon_prop", "first_baron", "total_barons_ou", "first_tower", "tower_handicap", "total_towers_ou", "first_inhibitor", "total_inhibitors_ou"}
+_OBJ_TYPES = {"game_duration_ou", "first_dragon", "total_dragons_ou", "dragon_soul", "dragon_handicap", "elder_dragon_prop", "first_herald", "first_baron", "total_barons_ou", "first_tower", "tower_handicap", "total_towers_ou", "first_inhibitor", "total_inhibitors_ou"}
 _CHAMP_PREFIXES = ("champion_", "most_picked", "most_banned", "unique_champions")
-_EXOTIC_TAGS = {"o.select", "o.mselect", "select", "mselect", "ab", "abn"}
+_EXOTIC_TAGS = {"o.select", "o.mselect", "moutright", "select", "mselect", "ab", "abn"}
 _NON_ACTIONABLE_UNMODELED_TYPES = (
     "kills_odd_even",
     "dragon_attribute_rng",
@@ -29,10 +29,23 @@ _NON_ACTIONABLE_UNMODELED_TYPES = (
     "atakhan_form_rng",
     "atakhan_location_rng",
     "atakhan_slain_time_prop",
+    "fastest_atakhan_map_prop",
     "elder_dragon_prop",
+    "elemental_dragon_prop",
+    "second_herald",
+    "first_herald_location_prop",
     "first_dragon_time_prop",
+    "first_tower_location_prop",
+    "first_tower_time_prop",
     "first_high_ground_tower_location_prop",
     "first_inhibitor_location_prop",
+    "first_scuttler_location_prop",
+    "inhibitor_respawn_prop",
+    "last_killed_role_prop",
+    "last_killed_role_baron_prop",
+    "group_winner_prop",
+    "summoner_spells_prop",
+    "role_champion_used_prop",
     "both_teams_first_2_towers",
     "both_teams_first_2_dragons",
     "both_teams_rift_herald",
@@ -40,13 +53,13 @@ _NON_ACTIONABLE_UNMODELED_TYPES = (
     "first_blood_assists_prop",
     "triple_kill_occur",
 )
-_SIDE_GATED_FIRST_OBJ_TYPES = ("first_dragon", "first_blood", "first_baron", "first_tower", "first_inhibitor")
+_SIDE_GATED_FIRST_OBJ_TYPES = ("first_dragon", "first_blood", "first_herald", "first_baron", "first_tower", "first_inhibitor")
 _BLUE_RED_SIDE_LABELS = ("Blue Side", "Red Side", "Bên xanh", "Bên đỏ", "Đội xanh", "Đội đỏ", "蓝方", "红方")
 _NON_LOL_I18N_RE = re.compile(
     r"(?:\b(?:hero|heroes|dire|radiant|safelane|safe lane|offlane|off lane|farm lane|clash lane|"
     r"primary attribute|strength|agility|intelligence|roshan|aegis|barracks|buyback|courier|"
-    r"tormentor|wisdom rune|aghanim|tyrant|overlord|tempest dragon|abyssal dragons?|dark dragons?|"
-    r"daytime|nighttime)\b|"
+    r"tormentor|wisdom rune|aghanim|tyrant|overlord|tempest dragon|storm dragon|abyssal dragons?|dark dragons?|"
+    r"within 5 minutes 30 seconds|daytime|nighttime)\b|"
     r"\bpos(?:ition)?\s*[1-5]\b|ban ngày|ban đêm|anh hùng|thuộc tính chính)",
     re.I,
 )
@@ -277,12 +290,11 @@ async def aggregate_raybet_schema_discovery(session: AsyncSession, scrub_fn: Cal
                     if ck not in seen_c:
                         seen_c.add(ck)
                         champs.append({"tournament_name": scrub_fn(m.tournament_name), "market_name_en": scrub_fn(en), "market_type": scrub_fn(mtype), "raw_name": scrub_fn(rn), "name_vi": scrub_fn(nv)})
-    mapped = {m.strip() for m in _PROP_MARKET_TYPES} | _MAIN_EN
     seen_i18n: set[str] = set()
     unmapped: list[dict[str, str]] = []
     for k, v in sorted(get_cached_i18n_vi().items(), key=lambda kv: kv[0].strip()):
         k_clean = k.strip()
-        if not k_clean or k_clean in seen_i18n or k_clean in mapped or not _is_lol_i18n_template(k_clean, v):
+        if not k_clean or k_clean in seen_i18n or k_clean in _MAIN_EN or is_mapped_i18n_template(k_clean) or not _is_lol_i18n_template(k_clean, v):
             continue
         seen_i18n.add(k_clean)
         unmapped.append({"en_key": scrub_fn(k_clean), "vi_value": scrub_fn(v)})

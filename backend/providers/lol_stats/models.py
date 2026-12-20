@@ -179,6 +179,7 @@ class TournamentMetaSnapshot(BaseModel):
     avg_total_dragons: float = 4.6
     avg_total_barons: float = 1.25
     avg_total_towers: float = 12.6
+    team_elo_ratings: dict[str, float] = Field(default_factory=dict)
 
 
 class ChampionPresenceEntry(BaseModel):

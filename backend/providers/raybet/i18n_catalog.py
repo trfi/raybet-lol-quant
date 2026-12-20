@@ -54,6 +54,24 @@ FALLBACK_VI_NAMES: dict[str, str] = {
     "2nd Elemental Dragon Attribute": "Thuộc tính rồng nguyên tố thứ 2 là",
     "3rd Elemental Dragon Attribute": "Thuộc tính rồng nguyên tố thứ 3 là",
     "First Dragon Slain Time (Minutes)": "Thời gian giết rồng đầu tiên (phút)",
+    "First dragon Slain time (minute)": "Thời gian giết rồng nguyên tố đầu tiên",
+    "Elemental Dragon": "Rồng nguyên tố",
+    "Kill the First Rift Herald": "Giết sứ giả khe nứt đầu tiên",
+    "Kill the Second Rift Herald": "Giết sứ giả khe nứt thứ 2",
+    "First Rift Herald Summoned Location": "Vị trí triệu hồi sứ giả khe nứt đầu tiên",
+    "First Tower Destroy Location": "Vị trí phá hủy trụ đầu tiên",
+    "First Tower Destroyed Location": "Vị trí phá hủy trụ đầu tiên",
+    "First Tower Destroyed Time (Minutes)": "Thời gian phá hủy trụ đầu tiên (phút)",
+    "First Tower Destroyed Within 13 Minutes": "Phá hủy trụ đầu tiên trước phút 13",
+    "First Tier 3 Tower Destroy Location": "Vị trí phá hủy trụ bậc 3 đầu tiên",
+    "First Voidborn Scuttler Spawn Location": "Vị trí xuất hiện Cua kì cục hư không đầu tiên",
+    "Inhibitor Respawn Occur": "Xuất hiện phục hồi nhà lính",
+    "Last Killed Champion Role": "Vị trí tướng bị giết cuối cùng",
+    "Last Killed Champion Role upon Slaying the First Baron": "Vị trí tướng bị giết cuối cùng khi giết Baron đầu tiên",
+    "Map With Fastest Atakhan Slain": "Bản đồ giết Atakhan nhanh nhất",
+    "Group Alpha Winner": "Đội thắng Nhóm Alpha",
+    "Group Omega Winner": "Đội thắng Nhóm Omega",
+    "Blue Side Support Role Brought Summoner Skills": "Vị trí hỗ trợ bên xanh mang phép bổ trợ",
     "Elder Dragon Spawned": "Rồng Ngàn Tuổi xuất hiện",
     "Elder Dragon To Be Slayed": "Rồng Ngàn Tuổi bị giết",
     "Drake to Be Stolen": "Rồng bị cướp",
@@ -128,6 +146,24 @@ _PROP_MARKET_TYPES: dict[str, str] = {
     "2nd Elemental Dragon Attribute": "dragon_attribute_rng",
     "3rd Elemental Dragon Attribute": "dragon_attribute_rng",
     "First Dragon Slain Time (Minutes)": "first_dragon_time_prop",
+    "First dragon Slain time (minute)": "first_dragon_time_prop",
+    "Elemental Dragon": "elemental_dragon_prop",
+    "Kill the First Rift Herald": "first_herald",
+    "Kill the Second Rift Herald": "second_herald",
+    "First Rift Herald Summoned Location": "first_herald_location_prop",
+    "First Tower Destroy Location": "first_tower_location_prop",
+    "First Tower Destroyed Location": "first_tower_location_prop",
+    "First Tower Destroyed Time (Minutes)": "first_tower_time_prop",
+    "First Tower Destroyed Within 13 Minutes": "first_tower_time_prop",
+    "First Tier 3 Tower Destroy Location": "first_high_ground_tower_location_prop",
+    "First Voidborn Scuttler Spawn Location": "first_scuttler_location_prop",
+    "Inhibitor Respawn Occur": "inhibitor_respawn_prop",
+    "Last Killed Champion Role": "last_killed_role_prop",
+    "Last Killed Champion Role upon Slaying the First Baron": "last_killed_role_baron_prop",
+    "Map With Fastest Atakhan Slain": "fastest_atakhan_map_prop",
+    "Group Alpha Winner": "group_winner_prop",
+    "Group Omega Winner": "group_winner_prop",
+    "Blue Side Support Role Brought Summoner Skills": "summoner_spells_prop",
     "Elder Dragon Spawned": "elder_dragon_prop",
     "Elder Dragon To Be Slayed": "elder_dragon_prop",
     "Drake to Be Stolen": "dragon_stolen_prop",
@@ -170,6 +206,14 @@ _PROP_MARKET_TYPES: dict[str, str] = {
     "Đội vô địch chung cuộc": "outright_winner",
 }
 _PROP_MARKET_TYPES_LOWER: dict[str, str] = {k.strip().lower(): v for k, v in _PROP_MARKET_TYPES.items()}
+_ROLE_CHAMP_USED_RE = re.compile(r"\brole\s+champion\s+used\b", re.I)
+
+
+def is_mapped_i18n_template(en_template: str) -> bool:
+    en = (en_template or "").strip()
+    if not en:
+        return False
+    return en in _PROP_MARKET_TYPES or en.lower() in _PROP_MARKET_TYPES_LOWER or bool(_ROLE_CHAMP_USED_RE.search(en))
 
 
 def parse_raybet_time(raw: str | None) -> datetime | None:
@@ -247,7 +291,7 @@ def resolve_market_type_and_category(en_template: str, round_key: str, tag: str)
     en = (en_template or "").strip()
     tag_low = (tag or "").strip().lower()
     is_full = round_key == "full"
-    is_outright = round_key == "outright" or tag_low in {"o.select", "o.mselect"}
+    is_outright = round_key == "outright" or tag_low in {"o.select", "o.mselect", "moutright"}
 
     if not is_outright:
         if en == "Winner" and tag_low == "win":
@@ -265,6 +309,8 @@ def resolve_market_type_and_category(en_template: str, round_key: str, tag: str)
     low = en.lower()
     if low in _PROP_MARKET_TYPES_LOWER:
         return _PROP_MARKET_TYPES_LOWER[low], "prop"
+    if _ROLE_CHAMP_USED_RE.search(low):
+        return "role_champion_used_prop", "prop"
     if ("most picked" in low and "champion" in low) or ("tướng" in low and "chọn nhiều nhất" in low):
         return "most_picked_champion", "prop"
     if ("most banned" in low and "champion" in low) or ("tướng" in low and "cấm nhiều nhất" in low):

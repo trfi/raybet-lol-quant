@@ -10,7 +10,7 @@ from typing import Any
 from .aggregator import _matches_alias, _matches_tournament, attach_players_to_games, build_match_historical_context
 from .cache import DiskCache, RateLimitedHttpClient
 from .entity_resolver import LLMDisambiguator, TeamEntityResolver, is_showmatch_tournament
-from .tournament_meta import parse_utc
+from .tournament_meta import _is_recent_game, parse_utc
 from .models import (
     EntityResolutionResult,
     GameRecord,
@@ -39,6 +39,7 @@ OE_PRIMARY_LEAGUES: frozenset[str] = frozenset({
 _OE_FRESH_SKIP_LP_HOURS = 6.0
 _OE_MAX_DELTA_AGE_HOURS = 168.0
 _LP_DELTA_LOOKBACK_HOURS = 48.0
+OUTRIGHT_TOURNAMENT_LOOKBACK_DAYS = 90
 
 _OE_LEAGUE_MAP_RULES: tuple[tuple[re.Pattern[str], list[str]], ...] = (
     (re.compile(r"\blck\s*(?:challengers|cl\b|academy)|\blckc\b", re.I), ["LCKC"]),
@@ -254,9 +255,11 @@ class LolStatsService:
         bo_format: str = "BO3",
         match_id: str = "",
         force_refresh: bool = False,
+        outright_teams: list[str] | None = None,
         now: datetime | None = None,
     ) -> MatchHistoricalContext:
         if str(bo_format).strip().upper() == "OUTRIGHT":
+            ref_now = (now if now.tzinfo else now.replace(tzinfo=timezone.utc)) if now is not None else datetime.now(timezone.utc)
             tourn_query = tournament or team_a
             showmatch = is_showmatch_tournament(tourn_query)
             league_codes = map_tournament_to_oe_leagues(tourn_query)
@@ -267,8 +270,6 @@ class LolStatsService:
                     tourn_games = await self.leaguepedia.fetch_tournament_games(
                         tourn_query, limit=160, force_refresh=force_refresh
                     )
-                    if tourn_games:
-                        sources_used.append("leaguepedia")
                 except Exception:
                     tourn_games = []
 
@@ -279,12 +280,34 @@ class LolStatsService:
                 include_players=False,
                 include_tournament_games=bool(league_codes),
                 include_patch_priors=True,
+                tournament_lookback_days=OUTRIGHT_TOURNAMENT_LOOKBACK_DAYS,
                 tournament_limit=160,
             )
             oe_tourn_games = oe_bundle["tournament_games"]
             oe_priors = oe_bundle["patch_champion_priors"]
-            tourn_games = self._supplement_tournament_games(tourn_games, oe_tourn_games, tourn_query)
-            if oe_bundle["available"] and (oe_tourn_games or oe_priors):
+            tourn_games = [
+                g
+                for g in self._supplement_tournament_games(tourn_games, oe_tourn_games, tourn_query)
+                if _is_recent_game(g, ref_now, float(OUTRIGHT_TOURNAMENT_LOOKBACK_DAYS))
+            ]
+            if any(g.source == "leaguepedia" for g in tourn_games):
+                sources_used.append("leaguepedia")
+
+            candidate_teams = list(dict.fromkeys(t.strip() for t in (outright_teams or []) if t and t.strip()))
+            if not candidate_teams and oe_tourn_games:
+                seen_t: list[str] = []
+                for g in oe_tourn_games:
+                    for tn in (g.blue_team, g.red_team):
+                        if tn and tn not in seen_t:
+                            seen_t.append(tn)
+                candidate_teams = seen_t[:24]
+            team_elo_ratings: dict[str, float] = {}
+            if candidate_teams and self.oe_source.api_enabled:
+                team_elo_ratings = await self.oe_source.fetch_team_ratings(candidate_teams)
+
+            if oe_bundle["available"] and (
+                any(g.source == "oracles_elixir" for g in tourn_games) or oe_priors or team_elo_ratings
+            ):
                 sources_used.append("oracles_elixir")
 
             res_a = EntityResolutionResult(
@@ -316,7 +339,8 @@ class LolStatsService:
                 sources_used=sources_used,
                 tournament_games=tourn_games,
                 oe_patch_prior_counts=oe_priors,
-                now=now,
+                team_elo_ratings=team_elo_ratings,
+                now=ref_now,
             )
 
         if self.oe_source.needs_teams_refresh():

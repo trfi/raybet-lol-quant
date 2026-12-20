@@ -333,3 +333,102 @@ def test_newly_discovered_lol_i18n_templates_and_exotic_props() -> None:
         assert mkt.market_type == slug
         spec_vi = classify_market(mkt.market_name_vi, mkt.round_label, "PvB", "Kanji Esports AKA", "")
         assert spec_vi.market_type == slug and spec_vi.is_modelable is ((slug in oe_modelable_slugs) and ogid != 7015)
+
+
+def test_real_wire_moutright_lec_winter_fixture_and_20261220_i18n_templates() -> None:
+    from backend.engine.market_classifier import classify_market
+    from backend.engine.objective_models import first_herald_prob_a
+    from backend.engine.schemas import MatchQuantitativeContext, TeamQuantitativeStats
+    from backend.providers.raybet.i18n_catalog import is_mapped_i18n_template
+
+    raw_lec_winter: dict[str, Any] = {
+        "id": 38489053,
+        "game_id": 70,
+        "status": 1,
+        "match_type": 5,
+        "tournament_id": 18283,
+        "tournament_short_name": "LEC Winter",
+        "start_time": "2027-01-17 17:00:00",
+        "team": [
+            {"team_id": 37321156, "team_short_name": "KC", "team_name": "Karmine Corp", "pos": 1},
+            {"team_id": 15788, "team_short_name": "G2", "team_name": "G2 Esports", "pos": 2},
+            {"team_id": 37902030, "team_short_name": "MKOI", "team_name": "Movistar KOI", "pos": 3},
+            {"team_id": 16002, "team_short_name": "FNC", "team_name": "Fnatic", "pos": 4},
+            {"team_id": 38222533, "team_short_name": "NAVI", "team_name": "Natus Vincere", "pos": 5},
+        ],
+        "odds": [
+            {"id": 1, "odds_group_id": 18283, "match_stage": "final", "group_short_name": "Winner", "tag": "moutright", "team_id": 37321156, "name": "KC", "value": "", "odds": "3.0", "status": 1, "bet_limit": [10, 500]},
+            {"id": 2, "odds_group_id": 18283, "match_stage": "final", "group_short_name": "Winner", "tag": "moutright", "team_id": 15788, "name": "G2", "value": "", "odds": "5.5", "status": 1, "bet_limit": [10, 500]},
+            {"id": 3, "odds_group_id": 18283, "match_stage": "final", "group_short_name": "Winner", "tag": "moutright", "team_id": 37902030, "name": "MKOI", "value": "", "odds": "5.0", "status": 1, "bet_limit": [10, 500]},
+            {"id": 4, "odds_group_id": 18283, "match_stage": "final", "group_short_name": "Winner", "tag": "moutright", "team_id": 16002, "name": "FNC", "value": "", "odds": "7.0", "status": 1, "bet_limit": [10, 500]},
+            {"id": 5, "odds_group_id": 18283, "match_stage": "final", "group_short_name": "Winner", "tag": "moutright", "team_id": 38222533, "name": "NAVI", "value": "", "odds": "7.0", "status": 1, "bet_limit": [10, 500]},
+        ],
+    }
+    detail = normalize_match_detail(raw_lec_winter, exrate=0.30)
+    assert (detail.bo_type, detail.bo_format, detail.team_a, detail.team_b) == (0, "OUTRIGHT", "LEC Winter", "Chung cuộc")
+    assert len(detail.markets) == 1
+    mkt = detail.markets[0]
+    assert (mkt.tag, mkt.round_key, mkt.round_label, mkt.market_type) == ("moutright", "outright", "Chung cuộc", "outright_winner")
+    assert [s.name_vi for s in mkt.selections] == ["KC", "G2", "MKOI", "FNC", "NAVI"]
+    assert resolve_market_type_and_category("Winner", "full", "moutright") == ("outright_winner", "prop")
+
+    # Also verify a raw payload lacking match_type=5 still detects outright strictly via tag="moutright"
+    bare_moutright = {**raw_lec_winter, "match_type": 2, "team": raw_lec_winter["team"][:2], "odds": raw_lec_winter["odds"][:2]}
+    bare_detail = normalize_match_detail(bare_moutright, exrate=0.30)
+    assert (bare_detail.bo_type, bare_detail.bo_format, bare_detail.markets[0].market_type) == (0, "OUTRIGHT", "outright_winner")
+
+    templates = [
+        ("Kill the First Rift Herald", "r1", "win", "first_herald", True),
+        ("Kill the Second Rift Herald", "r1", "win", "second_herald", False),
+        ("First dragon Slain time (minute)", "r1", "ou", "first_dragon_time_prop", False),
+        ("Elemental Dragon", "r1", "ab", "elemental_dragon_prop", False),
+        ("$T1 Top Role Champion Used", "r1", "select", "role_champion_used_prop", False),
+        ("$T2 Support Role Champion Used", "r1", "select", "role_champion_used_prop", False),
+        ("First Tower Destroy Location", "r1", "select", "first_tower_location_prop", False),
+        ("First Tower Destroyed Location", "r1", "select", "first_tower_location_prop", False),
+        ("First Tower Destroyed Time (Minutes)", "r1", "ou", "first_tower_time_prop", False),
+        ("First Tower Destroyed Within 13 Minutes", "r1", "ab", "first_tower_time_prop", False),
+        ("First Rift Herald Summoned Location", "r1", "select", "first_herald_location_prop", False),
+        ("First Tier 3 Tower Destroy Location", "r1", "select", "first_high_ground_tower_location_prop", False),
+        ("First Voidborn Scuttler Spawn Location", "r1", "ab", "first_scuttler_location_prop", False),
+        ("Inhibitor Respawn Occur", "r1", "ab", "inhibitor_respawn_prop", False),
+        ("Last Killed Champion Role", "r1", "select", "last_killed_role_prop", False),
+        ("Last Killed Champion Role upon Slaying the First Baron", "r1", "select", "last_killed_role_baron_prop", False),
+        ("Map With Fastest Atakhan Slain", "full", "select", "fastest_atakhan_map_prop", False),
+        ("Group Alpha Winner", "outright", "select", "group_winner_prop", False),
+        ("Group Omega Winner", "outright", "select", "group_winner_prop", False),
+        ("Blue Side Support Role Brought Summoner Skills", "r1", "select", "summoner_spells_prop", False),
+        ("Elder Dragon Spawned", "r1", "ab", "elder_dragon_prop", False),
+        ("Elder Dragon To Be Slayed", "r1", "ab", "elder_dragon_prop", True),
+    ]
+    for tpl, rk, tag, expected_slug, expected_modelable in templates:
+        assert is_mapped_i18n_template(tpl) is True
+        assert resolve_market_type_and_category(tpl, rk, tag) == (expected_slug, "prop")
+        spec_with_rt = classify_market(tpl, "R1" if rk == "r1" else "Chung cuộc", "T1", "GEN", expected_slug)
+        assert spec_with_rt.market_type == expected_slug and spec_with_rt.is_modelable is expected_modelable
+        spec_raw = classify_market(tpl, "R1" if rk == "r1" else "Chung cuộc", "T1", "GEN", "")
+        assert spec_raw.market_type == expected_slug and spec_raw.is_modelable is expected_modelable
+
+    vi_raybet_fallbacks = [
+        ("Vị trí xuất hiện Cua kì cục đầu tiên", "R1", "first_scuttler_location_prop"),
+        ("Nhà lính phục hồi", "R1", "inhibitor_respawn_prop"),
+        ("Vị trí tướng bị giết cuối cùng", "R1", "last_killed_role_prop"),
+        ("Vị trí tướng bị giết cuối cùng khi giết Baron đầu tiên", "R1", "last_killed_role_baron_prop"),
+        ("Đội thắng Nhóm Alpha", "Chung cuộc", "group_winner_prop"),
+        ("Đội thắng Nhóm Omega", "Chung cuộc", "group_winner_prop"),
+        ("T1 Hỗ trợ sử dụng tướng", "R1", "role_champion_used_prop"),
+    ]
+    for vi_name, rlbl, expected_slug in vi_raybet_fallbacks:
+        spec_vi = classify_market(vi_name, rlbl, "T1", "GEN", "")
+        assert spec_vi.market_type == expected_slug and spec_vi.is_modelable is False
+
+    ctx_no_fh = MatchQuantitativeContext(
+        team_a=TeamQuantitativeStats(team_name="T1", sample_games=20, first_herald_rate=None),
+        team_b=TeamQuantitativeStats(team_name="GEN", sample_games=20, first_herald_rate=0.55),
+    )
+    assert first_herald_prob_a(ctx_no_fh, 0.5) is None
+    ctx_fh = MatchQuantitativeContext(
+        team_a=TeamQuantitativeStats(team_name="T1", sample_games=30, first_herald_rate=0.70),
+        team_b=TeamQuantitativeStats(team_name="GEN", sample_games=30, first_herald_rate=0.35),
+    )
+    assert (first_herald_prob_a(ctx_fh, 0.5) or 0.0) > 0.60

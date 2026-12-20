@@ -59,6 +59,7 @@ CURATED_ALIASES: dict[str, str] = {
     "kc": "Karmine Corp",
     "mdk": "MAD Lions KOI",
     "mkoi": "Movistar KOI",
+    "navi": "Natus Vincere",
     "fly": "FlyQuest",
     "tl": "Team Liquid",
     "c9": "Cloud9",
@@ -78,10 +79,13 @@ SHOWMATCH_KEYWORDS = (
     "all-star",
     "influencer",
     "amateur",
+    "sll winter",
+    "soop lol",
     "giao hữu",
     "解说",
     "主播",
 )
+_SHOWMATCH_BOUNDARY_RE = re.compile(r"\b(?:sll|soop\s+lol)\b", re.I)
 
 
 def normalize_name(name: str) -> str:
@@ -256,7 +260,7 @@ def score_candidate(raw_name: str, candidate: str, tournament: str = "") -> floa
 
 def is_showmatch_tournament(tournament: str) -> bool:
     t = (tournament or "").lower()
-    return any(k in t for k in SHOWMATCH_KEYWORDS)
+    return any(k in t for k in SHOWMATCH_KEYWORDS) or bool(_SHOWMATCH_BOUNDARY_RE.search(t))
 
 
 class TeamEntityResolver:

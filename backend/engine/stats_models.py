@@ -11,7 +11,7 @@ from backend.engine.count_models import (
 from backend.engine.market_classifier import ParsedMarketSpec, ParsedSelectionSpec, classify_market, parse_selection
 from backend.engine.objective_models import (
     dragon_handicap_prob, dragon_soul_prob, elder_dragon_prob, evaluate_champion_or_outright_market,
-    first_baron_prob_a, first_dragon_prob_a, first_inhibitor_prob_a, first_tower_prob_a,
+    first_baron_prob_a, first_dragon_prob_a, first_herald_prob_a, first_inhibitor_prob_a, first_tower_prob_a,
     game_duration_over_prob, total_barons_over_prob, total_dragons_over_prob,
     total_inhibitors_over_prob, total_towers_over_prob, tower_handicap_prob,
 )
@@ -152,6 +152,11 @@ def _score_single_selection(
         return dragon_handicap_prob(ctx, p_map_a, key, line) if line is not None else None
     if mt == "elder_dragon_prop":
         return elder_dragon_prob(ctx, p_map_a, key, line)
+    if mt == "first_herald":
+        p_fh = first_herald_prob_a(ctx, p_map_a)
+        if p_fh is None:
+            return None
+        return p_fh if key == "A" else (1.0 - p_fh)
     if mt == "first_baron":
         p_fb = first_baron_prob_a(ctx, p_map_a)
         return p_fb if key == "A" else (1.0 - p_fb)

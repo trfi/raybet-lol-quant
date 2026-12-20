@@ -610,6 +610,7 @@ async def test_outright_standard_oe_flow_health_and_aliases(tmp_path: Path, monk
         "Chung cuộc",
         tournament="LCK 2026 Split 1",
         bo_format="OUTRIGHT",
+        now=datetime(2026, 3, 20, tzinfo=timezone.utc),
     )
     assert "oracles_elixir" in outright_ctx.sources_used
     assert outright_ctx.tournament_meta.games_played == 1

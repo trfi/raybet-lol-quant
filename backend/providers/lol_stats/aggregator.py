@@ -1403,6 +1403,7 @@ def build_match_historical_context(
     oe_patch_prior_counts: dict[str, Any] | None = None,
     team_a_rating: TeamRatingSummary | dict[str, Any] | None = None,
     team_b_rating: TeamRatingSummary | dict[str, Any] | None = None,
+    team_elo_ratings: dict[str, float] | None = None,
     now: datetime | None = None,
 ) -> MatchHistoricalContext:
     alias_map = _build_alias_map(res_a, res_b)
@@ -1428,6 +1429,7 @@ def build_match_historical_context(
         bo_format=bo_format,
         patch_games_a=stats_a.patch_games_count,
         patch_games_b=stats_b.patch_games_count,
+        team_elo_ratings=team_elo_ratings,
         now=now,
     )
     if not tourn_meta.patch_version and isinstance(oe_patch_prior_counts, dict):

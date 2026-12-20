@@ -96,6 +96,27 @@ async def test_daily_review_meta_radar_settlement_clv_and_discovery(review_clien
         "First High Ground Tower Destroy Location": "Vị trí phá hủy trụ nhà lính đầu tiên",
         "First High GRound Tower Destroy Location": "Vị trí phá hủy trụ nhà lính đầu tiên",
         "First Inhibitor Destroy Location": "Vị trí phá hủy nhà lính đầu tiên",
+        "Kill the First Rift Herald": "Giết sứ giả khe nứt đầu tiên",
+        "Kill the Second Rift Herald": "Giết sứ giả khe nứt thứ 2",
+        "First dragon Slain time (minute)": "Thời gian giết rồng nguyên tố đầu tiên",
+        "Elemental Dragon": "Rồng nguyên tố",
+        "$T1 Top Role Champion Used": "$T1 Đường trên Tướng sử dụng",
+        "First Tower Destroy Location": "Vị trí phá hủy trụ đầu tiên",
+        "First Tower Destroyed Location": "Vị trí phá hủy trụ đầu tiên",
+        "First Tower Destroyed Time (Minutes)": "Thời gian phá hủy trụ đầu tiên (phút)",
+        "First Tower Destroyed Within 13 Minutes": "Phá hủy trụ đầu tiên trước phút 13",
+        "First Rift Herald Summoned Location": "Vị trí triệu hồi sứ giả khe nứt đầu tiên",
+        "First Tier 3 Tower Destroy Location": "Vị trí phá hủy trụ bậc 3 đầu tiên",
+        "First Voidborn Scuttler Spawn Location": "Vị trí xuất hiện cua kỳ cục hư không đầu tiên",
+        "Inhibitor Respawn Occur": "Xuất hiện hồi sinh nhà lính",
+        "Last Killed Champion Role": "Vị trí tướng bị hạ gục cuối cùng",
+        "Last Killed Champion Role upon Slaying the First Baron": "Vị trí tướng bị hạ gục cuối cùng khi giết Baron đầu tiên",
+        "Map With Fastest Atakhan Slain": "Bản đồ giết Atakhan nhanh nhất",
+        "Group Alpha Winner": "Đội thắng bảng Alpha",
+        "Group Omega Winner": "Đội thắng bảng Omega",
+        "Blue Side Support Role Brought Summoner Skills": "Vị trí hỗ trợ bên xanh mang phép bổ trợ",
+        "First Storm Dragon Spawn Location": "Vị trí xuất hiện rồng bão đầu tiên",
+        "First Tower Destroyed within 5 Minutes 30 Seconds": "Phá hủy trụ đầu tiên trong 5 phút 30 giây",
         "First Voidgrub Slain": "Sâu Hư Không đầu tiên Bearer secret_i18n_tok",
         "First Pentakill": "Pentakill đầu tiên",
         "Champion Ban Phase": "Giai đoạn cấm tướng",
@@ -127,6 +148,7 @@ async def test_daily_review_meta_radar_settlement_clv_and_discovery(review_clien
                 historical_context_json=json.dumps({"prop_reliability": 0.30, "tournament_meta": {"patch_version": "", "stage": "play_in"}}),
                 raw_markets_json=json.dumps([
                     {"market_id": "mk_ch", "odds_group_id": 901, "tag": "o.select", "round_key": "outright", "round_label": "Chung cuộc", "market_name_en": "Most Picked Champion", "market_name_vi": "Tướng được chọn nhiều nhất", "market_type": "most_picked_champion", "selections": [{"raw_name": "Azir", "raw_value": "Azir", "name_vi": "Azir", "line": None, "side": "", "team_id": 0, "decimal_odds": 3.5}]},
+                    {"market_id": "mk_mo", "odds_group_id": 18283, "tag": "moutright", "round_key": "outright", "round_label": "Chung cuộc", "market_name_en": "Winner", "market_name_vi": "Đội thắng", "market_type": "outright_winner", "selections": [{"raw_name": "KC", "raw_value": "", "name_vi": "Karmine Corp", "line": None, "side": "", "team_id": 37321156, "decimal_odds": 3.0}]},
                 ]),
             ),
             MatchRecord(
@@ -151,6 +173,19 @@ async def test_daily_review_meta_radar_settlement_clv_and_discovery(review_clien
             PredictionRecord(signal_id="sig_fdt", match_id="m_cold", market_id="mk_fdt", selection_id="s_fdt", market_type="first_dragon_time_prop", market_name_vi="Thời gian giết rồng đầu tiên (phút)", stat_prob=None),
             PredictionRecord(signal_id="sig_hgl", match_id="m_cold", market_id="mk_hgl", selection_id="s_hgl", market_type="first_high_ground_tower_location_prop", market_name_vi="Vị trí phá hủy trụ nhà lính đầu tiên", stat_prob=None),
             PredictionRecord(signal_id="sig_inl", match_id="m_cold", market_id="mk_inl", selection_id="s_inl", market_type="first_inhibitor_location_prop", market_name_vi="Vị trí phá hủy nhà lính đầu tiên", stat_prob=None),
+            PredictionRecord(signal_id="sig_sh2", match_id="m_cold", market_id="mk_sh2", selection_id="s_sh2", market_type="second_herald", market_name_vi="Giết sứ giả khe nứt thứ 2", stat_prob=None),
+            PredictionRecord(signal_id="sig_edp", match_id="m_cold", market_id="mk_edp", selection_id="s_edp", market_type="elemental_dragon_prop", market_name_vi="Rồng nguyên tố", stat_prob=None),
+            PredictionRecord(signal_id="sig_rcu", match_id="m_cold", market_id="mk_rcu", selection_id="s_rcu", market_type="role_champion_used_prop", market_name_vi="Tướng sử dụng", stat_prob=None),
+            PredictionRecord(signal_id="sig_ftl", match_id="m_cold", market_id="mk_ftl", selection_id="s_ftl", market_type="first_tower_location_prop", market_name_vi="Vị trí phá hủy trụ đầu tiên", stat_prob=None),
+            PredictionRecord(signal_id="sig_ftt", match_id="m_cold", market_id="mk_ftt", selection_id="s_ftt", market_type="first_tower_time_prop", market_name_vi="Thời gian phá hủy trụ đầu tiên", stat_prob=None),
+            PredictionRecord(signal_id="sig_fhl", match_id="m_cold", market_id="mk_fhl", selection_id="s_fhl", market_type="first_herald_location_prop", market_name_vi="Vị trí triệu hồi sứ giả đầu tiên", stat_prob=None),
+            PredictionRecord(signal_id="sig_fsl", match_id="m_cold", market_id="mk_fsl", selection_id="s_fsl", market_type="first_scuttler_location_prop", market_name_vi="Vị trí cua kỳ cục", stat_prob=None),
+            PredictionRecord(signal_id="sig_inh_r", match_id="m_cold", market_id="mk_inh_r", selection_id="s_inh_r", market_type="inhibitor_respawn_prop", market_name_vi="Hồi sinh nhà lính", stat_prob=None),
+            PredictionRecord(signal_id="sig_lkr", match_id="m_cold", market_id="mk_lkr", selection_id="s_lkr", market_type="last_killed_role_prop", market_name_vi="Vị trí tướng bị hạ gục cuối", stat_prob=None),
+            PredictionRecord(signal_id="sig_lkrb", match_id="m_cold", market_id="mk_lkrb", selection_id="s_lkrb", market_type="last_killed_role_baron_prop", market_name_vi="Vị trí tướng bị hạ gục cuối Baron", stat_prob=None),
+            PredictionRecord(signal_id="sig_fam", match_id="m_cold", market_id="mk_fam", selection_id="s_fam", market_type="fastest_atakhan_map_prop", market_name_vi="Bản đồ Atakhan nhanh nhất", stat_prob=None),
+            PredictionRecord(signal_id="sig_gwp", match_id="m_cold", market_id="mk_gwp", selection_id="s_gwp", market_type="group_winner_prop", market_name_vi="Đội thắng bảng Alpha", stat_prob=None),
+            PredictionRecord(signal_id="sig_ssp", match_id="m_cold", market_id="mk_ssp", selection_id="s_ssp", market_type="summoner_spells_prop", market_name_vi="Phép bổ trợ", stat_prob=None),
             PredictionRecord(signal_id="sig_fd_side", match_id="m_cold", market_id="mk_fd", selection_id="s_fd", market_type="first_dragon", market_name_vi="Giết rồng đầu tiên", selection_name_vi="Blue Side", stat_prob=None),
             PredictionRecord(signal_id="sig_unk", match_id="m_cold", market_id="mk_unk", selection_id="s_unk", market_type="unknown_prop", market_name_vi="Rồng Ngàn Tuổi", stat_prob=None),
             PredictionRecord(signal_id="sig_ch", match_id="m_out", market_id="mk_ch", selection_id="s_ch", market_type="most_picked_champion", market_name_vi="Tướng chọn nhiều nhất", stat_prob=None),
@@ -192,6 +227,35 @@ async def test_daily_review_meta_radar_settlement_clv_and_discovery(review_clien
     assert clv["by_bo_format"]["bo1"]["won"] == 1 and clv["by_bo_format"]["bo3_bo5"]["lost"] == 1
 
     disc = body["raybet_schema_discovery"]
-    assert {w["market_name_en"] for w in disc["exotic_and_outright_wire_samples"]} == {"First Elder Dragon", "Most Picked Champion"}
+    assert {(w["tag"], w["market_name_en"]) for w in disc["exotic_and_outright_wire_samples"]} == {
+        ("ab", "First Elder Dragon"),
+        ("o.select", "Most Picked Champion"),
+        ("moutright", "Winner"),
+    }
     assert len(disc["unresolved_champion_selections"]) == 1 and disc["unresolved_champion_selections"][0]["raw_name"] == "Azir"
     assert {t["en_key"] for t in disc["unmapped_i18n_lol_templates"]} == {"First Voidgrub Slain", "First Pentakill", "Champion Ban Phase"}
+
+
+def test_fetch_vps_metrics_pick_sample_match_ids_prioritizes_active_and_recent() -> None:
+    from scripts.fetch_vps_metrics import _pick_sample_match_ids
+
+    match_items = [
+        {"match_id": f"old_{i}", "status": "finished", "bo_format": "BO3", "is_low_data_warning": True, "tournament_patch": "", "start_time": f"2026-12-0{9 + (i % 1)}T10:00:00Z", "signal_count": 0}
+        for i in range(6)
+    ] + [
+        {"match_id": "fin_recent_bet", "status": "finished", "bo_format": "BO3", "is_low_data_warning": False, "tournament_patch": "26.17", "start_time": "2026-12-19T14:00:00Z", "signal_count": 4},
+        {"match_id": "fin_newest", "status": "finished", "bo_format": "BO3", "is_low_data_warning": False, "tournament_patch": "26.17", "start_time": "2026-12-19T18:00:00Z", "signal_count": 2},
+        {"match_id": "pre_pro", "status": "pre_match", "bo_format": "BO3", "is_low_data_warning": False, "tournament_patch": "26.23", "start_time": "2026-12-20T12:00:00Z", "signal_count": 3},
+        {"match_id": "pre_out", "status": "pre_match", "bo_format": "OUTRIGHT", "is_low_data_warning": True, "tournament_patch": "", "start_time": "2027-01-17T10:00:00Z", "signal_count": 0},
+    ]
+    bets_items = [
+        {"match_id": "fin_recent_bet", "status": "won", "placed_at": "2026-12-19T13:00:00Z"},
+        {"match_id": "old_0", "status": "cancelled", "placed_at": "2026-12-19T20:00:00Z"},
+    ]
+    diag = {
+        "raybet_schema_discovery": {"exotic_and_outright_wire_samples": [{"match_id": "pre_out"}]},
+        "active_meta_radar": {"cold_start_matches": []},
+    }
+    picked = _pick_sample_match_ids(match_items, diag, bets_items=bets_items)
+    assert picked[:4] == ["pre_out", "pre_pro", "fin_recent_bet", "fin_newest"]
+    assert len(picked) == 6

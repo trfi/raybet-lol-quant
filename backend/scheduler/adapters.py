@@ -190,6 +190,7 @@ async def enrich_match_historical_stats(
     bo_format: str = "BO3",
     match_id: str = "",
     force_refresh: bool = False,
+    outright_teams: list[str] | None = None,
 ) -> tuple[Any | None, ProviderHealth]:
     """Fetch MatchHistoricalContext via cached backend.providers.lol_stats.LolStatsService."""
     t0 = time.perf_counter()
@@ -204,6 +205,7 @@ async def enrich_match_historical_stats(
                 bo_format=bo_format,
                 match_id=match_id,
                 force_refresh=force_refresh,
+                outright_teams=outright_teams,
             )
             ms = int((time.perf_counter() - t0) * 1000)
             sources = ", ".join(getattr(ctx, "sources_used", []) or ["cache"])

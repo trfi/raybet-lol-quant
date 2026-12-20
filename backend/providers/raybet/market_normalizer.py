@@ -36,7 +36,7 @@ def _is_outright_event(raw: dict[str, Any], teams: list[RaybetTeam]) -> bool:
         return True
     raw_odds = raw.get("odds") or []
     if any(
-        isinstance(o, dict) and str(o.get("tag") or "").strip().lower() in {"o.select", "o.mselect"}
+        isinstance(o, dict) and str(o.get("tag") or "").strip().lower() in {"o.select", "o.mselect", "moutright"}
         for o in raw_odds
     ):
         return True
@@ -167,7 +167,7 @@ def _normalize_markets(
     for (stage, ogid), items in grouped.items():
         first = items[0]
         tag = str(first.get("tag") or "").strip()
-        market_is_outright = is_outright or tag.lower() in {"o.select", "o.mselect"}
+        market_is_outright = is_outright or tag.lower() in {"o.select", "o.mselect", "moutright"}
         r_key, r_label = map_stage_to_round(stage, is_outright=market_is_outright)
         en_tpl = str(first.get("group_short_name") or first.get("group_name") or "").strip()
         mtype, mcat = resolve_market_type_and_category(en_tpl, r_key, tag)
@@ -293,7 +293,7 @@ def format_selection_label(
         return f"{t_obj.name if t_obj else raw_name} {val}".strip(), (float(m.group(1)) if m else None), t_side
     if tag == "oe":
         return val or raw_name, None, ("odd" if val.lower() == "odd" else "even")
-    if tag in {"ab", "abn", "select", "mselect", "o.select", "o.mselect"}:
+    if tag in {"ab", "abn", "select", "mselect", "o.select", "o.mselect", "moutright"}:
         lbl = t_obj.name if t_obj else (val or raw_name)
         low_v = val.lower()
         ab_side = (

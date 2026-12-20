@@ -7,7 +7,7 @@ from typing import Any
 
 import httpx
 
-from ..entity_resolver import is_showmatch_tournament, normalize_name
+from ..entity_resolver import CURATED_ALIASES, is_showmatch_tournament, normalize_name
 from ..models import GameRecord, TeamRatingSummary
 from ..tournament_meta import patch_prefix
 
@@ -373,6 +373,46 @@ class OraclesElixirSource:
                 "sync_version": sync_version,
             },
         }
+
+    async def fetch_team_ratings(self, team_names: list[str]) -> dict[str, float]:
+        if not self.api_enabled:
+            return {}
+        clean = list(dict.fromkeys(t.strip() for t in team_names if t and t.strip()))
+        if not clean:
+            return {}
+
+        def _aliases_for(raw_name: str) -> list[str]:
+            canon = CURATED_ALIASES.get(raw_name.lower()) or CURATED_ALIASES.get(normalize_name(raw_name))
+            return list(dict.fromkeys(a for a in (raw_name, canon) if a))
+
+        pairs = [(clean[i], clean[i + 1] if i + 1 < len(clean) else None) for i in range(0, len(clean), 2)]
+        sem = asyncio.Semaphore(4)
+
+        async def _fetch_pair(name_a: str, name_b: str | None) -> list[tuple[str, TeamRatingSummary | None]]:
+            async with sem:
+                bundle = await self.fetch_match_bundle(
+                    team_a_aliases=_aliases_for(name_a),
+                    team_b_aliases=_aliases_for(name_b) if name_b else [],
+                    include_players=False,
+                    include_tournament_games=False,
+                    include_patch_priors=False,
+                    limit_per_team=1,
+                    tournament_limit=1,
+                )
+            out: list[tuple[str, TeamRatingSummary | None]] = [(name_a, bundle.get("team_a_rating"))]
+            if name_b:
+                out.append((name_b, bundle.get("team_b_rating")))
+            return out
+
+        ratings: dict[str, float] = {}
+        results = await asyncio.gather(*(_fetch_pair(a, b) for a, b in pairs), return_exceptions=True)
+        for item in results:
+            if isinstance(item, Exception):
+                continue
+            for raw_name, summary in item:
+                if summary is not None and summary.games_rated > 0:
+                    ratings[raw_name] = round(float(summary.global_elo), 1)
+        return ratings
 
     async def iter_all_games(
         self,

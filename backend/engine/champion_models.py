@@ -11,6 +11,7 @@ from backend.engine.count_models import nb_over_prob
 from backend.engine.market_classifier import ParsedMarketSpec, ParsedSelectionSpec
 from backend.engine.schemas import EngineMarketInput, EngineMatchInput, MatchQuantitativeContext
 from backend.engine.series_models import sigmoid
+from backend.providers.lol_stats.entity_resolver import CURATED_ALIASES, normalize_name, strip_org_suffixes
 
 
 def _clip(p: float) -> float:
@@ -19,6 +20,25 @@ def _clip(p: float) -> float:
 
 def _norm_token(text: str) -> str:
     return re.sub(r"[^a-z0-9]", "", (text or "").lower())
+
+
+def _team_elo_keys(name: str) -> list[str]:
+    raw = (name or "").strip()
+    if not raw:
+        return []
+    norm = normalize_name(raw)
+    candidates = [raw, CURATED_ALIASES.get(raw.lower()), CURATED_ALIASES.get(norm)]
+    keys: list[str] = []
+    for cand in candidates:
+        if not cand:
+            continue
+        for tok in (
+            _norm_token(cand),
+            _norm_token(strip_org_suffixes(normalize_name(cand))),
+        ):
+            if tok and tok not in keys:
+                keys.append(tok)
+    return keys
 
 
 def _index_champions(cm: dict[str, Any]) -> dict[str, dict[str, Any]]:
@@ -60,8 +80,17 @@ def evaluate_champion_or_outright_market(
         ratings = (ctx.tournament_meta or {}).get("team_elo_ratings")
         if not isinstance(ratings, dict) or not ratings:
             return [None for _ in sel_specs]
-        norm_r = {_norm_token(str(k)): float(v) for k, v in ratings.items() if k}
-        elos = [norm_r.get(_norm_token(s.outcome_key)) for s in sel_specs]
+        norm_r: dict[str, float] = {}
+        for k, v in ratings.items():
+            if not k or v is None:
+                continue
+            fv = float(v)
+            for key in _team_elo_keys(str(k)):
+                norm_r.setdefault(key, fv)
+        elos = [
+            next((norm_r[key] for key in _team_elo_keys(s.outcome_key) if key in norm_r), None)
+            for s in sel_specs
+        ]
         if sum(x is not None for x in elos) < max(1, (len(sel_specs) + 1) // 2):
             return [None for _ in sel_specs]
         mean_e = sum(x for x in elos if x is not None) / max(1, sum(x is not None for x in elos))

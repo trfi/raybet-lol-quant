@@ -221,3 +221,50 @@ def test_jev_overshoot_calibration_and_anchored_questions() -> None:
     m = coerce_match_input({"match_id": "ai2", "tournament": "PRM", "bo_format": "BO5", "team_a": "DKB", "team_b": "Bandits"})
     qs = _build_jev_questions(m, [{"market_id": "w1", "round_label": "Toàn trận", "market_name": "Đội thắng", "labels": ["DKB", "Bandits"]}])
     assert "devig_p" in qs["m_w1"]["instructions"] and "stat_p" in qs["m_w1"]["instructions"]
+
+
+@pytest.mark.asyncio
+async def test_outright_winner_stat_prob_with_alias_resolution() -> None:
+    engine = _offline_engine()
+    rep = await engine.analyze_match_report(
+        {
+            "match_id": "38489053",
+            "tournament": "LEC Winter",
+            "bo_format": "OUTRIGHT",
+            "team_a": "LEC Winter",
+            "team_b": "Chung cuộc",
+            "markets": [
+                {
+                    "market_id": "mkt_outright_18283",
+                    "round_label": "Chung cuộc",
+                    "market_name": "Đội thắng",
+                    "raw_market_type": "outright_winner",
+                    "selections": [
+                        {"selection_id": "1", "name": "KC", "decimal_odds": 3.0},
+                        {"selection_id": "2", "name": "G2", "decimal_odds": 5.5},
+                        {"selection_id": "3", "name": "MKOI", "decimal_odds": 5.0},
+                        {"selection_id": "4", "name": "FNC", "decimal_odds": 7.0},
+                        {"selection_id": "5", "name": "NAVI", "decimal_odds": 7.0},
+                    ],
+                }
+            ],
+        },
+        {
+            "tournament_meta": {
+                "games_played": 0,
+                "effective_stage_games": 0.0,
+                "team_elo_ratings": {
+                    "Karmine Corp": 1620.0,
+                    "G2 Esports": 1650.0,
+                    "Movistar KOI": 1590.0,
+                    "Fnatic": 1560.0,
+                    "Natus Vincere": 1480.0,
+                },
+            }
+        },
+        use_ai=False,
+    )
+    sels = {s.selection_name_vi: s.stat_prob for s in rep.markets[0].selections}
+    assert all(p is not None and 0.0 < p < 1.0 for p in sels.values())
+    assert sum(p for p in sels.values() if p is not None) == pytest.approx(1.0, abs=1e-6)
+    assert (sels["G2"] or 0.0) > (sels["KC"] or 0.0) > (sels["MKOI"] or 0.0) > (sels["FNC"] or 0.0) > (sels["NAVI"] or 0.0)

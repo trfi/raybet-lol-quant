@@ -45,6 +45,15 @@ def first_tower_prob_a(ctx: MatchQuantitativeContext, p_map_a: float) -> float:
     return _clip(0.48 * ft_share + 0.26 * ag_share + 0.26 * p_map_a)
 
 
+def first_herald_prob_a(ctx: MatchQuantitativeContext, p_map_a: float) -> float | None:
+    ta, tb = ctx.team_a, ctx.team_b
+    if ta.first_herald_rate is None or tb.first_herald_rate is None:
+        return None
+    na, nb = ta.effective_sample_size or float(ta.sample_games), tb.effective_sample_size or float(tb.sample_games)
+    ha, hb = eb_shrink(ta.first_herald_rate, na, 0.50, 12.0), eb_shrink(tb.first_herald_rate, nb, 0.50, 12.0)
+    return _clip(ha / max(1e-6, ha + hb))
+
+
 def first_baron_prob_a(ctx: MatchQuantitativeContext, p_map_a: float) -> float:
     ta, tb = ctx.team_a, ctx.team_b
     na, nb = ta.effective_sample_size or float(ta.sample_games), tb.effective_sample_size or float(tb.sample_games)
@@ -144,7 +153,7 @@ def first_inhibitor_prob_a(ctx: MatchQuantitativeContext, p_map_a: float) -> flo
 
 __all__ = [
     "dragon_handicap_prob", "dragon_soul_prob", "elder_dragon_prob", "evaluate_champion_or_outright_market",
-    "expected_map_duration_min", "first_baron_prob_a", "first_dragon_prob_a", "first_inhibitor_prob_a",
+    "expected_map_duration_min", "first_baron_prob_a", "first_dragon_prob_a", "first_herald_prob_a", "first_inhibitor_prob_a",
     "first_tower_prob_a", "game_duration_over_prob", "total_barons_over_prob", "total_dragons_over_prob",
     "total_inhibitors_over_prob", "total_towers_over_prob", "tower_handicap_prob",
 ]

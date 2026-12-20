@@ -19,7 +19,7 @@ _PROP_GROUP_PREFIX = {
     "race_to_kills_winner": "race", "race_to_kills_handicap": "race", "race_to_kills_total_ou": "race",
     "race_max_player_kills_ou": "race", "max_player_kills_ou": "max_kills", "max_player_deaths_ou": "max_deaths",
     "support_total_kills_ou": "support_kills", "surviving_champions_ou": "surviving", "first_blood": "first_blood",
-    "first_tower": "first_tower", "first_dragon": "first_dragon", "first_baron": "first_baron",
+    "first_tower": "first_tower", "first_dragon": "first_dragon", "first_herald": "first_herald", "first_baron": "first_baron",
     "total_towers_ou": "towers_total", "total_inhibitors_ou": "inhibitors_total", "total_maps_ou": "total_maps",
 }
 

@@ -401,3 +401,106 @@ def test_stale_team_history_decays_reliability_and_caps_in_tournament_games() ->
     assert ctx_fresh.team_a.effective_sample_size > 14.0
     assert ctx_fresh.data_reliability >= 0.72
     assert ctx_fresh.data_reliability_label == "high"
+
+
+@pytest.mark.asyncio
+async def test_outright_recency_filter_team_elo_ratings_and_sll_showmatch(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from datetime import timedelta
+    from types import SimpleNamespace
+
+    from backend.providers.lol_stats.entity_resolver import CURATED_ALIASES, is_showmatch_tournament
+    from backend.providers.lol_stats.models import TeamRatingSummary
+    from backend.scheduler.upcoming_match_resume import extract_qualifying_upcoming_matches
+
+    assert CURATED_ALIASES["navi"] == "Natus Vincere"
+
+    for sll_name in ("SLL", "SLL Winter", "SLL 2026 Winter", "SOOP LoL Winter", "SOOP LOL League"):
+        assert is_showmatch_tournament(sll_name) is True
+    for pro_name in ("LPL", "LCK", "LEC", "LCS", "PCS", "VCS", "Worlds 2026", "MSI", "asllan cup"):
+        assert is_showmatch_tournament(pro_name) is False
+
+    now = datetime(2026, 12, 20, 4, 0, tzinfo=timezone.utc)
+    upcoming = extract_qualifying_upcoming_matches(
+        [
+            SimpleNamespace(match_id="sll_1", tournament_name="SLL Winter", bo_type=3, bo_format="BO3", team_home="JGC", team_away="BBYT", start_time=now + timedelta(hours=5)),
+            SimpleNamespace(match_id="lec_1", tournament_name="LEC Winter", bo_type=3, bo_format="BO3", team_home="KC", team_away="G2", start_time=now + timedelta(hours=8)),
+        ],
+        now_utc=now,
+    )
+    assert [m["match_id"] for m in upcoming] == ["lec_1"]
+
+    svc = LolStatsService(cache_db_path=tmp_path / "cache_out.db", oe_api_url="http://oe-api:8080")
+    stale_lec = [
+        _g(f"LEC26_{i}", source="oracles_elixir", tournament="LEC 2026 Summer", league="LEC", date_utc="2026-08-25 16:00:00", patch="26.17")
+        for i in range(40)
+    ]
+
+    async def empty_lp(*_a, **_kw):
+        return []
+
+    seen_lookbacks: list[int] = []
+    rating_map = {
+        "KC": TeamRatingSummary(team_norm="karmine corp", team_name="Karmine Corp", global_elo=1620.0, games_rated=45),
+        "G2": TeamRatingSummary(team_norm="g2 esports", team_name="G2 Esports", global_elo=1650.0, games_rated=50),
+        "MKOI": TeamRatingSummary(team_norm="movistar koi", team_name="Movistar KOI", global_elo=1590.0, games_rated=40),
+        "FNC": TeamRatingSummary(team_norm="fnatic", team_name="Fnatic", global_elo=1560.0, games_rated=40),
+        "NAVI": TeamRatingSummary(team_norm="natus vincere", team_name="Natus Vincere", global_elo=1480.0, games_rated=30),
+    }
+
+    async def fake_bundle(**kw):
+        if kw.get("include_tournament_games"):
+            seen_lookbacks.append(int(kw.get("tournament_lookback_days") or 0))
+            return {
+                "available": True,
+                "source": "oe_api",
+                "team_a_games": [],
+                "team_b_games": [],
+                "tournament_games": stale_lec,
+                "resolved_patch": "26.17",
+                "patch_champion_priors": None,
+                "team_a_rating": None,
+                "team_b_rating": None,
+                "data_as_of": "2026-08-25 16:00:00",
+                "last_synced_at": "2026-12-20 00:00:00",
+                "sync_meta": {},
+            }
+        a_key = (kw.get("team_a_aliases") or [""])[0]
+        b_key = (kw.get("team_b_aliases") or [""])[0]
+        return {
+            "available": True,
+            "source": "oe_api",
+            "team_a_games": [],
+            "team_b_games": [],
+            "tournament_games": [],
+            "resolved_patch": "",
+            "patch_champion_priors": None,
+            "team_a_rating": rating_map.get(a_key),
+            "team_b_rating": rating_map.get(b_key),
+            "data_as_of": "2026-08-25 16:00:00",
+            "last_synced_at": "2026-12-20 00:00:00",
+            "sync_meta": {},
+        }
+
+    monkeypatch.setattr(svc.leaguepedia, "fetch_tournament_games", empty_lp)
+    monkeypatch.setattr(svc.oe_source, "fetch_match_bundle", fake_bundle)
+
+    ctx = await svc.get_match_context(
+        "LEC Winter",
+        "Chung cuộc",
+        tournament="LEC Winter",
+        bo_format="OUTRIGHT",
+        match_id="38489053",
+        outright_teams=["KC", "G2", "MKOI", "FNC", "NAVI"],
+        now=now,
+    )
+    assert seen_lookbacks == [90]
+    assert ctx.tournament_meta.games_played == 0
+    assert ctx.data_reliability == pytest.approx(0.05)
+    assert ctx.is_low_data_warning is True
+    assert ctx.tournament_meta.team_elo_ratings == {
+        "KC": 1620.0,
+        "G2": 1650.0,
+        "MKOI": 1590.0,
+        "FNC": 1560.0,
+        "NAVI": 1480.0,
+    }

@@ -201,6 +201,20 @@ class PreMatchPipeline:
             async def _analyze_and_persist(raw_m: Any, mdata: dict[str, Any]) -> int:
                 nonlocal completed, total_signals, jev_failed_in_run, jev_succeeded_in_run, llm_failed_in_run, llm_succeeded_in_run
                 match_label = f"{mdata['team_home']} vs {mdata['team_away']}".strip() or mdata["match_id"]
+                outright_teams = (
+                    list(
+                        dict.fromkeys(
+                            str(s.get("name_vi") or s.get("name") or s.get("raw_name") or "").strip()
+                            for mk in (mdata.get("raw_markets") or [])
+                            if isinstance(mk, dict) and str(mk.get("market_type") or "") == "outright_winner"
+                            for s in (mk.get("selections") or [])
+                            if isinstance(s, dict)
+                            and str(s.get("name_vi") or s.get("name") or s.get("raw_name") or "").strip()
+                        )
+                    )
+                    if mdata["bo_type"] == 0
+                    else None
+                )
                 async with sem:
                     hist_ctx, stats_health = await enrich_match_historical_stats(
                         mdata["team_home"],
@@ -209,6 +223,7 @@ class PreMatchPipeline:
                         bo_format="OUTRIGHT" if mdata["bo_type"] == 0 else f"BO{mdata['bo_type']}",
                         match_id=mdata["match_id"],
                         force_refresh=force_refresh_stats,
+                        outright_teams=outright_teams,
                     )
                     hist_payload, rel, low_warn = extract_historical_api_payload(hist_ctx)
                     mdata["historical_context"] = hist_payload

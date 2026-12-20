@@ -161,6 +161,7 @@ def build_tournament_meta_snapshot(
     bo_format: str | int = "BO3",
     patch_games_a: int = 0,
     patch_games_b: int = 0,
+    team_elo_ratings: dict[str, float] | None = None,
     now: datetime | None = None,
 ) -> TournamentMetaSnapshot:
     patch_ver, patch_src = resolve_tournament_patch(tournament_games, recent_pro_games or [], now=now)
@@ -205,4 +206,5 @@ def build_tournament_meta_snapshot(
         avg_total_dragons=round(_wmean(drags, 4.6), 2),
         avg_total_barons=round(_wmean(bars, 1.25), 2),
         avg_total_towers=round(_wmean(twrs, 12.6), 2),
+        team_elo_ratings=dict(team_elo_ratings or {}),
     )
