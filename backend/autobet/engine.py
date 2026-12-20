@@ -366,7 +366,16 @@ class AutoBetEngine:
             return
 
         # Adverse Steam Guard
-        ok_steam, reason_steam = check_adverse_steam_lock(pred.match_id, pred.selection_id)
+        ok_steam, reason_steam = check_adverse_steam_lock(
+            pred.match_id,
+            pred.selection_id,
+            correlation_group=corr_group,
+            market_type=pred.market_type,
+            round_label=pred.round_label,
+            selection_name_vi=pred.selection_name_vi,
+            team_a=pred.team_a,
+            team_b=pred.team_b,
+        )
         if not ok_steam:
             await self._record(
                 session, match_id=pred.match_id, match_name=match_name, selection_label=sel_label,

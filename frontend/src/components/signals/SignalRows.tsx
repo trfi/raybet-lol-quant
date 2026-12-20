@@ -26,6 +26,11 @@ function Placed({ signal }: { signal: SignalItem }) {
   );
 }
 
+function SteamBadge({ signal }: { signal: SignalItem }) {
+  if (!signal.warnings.some((w) => w.toLowerCase().includes('sharp steam'))) return null;
+  return <span className="text-[12px] font-semibold text-live-text">Steam ngược</span>;
+}
+
 export function FeaturedSignal({ signal, selected, onSelect }: RowProps) {
   const out = isOutright(signal);
   const a = Math.round(signal.win_prob * 100);
@@ -72,6 +77,7 @@ export function FeaturedSignal({ signal, selected, onSelect }: RowProps) {
             <b className="num ml-1 font-display text-[22px] font-bold text-fg">{v}</b>
           </span>
         ))}
+        <SteamBadge signal={signal} />
         <Placed signal={signal} />
       </span>
     </button>
@@ -100,6 +106,12 @@ export function SignalStrip({ signal, selected, onSelect }: RowProps) {
       <span className="text-[13px] text-muted">
         {signal.selection_name_vi} · {signal.market_name_vi}
         {roundSuffix(signal.round_label)} · {formatUntil(signal.start_time)}
+        {signal.warnings.some((w) => w.toLowerCase().includes('sharp steam')) && (
+          <>
+            {' · '}
+            <SteamBadge signal={signal} />
+          </>
+        )}
         {signal.already_placed && (
           <>
             {' · '}

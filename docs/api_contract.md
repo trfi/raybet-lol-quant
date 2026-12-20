@@ -220,6 +220,7 @@ Returns full match detail across rounds (`Toàn trận` / `full`, `Chung cuộc`
   "odds_movement": [
     { "timestamp": "2026-12-09T01:30:00Z", "team_a_odds": 1.70, "team_b_odds": 2.12, "total_kills_line": 28.5, "total_kills_under_odds": 1.78 }
   ],
+  // Queried via list_match_odds_movement_snapshots (full-match main line-less winner and R1/Toàn trận 2-team total-kills rows, newest 2000 rows reversed) so BO5 prop volume never truncates closing prices; if more than 50 timestamps exist, index 0 (opening) and the latest 49 points are returned. team_a_odds / team_b_odds match full-match match_winner rows only, and total_kills_line excludes single-team, pre-10m, player/support, and non-kill totals. selection.warnings (and /api/signals warnings) include Vietnamese Sharp Steam alerts when direct or side-propagated sharp steam hits.
   "historical_stats": {
     "data_reliability": 0.82,
     "prop_reliability": 0.59,

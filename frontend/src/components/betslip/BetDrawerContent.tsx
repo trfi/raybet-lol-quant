@@ -53,12 +53,15 @@ function Warnings({ items }: { items: string[] }) {
   if (items.length === 0) return null;
   return (
     <ul className="m-0 mt-2.5 grid list-none gap-1 p-0 text-[13.5px]">
-      {items.map((w) => (
-        <li key={w} className="relative pl-4">
-          <i aria-hidden="true" className="absolute left-0 top-[0.5em] h-[7px] w-[7px] rotate-45 bg-fg" />
-          {w}
-        </li>
-      ))}
+      {items.map((w) => {
+        const isSteam = w.toLowerCase().includes('sharp steam');
+        return (
+          <li key={w} className={`relative pl-4 ${isSteam ? 'font-medium text-live-text' : ''}`}>
+            <i aria-hidden="true" className={`absolute left-0 top-[0.5em] h-[7px] w-[7px] rotate-45 ${isSteam ? 'bg-live' : 'bg-fg'}`} />
+            {w}
+          </li>
+        );
+      })}
     </ul>
   );
 }

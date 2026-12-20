@@ -11,7 +11,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.config import get_settings
 from backend.db.models import BetLedgerRecord
-from backend.scheduler.steam_detector import get_adverse_steam_flag
+from backend.scheduler.steam_detector import find_adverse_steam_hit, steam_span_note
 
 VN_TZ = timezone(timedelta(hours=7))
 MIN_RAYBET_STAKE_K = 34.0
@@ -244,18 +244,45 @@ def check_decision_risk_lock(match_rec: Any | None) -> tuple[bool, str]:
     return True, ""
 
 
-def check_adverse_steam_lock(match_id: str, selection_id: str) -> tuple[bool, str]:
-    """Skip Auto-Bet when sharp money moved strongly against this selection."""
+def check_adverse_steam_lock(
+    match_id: str,
+    selection_id: str,
+    *,
+    correlation_group: str = "",
+    market_type: str = "",
+    round_label: str = "",
+    selection_name_vi: str = "",
+    team_a: str = "",
+    team_b: str = "",
+) -> tuple[bool, str]:
+    """Skip Auto-Bet when sharp money moved strongly against this selection or its main-market side."""
     cfg = get_settings()
     if not bool(getattr(cfg, "steam_block_adverse_autobet", True)):
         return True, ""
-    flag = get_adverse_steam_flag(match_id, selection_id)
-    if flag is None:
-        return True, ""
-    return (
-        False,
-        f"Bỏ qua do Steam Move ngược chiều ({flag.delta_prob_pct:+.1f}%, odds {flag.old_odds:.2f} → {flag.new_odds:.2f})",
+    hit = find_adverse_steam_hit(
+        match_id,
+        selection_id,
+        correlation_group=correlation_group,
+        market_type=market_type,
+        round_label=round_label,
+        selection_name_vi=selection_name_vi,
+        team_a=team_a,
+        team_b=team_b,
     )
+    if hit is None:
+        return True, ""
+    kind, flag = hit
+    span = steam_span_note(flag)
+    label = flag.selection_name or selection_name_vi or selection_id
+    detail = f"{label}: {flag.old_odds:.2f} → {flag.new_odds:.2f}, {flag.delta_prob_pct:+.1f}%{span}"
+    if kind == "direct":
+        return False, f"Bỏ qua do Steam Move ngược chiều ({detail})"
+    if kind == "total_maps_over":
+        return (
+            False,
+            f"Bỏ qua do Steam Move ngược chiều kèo chính gây nguy cơ quét trắng ({detail}, xác suất còn {flag.new_prob * 100:.1f}%)",
+        )
+    return False, f"Bỏ qua do Steam Move ngược chiều kèo chính ({detail})"
 
 
 def format_locks_payload(risk: DailyRiskState) -> dict[str, Any]:

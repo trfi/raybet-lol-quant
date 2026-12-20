@@ -6,7 +6,7 @@ import math
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
-from sqlalchemy import delete, desc, func, or_, select
+from sqlalchemy import and_, delete, desc, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.db.models import (
@@ -462,8 +462,42 @@ async def list_odds_history(
     stmt = select(MarketSnapshotRecord).where(MarketSnapshotRecord.match_id == match_id)
     if selection_id:
         stmt = stmt.where(MarketSnapshotRecord.selection_id == selection_id)
-    stmt = stmt.order_by(MarketSnapshotRecord.captured_at.asc()).limit(limit)
+    stmt = stmt.order_by(MarketSnapshotRecord.captured_at.asc(), MarketSnapshotRecord.id.asc()).limit(limit)
     return list((await session.execute(stmt)).scalars().all())
+
+
+async def list_match_odds_movement_snapshots(
+    session: AsyncSession, match_id: str, limit: int = 2000
+) -> list[MarketSnapshotRecord]:
+    """Fetch match-winner and total-kills snapshots across the full timeline up to closing."""
+    stmt = (
+        select(MarketSnapshotRecord)
+        .where(
+            MarketSnapshotRecord.match_id == match_id,
+            or_(
+                and_(
+                    func.lower(MarketSnapshotRecord.round_label).in_(("", "toàn trận", "full", "match")),
+                    func.lower(MarketSnapshotRecord.market_category) == "main",
+                    or_(MarketSnapshotRecord.line == "", MarketSnapshotRecord.line.is_(None)),
+                ),
+                and_(
+                    func.lower(MarketSnapshotRecord.round_label).in_(("", "r1", "map 1", "game 1", "ván 1", "toàn trận", "full", "match")),
+                    or_(
+                        MarketSnapshotRecord.market_name.like("%Giết địch tổng số%"),
+                        MarketSnapshotRecord.market_name.like("%giết địch tổng số%"),
+                        MarketSnapshotRecord.market_name.like("%Tổng số mạng%"),
+                        MarketSnapshotRecord.market_name.like("%tổng số mạng%"),
+                        MarketSnapshotRecord.market_name.ilike("%total kills%"),
+                    ),
+                ),
+            ),
+        )
+        .order_by(desc(MarketSnapshotRecord.captured_at), desc(MarketSnapshotRecord.id))
+        .limit(limit)
+    )
+    rows = list((await session.execute(stmt)).scalars().all())
+    rows.reverse()
+    return rows
 
 
 async def list_bets(

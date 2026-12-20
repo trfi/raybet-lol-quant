@@ -17,8 +17,8 @@ from backend.db.engine import get_session
 from backend.db.models import BetLedgerRecord, MatchRecord
 from backend.db.repository import (
     list_bets_for_matches,
+    list_match_odds_movement_snapshots,
     list_matches_filtered,
-    list_odds_history,
     list_predictions,
 )
 from backend.scheduler.events import iso_now
@@ -156,7 +156,7 @@ async def get_match_detail(match_id: str) -> dict[str, Any]:
         preds = await list_predictions(
             session, match_id=match_id, min_win_prob=0.0, min_ev_pct=-100.0, include_skip=True, limit=500
         )
-        snapshots = await list_odds_history(session, match_id=match_id, limit=300)
+        snapshots = await list_match_odds_movement_snapshots(session, match_id=match_id)
         bets = await list_bets_for_matches(session, [match_id])
     return serialize_match_detail(rec, preds, snapshots, bets=bets)
 
@@ -173,7 +173,7 @@ async def post_sync_match_result(match_id: str) -> dict[str, Any]:
         preds = await list_predictions(
             session, match_id=match_id, min_win_prob=0.0, min_ev_pct=-100.0, include_skip=True, limit=500
         )
-        snapshots = await list_odds_history(session, match_id=match_id, limit=300)
+        snapshots = await list_match_odds_movement_snapshots(session, match_id=match_id)
         bets = await list_bets_for_matches(session, [match_id])
     return {
         **sync_res,

@@ -47,7 +47,11 @@ from backend.scheduler.normalizer import (
     extract_historical_api_payload,
     extract_match_fields,
 )
-from backend.scheduler.steam_detector import build_telegram_steam_batch, detect_steam_moves
+from backend.scheduler.steam_detector import (
+    apply_adverse_steam_warnings,
+    build_telegram_steam_batch,
+    detect_steam_moves,
+)
 
 VN_TIMEZONE_NAME = "Asia/Ho_Chi_Minh"
 MAX_CONCURRENT_MATCH_ANALYSIS = 3
@@ -315,6 +319,8 @@ class PreMatchPipeline:
                             threshold_pct=float(getattr(cfg, "steam_move_threshold_pct", 5.0)),
                             window_min=int(getattr(cfg, "steam_move_window_min", 30)),
                             match_label=match_label,
+                            team_a=mdata["team_home"],
+                            team_b=mdata["team_away"],
                             max_snapshot_age_min=max_snap_age,
                         )
                         pending_sels: set[str] = set()
@@ -335,6 +341,12 @@ class PreMatchPipeline:
                             pending_bet_sel_ids=pending_sels,
                         )
                         if preds:
+                            apply_adverse_steam_warnings(
+                                preds,
+                                mdata["match_id"],
+                                team_a=mdata["team_home"],
+                                team_b=mdata["team_away"],
+                            )
                             await replace_match_predictions(session, mdata["match_id"], preds)
                             sig_count = sum(1 for p in preds if p.get("tier") in {"S", "A", "B"})
 

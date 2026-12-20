@@ -12,9 +12,23 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.db.models import MarketSnapshotRecord
+from backend.engine.kelly import _fold_text, classify_correlation_group
 
 ADVERSE_STEAM_TTL_SEC = 60.0 * 60.0
 STEAM_NOTIFY_COOLDOWN_SEC = 30.0 * 60.0
+OPENING_DRIFT_MIN_PCT = 8.0
+OPENING_DRIFT_MULTIPLIER = 1.6
+TOTAL_MAPS_SWEEP_PROB_THRESHOLD = 0.35
+
+_FULL_MATCH_ROUNDS = frozenset({"", "toàn trận", "full", "match"})
+_MATCH_WINNER_NAMES = frozenset({"doi thang", "winner", "match winner", "match_winner"})
+_STEAM_SIDE_MARKETS = frozenset({
+    "match_winner", "map_winner", "map_handicap", "exact_map_score",
+    "kill_handicap", "tower_handicap", "dragon_handicap", "first_inhibitor",
+    "race_to_kills_winner", "race_to_kills_handicap",
+    "first_blood", "first_tower", "first_dragon", "first_herald", "first_baron",
+})
+_SHARP_STEAM_WARNING_MARKER = "Sharp Steam ngược chiều"
 
 MARQUEE_PUBLIC_BRANDS: tuple[str, ...] = (
     "T1",
@@ -81,6 +95,7 @@ class SteamAlert:
     detected_at: datetime
     snapshot_id: int = 0
     movement_classification: str = "sharp_steam"
+    basis: str = "window_30m"
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -101,6 +116,7 @@ class SteamAlert:
             "detected_at": self.detected_at.isoformat().replace("+00:00", "Z"),
             "snapshot_id": self.snapshot_id,
             "movement_classification": self.movement_classification,
+            "basis": self.basis,
         }
 
 
@@ -119,6 +135,7 @@ class SteamMarketSummary:
 
 
 _adverse_steam_cache: dict[tuple[str, str], tuple[float, SteamAlert]] = {}
+_adverse_side_steam_cache: dict[tuple[str, str], tuple[float, SteamAlert]] = {}
 _notify_cooldowns: dict[tuple[str, str], float] = {}
 _last_notified_snapshot_id: dict[tuple[str, str], int] = {}
 
@@ -129,17 +146,117 @@ def _as_utc(dt: datetime | None) -> datetime:
     return dt if dt.tzinfo is not None else dt.replace(tzinfo=timezone.utc)
 
 
+def is_full_match_winner(
+    round_label: str | None,
+    market_category: str | None,
+    market_name: str | None,
+    line: Any = "",
+) -> bool:
+    if (round_label or "").strip().lower() not in _FULL_MATCH_ROUNDS:
+        return False
+    if (market_category or "main").strip().lower() != "main":
+        return False
+    if line is not None and str(line).strip() != "":
+        return False
+    return _fold_text(market_name or "") in _MATCH_WINNER_NAMES
+
+
+def _resolve_match_teams(team_a: str, team_b: str, match_label: str) -> tuple[str, str]:
+    ta, tb = (team_a or "").strip(), (team_b or "").strip()
+    if ta or tb:
+        return ta, tb
+    parts = re.split(r"\s+vs\.?\s+", (match_label or "").strip(), maxsplit=1, flags=re.IGNORECASE)
+    if len(parts) == 2:
+        return parts[0].strip(), parts[1].strip()
+    return "", ""
+
+
+def _match_side_key(selection_name: str, team_a: str, team_b: str) -> str:
+    f_sel = _fold_text(selection_name)
+    if not f_sel:
+        return ""
+    fa, fb = _fold_text(team_a), _fold_text(team_b)
+    pos_a = f_sel.find(fa) if fa else -1
+    pos_b = f_sel.find(fb) if fb else -1
+    if pos_a != -1 and (pos_b == -1 or pos_a <= pos_b):
+        return "side:A"
+    if pos_b != -1:
+        return "side:B"
+    return ""
+
+
+def _is_over_selection(selection_name: str) -> bool:
+    sel = (selection_name or "").strip()
+    if not sel:
+        return False
+    f_sel = _fold_text(sel)
+    if sel.startswith("<") or any(k in f_sel for k in ("under", "xiu", "nho")):
+        return False
+    return sel.startswith(">") or any(k in f_sel for k in ("over", "tai", "lon"))
+
+
+def _is_steam_side_market(market_type: str) -> bool:
+    return market_type in _STEAM_SIDE_MARKETS or (
+        market_type.startswith("race_to_") and market_type.endswith(("_winner", "_handicap"))
+    )
+
+
+def resolve_selection_side_key(
+    *,
+    correlation_group: str = "",
+    market_type: str = "",
+    round_label: str = "",
+    selection_name: str = "",
+    team_a: str = "",
+    team_b: str = "",
+    match_label: str = "",
+) -> str:
+    if correlation_group in {"side:A", "side:B"}:
+        return correlation_group
+    mt = (market_type or "").strip().lower()
+    if mt and not _is_steam_side_market(mt):
+        return ""
+    ta, tb = _resolve_match_teams(team_a, team_b, match_label)
+    if mt == "exact_map_score":
+        grp = classify_correlation_group(mt, round_label, selection_name, ta, tb)
+        return grp if grp in {"side:A", "side:B"} else ""
+    if _is_steam_side_market(mt) or (not mt and selection_name and (ta or tb)):
+        return _match_side_key(selection_name, ta, tb)
+    return ""
+
+
 def _purge_expired(now_mono: float | None = None) -> None:
     now = now_mono if now_mono is not None else time.monotonic()
-    expired_keys = [k for k, (exp, _) in _adverse_steam_cache.items() if exp <= now]
-    for k in expired_keys:
-        _adverse_steam_cache.pop(k, None)
+    for cache in (_adverse_steam_cache, _adverse_side_steam_cache):
+        expired_keys = [k for k, (exp, _) in cache.items() if exp <= now]
+        for k in expired_keys:
+            cache.pop(k, None)
 
 
 def record_adverse_steam(alert: SteamAlert, *, ttl_sec: float = ADVERSE_STEAM_TTL_SEC) -> None:
     now = time.monotonic()
     _purge_expired(now)
     _adverse_steam_cache[(alert.match_id, alert.selection_id)] = (now + max(1.0, float(ttl_sec)), alert)
+
+
+def record_adverse_side_steam(
+    alert: SteamAlert,
+    side_key: str,
+    *,
+    market_category: str = "main",
+    line: Any = "",
+    ttl_sec: float = ADVERSE_STEAM_TTL_SEC,
+) -> bool:
+    if alert.direction != "against" or alert.movement_classification != "sharp_steam":
+        return False
+    if side_key not in {"side:A", "side:B"}:
+        return False
+    if not is_full_match_winner(alert.round_label, market_category, alert.market_name, line):
+        return False
+    now = time.monotonic()
+    _purge_expired(now)
+    _adverse_side_steam_cache[(str(alert.match_id), side_key)] = (now + max(1.0, float(ttl_sec)), alert)
+    return True
 
 
 def get_adverse_steam_flag(match_id: str, selection_id: str) -> SteamAlert | None:
@@ -155,8 +272,116 @@ def get_adverse_steam_flag(match_id: str, selection_id: str) -> SteamAlert | Non
     return alert
 
 
+def get_adverse_side_steam_flag(match_id: str, side_key: str) -> SteamAlert | None:
+    if side_key not in {"side:A", "side:B"}:
+        return None
+    now = time.monotonic()
+    key = (str(match_id), side_key)
+    entry = _adverse_side_steam_cache.get(key)
+    if entry is None:
+        return None
+    expires_at, alert = entry
+    if expires_at <= now:
+        _adverse_side_steam_cache.pop(key, None)
+        return None
+    return alert
+
+
+def get_match_adverse_side_steam_flags(match_id: str) -> dict[str, SteamAlert]:
+    out: dict[str, SteamAlert] = {}
+    for side_key in ("side:A", "side:B"):
+        flag = get_adverse_side_steam_flag(match_id, side_key)
+        if flag is not None:
+            out[side_key] = flag
+    return out
+
+
 def has_adverse_steam(match_id: str, selection_id: str) -> bool:
     return get_adverse_steam_flag(match_id, selection_id) is not None
+
+
+def find_adverse_steam_hit(
+    match_id: str,
+    selection_id: str,
+    *,
+    correlation_group: str = "",
+    market_type: str = "",
+    round_label: str = "",
+    selection_name_vi: str = "",
+    team_a: str = "",
+    team_b: str = "",
+) -> tuple[str, SteamAlert] | None:
+    direct = get_adverse_steam_flag(match_id, selection_id)
+    if direct is not None:
+        return "direct", direct
+
+    side_key = resolve_selection_side_key(
+        correlation_group=correlation_group,
+        market_type=market_type,
+        round_label=round_label,
+        selection_name=selection_name_vi,
+        team_a=team_a,
+        team_b=team_b,
+    )
+    if side_key:
+        side_flag = get_adverse_side_steam_flag(match_id, side_key)
+        if side_flag is not None:
+            return "side", side_flag
+
+    if (market_type or "").strip().lower() == "total_maps_ou" and _is_over_selection(selection_name_vi):
+        sweep_candidates = [
+            flag
+            for flag in get_match_adverse_side_steam_flags(match_id).values()
+            if float(flag.new_prob) < TOTAL_MAPS_SWEEP_PROB_THRESHOLD
+        ]
+        if sweep_candidates:
+            return "total_maps_over", min(sweep_candidates, key=lambda f: f.new_prob)
+
+    return None
+
+
+def steam_span_note(flag: SteamAlert) -> str:
+    return " so với giá mở cửa" if flag.basis == "opening" else f" trong {flag.window_min}p"
+
+
+def format_adverse_steam_warning(kind: str, flag: SteamAlert) -> str:
+    span = steam_span_note(flag)
+    detail = f"{flag.selection_name}: {flag.old_odds:.2f} → {flag.new_odds:.2f}, {flag.delta_prob_pct:+.1f}%{span}"
+    if kind == "direct":
+        return f"⚠️ {_SHARP_STEAM_WARNING_MARKER} ({detail})"
+    if kind == "total_maps_over":
+        return f"⚠️ {_SHARP_STEAM_WARNING_MARKER} kèo chính — nguy cơ quét trắng ({detail})"
+    return f"⚠️ {_SHARP_STEAM_WARNING_MARKER} kèo chính ({detail})"
+
+
+def apply_adverse_steam_warnings(
+    predictions: list[dict[str, Any]],
+    match_id: str,
+    *,
+    team_a: str = "",
+    team_b: str = "",
+) -> int:
+    flagged = 0
+    for pred in predictions:
+        hit = find_adverse_steam_hit(
+            match_id,
+            str(pred.get("selection_id") or ""),
+            market_type=str(pred.get("market_type") or ""),
+            round_label=str(pred.get("round_label") or ""),
+            selection_name_vi=str(pred.get("selection_name_vi") or pred.get("selection_name") or ""),
+            team_a=str(pred.get("team_a") or team_a),
+            team_b=str(pred.get("team_b") or team_b),
+        )
+        raw_warnings = pred.get("warnings")
+        cleaned = [
+            w for w in (raw_warnings if isinstance(raw_warnings, list) else [])
+            if _SHARP_STEAM_WARNING_MARKER not in str(w)
+        ]
+        if hit is not None:
+            cleaned.append(format_adverse_steam_warning(*hit))
+            flagged += 1
+        pred["warnings"] = cleaned
+    return flagged
 
 
 def should_notify_steam(
@@ -176,6 +401,7 @@ def should_notify_steam(
 
 def clear_steam_cache() -> None:
     _adverse_steam_cache.clear()
+    _adverse_side_steam_cache.clear()
     _notify_cooldowns.clear()
     _last_notified_snapshot_id.clear()
 
@@ -289,11 +515,14 @@ async def detect_steam_moves(
     threshold_pct: float = 5.0,
     window_min: int = 30,
     *,
+    opening_threshold_pct: float | None = None,
     match_label: str = "",
+    team_a: str = "",
+    team_b: str = "",
     now_utc: datetime | None = None,
     max_snapshot_age_min: float = 15.0,
 ) -> list[SteamAlert]:
-    """Compare fresh de-vigged implied probability against baseline snapshot window_min ago."""
+    """Compare fresh de-vigged implied probability against short-window and opening baselines."""
     stmt = (
         select(MarketSnapshotRecord)
         .where(MarketSnapshotRecord.match_id == match_id)
@@ -309,10 +538,17 @@ async def detect_steam_moves(
             by_sel[row.selection_id].append(row)
 
     alerts: list[SteamAlert] = []
+    adverse_candidates: list[tuple[SteamAlert, MarketSnapshotRecord]] = []
     win_min = max(1, int(window_min))
     thresh = max(0.1, float(threshold_pct))
+    open_thresh = (
+        max(0.1, float(opening_threshold_pct))
+        if opening_threshold_pct is not None
+        else max(OPENING_DRIFT_MIN_PCT, thresh * OPENING_DRIFT_MULTIPLIER)
+    )
     ref_now = _as_utc(now_utc) if now_utc is not None else datetime.now(timezone.utc)
     max_age = timedelta(minutes=max(1.0, float(max_snapshot_age_min)))
+    resolved_a, resolved_b = _resolve_match_teams(team_a, team_b, match_label)
 
     for sel_id, snaps in by_sel.items():
         if len(snaps) < 2:
@@ -322,33 +558,46 @@ async def detect_steam_moves(
         if (ref_now - latest_ts) > max_age:
             continue
 
-        cutoff = ref_now - timedelta(minutes=win_min)
-
-        prior_before_cutoff = [s for s in snaps[:-1] if _as_utc(s.captured_at) <= cutoff]
-        if prior_before_cutoff:
-            baseline = prior_before_cutoff[-1]
-        else:
-            baseline = snaps[0]
-
-        if baseline.id == latest.id:
-            continue
-
-        old_prob = float(baseline.implied_prob_devig or 0.0)
         new_prob = float(latest.implied_prob_devig or 0.0)
-        if old_prob <= 0.0 or new_prob <= 0.0:
+        if new_prob <= 0.0:
             continue
 
-        delta_pct = round((new_prob - old_prob) * 100.0, 2)
-        if abs(delta_pct) < thresh:
+        cutoff = ref_now - timedelta(minutes=win_min)
+        prior_before_cutoff = [s for s in snaps[:-1] if _as_utc(s.captured_at) <= cutoff]
+        baseline = prior_before_cutoff[-1] if prior_before_cutoff else snaps[0]
+        opening_snap = next((s for s in snaps if getattr(s, "is_opening", False)), snaps[0])
+
+        candidates: list[tuple[float, str, MarketSnapshotRecord, float, float]] = []
+        if baseline.id != latest.id:
+            base_prob = float(baseline.implied_prob_devig or 0.0)
+            if base_prob > 0.0:
+                base_delta = round((new_prob - base_prob) * 100.0, 2)
+                if abs(base_delta) >= thresh:
+                    candidates.append((abs(base_delta), "window_30m", baseline, base_prob, base_delta))
+
+        if opening_snap.id != latest.id:
+            open_prob = float(opening_snap.implied_prob_devig or 0.0)
+            if open_prob > 0.0:
+                open_delta = round((new_prob - open_prob) * 100.0, 2)
+                if abs(open_delta) >= open_thresh:
+                    candidates.append((abs(open_delta), "opening", opening_snap, open_prob, open_delta))
+
+        if not candidates:
             continue
 
+        _, basis, chosen_snap, old_prob, delta_pct = max(candidates, key=lambda c: c[0])
+        alert_window_min = (
+            max(win_min, int(round((latest_ts - _as_utc(chosen_snap.captured_at)).total_seconds() / 60.0)))
+            if basis == "opening"
+            else win_min
+        )
         direction = "for" if delta_pct > 0 else "against"
         sel_name = str(latest.selection_name or "")
         movement_cls = classify_steam_movement(
             selection_name=sel_name,
             old_prob=old_prob,
             delta_prob_pct=delta_pct,
-            window_min=win_min,
+            window_min=alert_window_min,
         )
         alert = SteamAlert(
             match_id=match_id,
@@ -358,19 +607,40 @@ async def detect_steam_moves(
             round_label=str(latest.round_label or "Toàn trận"),
             market_name=str(latest.market_name or ""),
             selection_name=sel_name,
-            old_odds=float(baseline.decimal_odds or 1.0),
+            old_odds=float(chosen_snap.decimal_odds or 1.0),
             new_odds=float(latest.decimal_odds or 1.0),
             old_prob=old_prob,
             new_prob=new_prob,
             delta_prob_pct=delta_pct,
             direction=direction,
-            window_min=win_min,
+            window_min=alert_window_min,
             detected_at=latest_ts,
             snapshot_id=int(latest.id or 0),
             movement_classification=movement_cls,
+            basis=basis,
         )
-        if direction == "against":
-            record_adverse_steam(alert)
+        if direction == "against" and movement_cls == "sharp_steam":
+            adverse_candidates.append((alert, latest))
         alerts.append(alert)
+
+    # Mirror drop on the opponent of a marquee favorite's public_brand_drift is Brand Tax, not sharp steam.
+    public_drift_markets = {
+        a.market_id
+        for a in alerts
+        if a.market_id and a.direction == "for" and a.movement_classification == "public_brand_drift"
+    }
+    for alert, snap in adverse_candidates:
+        if alert.market_id and alert.market_id in public_drift_markets:
+            continue
+        record_adverse_steam(alert)
+        if is_full_match_winner(alert.round_label, snap.market_category, alert.market_name, snap.line):
+            side_key = _match_side_key(alert.selection_name, resolved_a, resolved_b)
+            if side_key:
+                record_adverse_side_steam(
+                    alert,
+                    side_key,
+                    market_category=str(snap.market_category or "main"),
+                    line=snap.line,
+                )
 
     return alerts

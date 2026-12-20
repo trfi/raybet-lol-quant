@@ -263,11 +263,13 @@ class TelegramNotifier:
         )
         has_adverse = any(getattr(it, "is_adverse_to_user", False) for it in ordered)
         badge = "⚠️ NGƯỢC CHIỀU ĐƠN/TÍN HIỆU" if has_adverse else "📊 BIẾN ĐỘNG ODDS"
+        all_opening = all(getattr(it.primary_alert, "basis", "window_30m") == "opening" for it in ordered)
         win_min = int(getattr(ordered[0], "window_min", 30))
+        span_label = f"so với giá mở cửa, ~{win_min}p" if all_opening else f"trong {win_min}p"
 
         lines = [
             f"⚡ <b>[STEAM MOVE] {badge}</b>",
-            f"• Trận: <b>{html.escape(match_label)}</b> (trong {win_min}p)",
+            f"• Trận: <b>{html.escape(match_label)}</b> ({span_label})",
         ]
         for it in ordered[:10]:
             p = it.primary_alert
@@ -275,16 +277,17 @@ class TelegramNotifier:
             rl = html.escape(str(it.round_label or "Toàn trận"))
             mkt = html.escape(str(it.market_name or ""))
             p_sel = html.escape(str(p.selection_name or ""))
+            basis_tag = " [so với mở cửa]" if (not all_opening and getattr(p, "basis", "window_30m") == "opening") else ""
             if c is not None:
                 c_sel = html.escape(str(c.selection_name or ""))
                 line = (
                     f"• [{rl}] {mkt}: <b>{p_sel}</b> {p.old_odds:.2f}→{p.new_odds:.2f} "
-                    f"({p.delta_prob_pct:+.2f}%) | {c_sel} {c.old_odds:.2f}→{c.new_odds:.2f}"
+                    f"({p.delta_prob_pct:+.2f}%) | {c_sel} {c.old_odds:.2f}→{c.new_odds:.2f}{basis_tag}"
                 )
             else:
                 line = (
                     f"• [{rl}] {mkt} → <b>{p_sel}</b>: "
-                    f"{p.old_odds:.2f}→{p.new_odds:.2f} ({p.delta_prob_pct:+.2f}%)"
+                    f"{p.old_odds:.2f}→{p.new_odds:.2f} ({p.delta_prob_pct:+.2f}%){basis_tag}"
                 )
             if getattr(it, "is_adverse_to_user", False):
                 tag = html.escape(str(getattr(it, "user_context_tag", "") or "Đơn/Tín hiệu"))

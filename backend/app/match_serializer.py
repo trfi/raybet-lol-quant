@@ -8,6 +8,7 @@ from typing import Any
 from backend.db.models import BetLedgerRecord, MarketSnapshotRecord, MatchRecord, PredictionRecord
 from backend.providers.raybet.results import clean_selection_id
 from backend.scheduler.events import format_iso_utc as _iso
+from backend.scheduler.steam_detector import is_full_match_winner
 
 
 def _parse_json(raw: str | None, default: Any) -> Any:
@@ -310,25 +311,56 @@ def serialize_match_detail(
     }
 
 
+_TOTAL_KILLS_ROUNDS = frozenset({"", "r1", "map 1", "game 1", "ván 1", "toàn trận", "full", "match"})
+_TOTAL_KILLS_EXCLUDE = (
+    "phút", "trước", "cá nhân", "hỗ trợ", "đầu tiên", "chẵn", "lẻ",
+    "within", "first", "individual", "support", "odd",
+)
+
+
+def _is_two_team_total_kills(snap: MarketSnapshotRecord, fa: str, fb: str) -> bool:
+    if (snap.round_label or "").strip().lower() not in _TOTAL_KILLS_ROUNDS:
+        return False
+    mname = (snap.market_name or "").lower()
+    if not any(k in mname for k in ("giết", "mạng", "kill")):
+        return False
+    if not any(k in mname for k in ("tổng", "total")):
+        return False
+    if any(ex in mname for ex in _TOTAL_KILLS_EXCLUDE):
+        return False
+    if (fa and fa in mname) or (fb and fb in mname):
+        return False
+    return True
+
+
 def _build_odds_movement(
     snapshots: list[MarketSnapshotRecord], team_a: str, team_b: str
 ) -> list[dict[str, Any]]:
     by_ts: dict[str, dict[str, Any]] = {}
+    fa, fb = (team_a or "").lower().strip(), (team_b or "").lower().strip()
     for snap in snapshots:
         ts = _iso(snap.captured_at) or ""
-        bucket = by_ts.setdefault(ts, {"timestamp": ts, "team_a_odds": None, "team_b_odds": None, "total_kills_line": None, "total_kills_under_odds": None})
-        sname = snap.selection_name.lower()
-        if team_a and team_a.lower() in sname:
-            bucket["team_a_odds"] = round(snap.decimal_odds, 3)
-        elif team_b and team_b.lower() in sname:
-            bucket["team_b_odds"] = round(snap.decimal_odds, 3)
-        elif "tổng" in snap.market_name.lower() and ("<" in sname or "xỉu" in sname or "under" in sname):
+        sname = (snap.selection_name or "").lower()
+        if is_full_match_winner(snap.round_label, snap.market_category, snap.market_name, snap.line):
+            pos_a = sname.find(fa) if fa else -1
+            pos_b = sname.find(fb) if fb else -1
+            if pos_a != -1 and (pos_b == -1 or pos_a <= pos_b):
+                bucket = by_ts.setdefault(ts, {"timestamp": ts, "team_a_odds": None, "team_b_odds": None, "total_kills_line": None, "total_kills_under_odds": None})
+                bucket["team_a_odds"] = round(snap.decimal_odds, 3)
+            elif pos_b != -1:
+                bucket = by_ts.setdefault(ts, {"timestamp": ts, "team_a_odds": None, "team_b_odds": None, "total_kills_line": None, "total_kills_under_odds": None})
+                bucket["team_b_odds"] = round(snap.decimal_odds, 3)
+        elif _is_two_team_total_kills(snap, fa, fb) and ("<" in sname or "xỉu" in sname or "under" in sname):
+            bucket = by_ts.setdefault(ts, {"timestamp": ts, "team_a_odds": None, "team_b_odds": None, "total_kills_line": None, "total_kills_under_odds": None})
             try:
                 bucket["total_kills_line"] = float(snap.line) if snap.line else None
             except ValueError:
                 pass
             bucket["total_kills_under_odds"] = round(snap.decimal_odds, 3)
-    return list(by_ts.values())[-50:]
+    points = list(by_ts.values())
+    if len(points) > 50:
+        return [points[0], *points[-49:]]
+    return points
 
 
 def _normalize_historical_stats(hist: dict[str, Any], reliability: float) -> dict[str, Any]:

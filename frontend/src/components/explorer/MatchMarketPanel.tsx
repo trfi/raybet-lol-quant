@@ -117,14 +117,17 @@ export function MatchMarketPanel({ detail, selectedSelectionId, onSelectSelectio
                   const edge = sel.tier !== 'SKIP' && (sel.ev_pct ?? 0) > 0;
                   const outInfo = completed ? outcomeMeta(sel.outcome) : null;
                   const placedCount = betsBySelection.get(cleanSelectionKey(sel.selection_id))?.length ?? 0;
+                  const hasAdverseSteam = sel.warnings.some((w) => w.toLowerCase().includes('sharp steam'));
                   const accentClass =
                     outInfo && sel.outcome === 'won'
                       ? 'shadow-[inset_3px_0_0_var(--color-pos)]'
                       : outInfo && sel.outcome === 'lost'
                         ? 'shadow-[inset_3px_0_0_var(--color-neg)]'
-                        : edge
-                          ? 'shadow-[inset_3px_0_0_var(--color-cobalt-text)]'
-                          : '';
+                        : !completed && hasAdverseSteam
+                          ? 'shadow-[inset_3px_0_0_var(--color-live)]'
+                          : edge
+                            ? 'shadow-[inset_3px_0_0_var(--color-cobalt-text)]'
+                            : '';
                   return (
                     <button
                       key={sel.selection_id}
@@ -142,6 +145,9 @@ export function MatchMarketPanel({ detail, selectedSelectionId, onSelectSelectio
                               <span className="sr-only">Tier </span>
                               {sel.tier}
                             </b>
+                          )}
+                          {hasAdverseSteam && (
+                            <span className="text-[12px] font-semibold text-live-text">Steam ngược</span>
                           )}
                           {outInfo && (
                             <span className={`text-[12.5px] font-semibold ${outInfo.cls}`}>{outInfo.label}</span>
