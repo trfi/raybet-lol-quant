@@ -30,7 +30,7 @@ Preview and place are separate steps so the operator always sees the live odds t
 
 ## Safety decisions
 
-- DRY-RUN is the default manual mode. Switching to LIVE requires typing LIVE in LiveModeConfirmModal; the backend still enforces its four-gate check (docs/architecture.md).
+- DRY-RUN is the default manual mode. Switching to LIVE requires confirming in LiveModeConfirmModal; the backend still enforces its four-gate check (docs/architecture.md).
 - Destructive or money-moving actions confirm in a modal: arming LIVE, running Auto-Bet while it is in LIVE mode, cancelling a Dry-Run bet, restoring SQLite. Safe Import defaults to on.
 - The Auto-Bet LIVE mode button stays disabled while the draft has `allow_live_execution` off.
 - The drawer cannot be closed while a LIVE order is submitting.

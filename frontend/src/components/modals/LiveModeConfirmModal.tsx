@@ -1,4 +1,3 @@
-import { useState } from 'react';
 import { formatK } from '../../utils/format';
 import { Button } from '../ui/Button';
 import { Modal } from '../ui/Modal';
@@ -20,33 +19,18 @@ export function LiveModeConfirmModal({
   onCancel,
   onConfirm,
 }: LiveModeConfirmModalProps) {
-  const [confirmText, setConfirmText] = useState('');
-  const canArm = confirmText.trim().toUpperCase() === 'LIVE';
-
-  const cancel = () => {
-    setConfirmText('');
-    onCancel();
-  };
-
   return (
     <Modal
       open={open}
       title="Bật đặt cược thật (LIVE)?"
       tone="live"
-      onClose={cancel}
+      onClose={onCancel}
       footer={
         <>
-          <Button variant="ghost" onClick={cancel}>
+          <Button variant="ghost" onClick={onCancel}>
             Giữ DRY-RUN
           </Button>
-          <Button
-            variant="danger"
-            disabled={!canArm}
-            onClick={() => {
-              setConfirmText('');
-              onConfirm();
-            }}
-          >
+          <Button variant="danger" onClick={onConfirm}>
             Mở khóa LIVE
           </Button>
         </>
@@ -64,23 +48,12 @@ export function LiveModeConfirmModal({
         {!backendAllowsLive && (
           <p className="m-0 border-l-2 border-live-text pl-3 text-[13.5px]">
             Backend đang khóa <code>allow_live_execution</code>. Đơn LIVE vẫn bị chặn cho tới khi bạn bật nó trong{' '}
-            <a href="#/settings/autobet" onClick={cancel} className="font-semibold text-white underline underline-offset-4">
+            <a href="#/settings/autobet" onClick={onCancel} className="font-semibold text-white underline underline-offset-4">
               Settings, Khóa vốn Auto-Bet
             </a>
             .
           </p>
         )}
-        <label htmlFor="live-confirm-input" className="mt-1 text-[14px] text-white">
-          Gõ <strong>LIVE</strong> để xác nhận
-        </label>
-        <input
-          id="live-confirm-input"
-          type="text"
-          autoComplete="off"
-          value={confirmText}
-          onChange={(e) => setConfirmText(e.target.value)}
-          className="min-h-11 border border-live/70 bg-bg px-3 font-display text-lg font-bold tracking-wide text-white"
-        />
       </div>
     </Modal>
   );
